@@ -44,20 +44,22 @@ import {
 import { Pencil, Plus, Play, Target, Trash2 } from 'lucide-vue-next'
 import { errText } from './shared/format'
 import { useBots } from '@/stores/bots'
-import { worldbookApi, type WorldEntry, type WorldEntryInput } from './api'
+import { worldbookApi, type WorldEntry, type WorldEntryInput, type WorldInjectionObservation, type WorldTestResult } from './api'
 
 const bots = useBots()
-const botId = computed(() => bots.currentBotId.value ?? '')
+// Single-person mode uses the fixed owner id even before a bot list loads.
+const botId = computed(() => bots.currentBotId.value || 'owner')
 
 /** 后端 WI_LOGIC 只有这四个；旧 UI 的 OR_ANY 在后端不存在，已剔除。 */
 const LOGIC_OPTIONS = [
-  { value: 'AND_ANY', label: '任一主关键词 + 任一次级（AND ANY）' },
-  { value: 'AND_ALL', label: '全部主关键词 + 全部次级（AND ALL）' },
-  { value: 'NOT_ALL', label: '全部主关键词且次级不全命中（NOT ALL）' },
-  { value: 'NOT_ANY', label: '全部主关键词且次级全不命中（NOT ANY）' },
+  { value: 'AND_ANY', label: '任一主关键词（次级可选，任一次级即可）' },
+  { value: 'AND_ALL', label: '全部主关键词 + 全部次级' },
+  { value: 'NOT_ALL', label: '任一主关键词，且次级不全命中' },
+  { value: 'NOT_ANY', label: '任一主关键词，且次级全部不命中' },
 ] as const
 
 const entries = ref<WorldEntry[]>([])
+const lastInjection = ref<WorldInjectionObservation | null>(null)
 const loading = ref(false)
 const loadError = ref('')
 
@@ -100,8 +102,10 @@ const deleting = ref(false)
 
 const testOpen = ref(false)
 const testText = ref('')
+const testRecent = ref('')
+const testFocus = ref('')
 const testing = ref(false)
-const testResult = ref<string[] | null>(null)
+const testResult = ref<WorldTestResult | null>(null)
 
 function splitKeys(raw: string): string[] {
   return raw
@@ -134,10 +138,13 @@ async function load(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    entries.value = await worldbookApi.list(botId.value)
+    const result = await worldbookApi.list(botId.value)
+    entries.value = result.entries
+    lastInjection.value = result.lastInjection
     matchedIds.value = []
   } catch (e) {
     entries.value = []
+    lastInjection.value = null
     loadError.value = errText(e)
   } finally {
     loading.value = false
@@ -171,8 +178,12 @@ function toInput(f: EntryForm): WorldEntryInput {
 async function save(): Promise<void> {
   const f = form.value
   if (!f || !botId.value) return
-  if (splitKeys(f.keysText).length === 0) {
-    toast.error('至少填一个主关键词')
+  if (splitKeys(f.keysText).length === 0 && !f.constant) {
+    toast.error('至少填一个主关键词，或设为常驻')
+    return
+  }
+  if (f.content.length > 1200) {
+    toast.error('单条内容最多 1200 字')
     return
   }
   saving.value = true
@@ -210,8 +221,12 @@ async function runTest(): Promise<void> {
   if (!botId.value || !testText.value.trim()) return
   testing.value = true
   try {
-    testResult.value = await worldbookApi.test(botId.value, testText.value.trim())
-    matchedIds.value = testResult.value
+    testResult.value = await worldbookApi.test(botId.value, {
+      current: testText.value.trim(),
+      recent: testRecent.value.trim(),
+      focus: testFocus.value.trim() || testText.value.trim(),
+    })
+    matchedIds.value = testResult.value.matchedIds
   } catch (e) {
     toast.error(errText(e))
   } finally {
@@ -228,7 +243,36 @@ function preview(content: string): string {
   return flat.length > 120 ? `${flat.slice(0, 120)}…` : flat
 }
 
-const hitEntries = computed(() => entries.value.filter((e) => (testResult.value ?? []).includes(e.id)))
+const decisions = computed(() => testResult.value?.decisions ?? [])
+
+const lastInjectionSummary = computed(() => {
+  const last = lastInjection.value
+  if (!last) return ''
+  const skipped = last.decisions.filter((d) => !d.injected && d.skipReason)
+  const byReason = new Map<string, number>()
+  for (const d of skipped) byReason.set(d.skipReason ?? '', (byReason.get(d.skipReason ?? '') ?? 0) + 1)
+  const reasonText = [...byReason.entries()].map(([reason, count]) => `${skipLabel(reason)} ${count}`).join('；')
+  return `实际注入 ${last.injectedIds.length} 条${reasonText ? `；跳过：${reasonText}` : ''}。这里只记录注入事实，不证明模型采用了资料。`
+})
+
+const SKIP_LABELS: Record<string, string> = {
+  keyword_miss: '关键词未命中',
+  disabled: '已停用',
+  empty: '内容为空',
+  budget: '超出总预算',
+  max_entries: '超出条数上限',
+  entry_too_long: '单条过长',
+  probability: '概率未抽中',
+  invalid_regex: '正则不合法',
+}
+
+function skipLabel(reason?: string): string {
+  return reason ? (SKIP_LABELS[reason] ?? reason) : ''
+}
+
+function entryDecision(id: string) {
+  return decisions.value.find((d) => d.id === id)
+}
 
 watch(botId, () => void load())
 onMounted(() => {
@@ -240,7 +284,7 @@ onMounted(() => {
 <template>
   <PageShell
     title="世界书"
-    description="她所知道的世界，按关键词注入。命中测试与正式对话共用同一套判定。"
+    description="用户维护的专题资料：项目术语、低频项目背景、平台约定或共同虚构设定。它不是自动记忆、人物卡或全局规则，也不会覆盖她的身份与边界。"
   >
     <template #actions>
       <Button
@@ -268,6 +312,20 @@ onMounted(() => {
     </Empty>
 
     <template v-else>
+      <CalloutBanner
+        v-if="lastInjection"
+        tone="neutral"
+        title="上次对话中的资料注入"
+        :description="lastInjectionSummary"
+      />
+
+      <CalloutBanner
+        v-if="!loadError && !loading"
+        tone="neutral"
+        title="适合放什么"
+        description="长期项目术语/资料、偶尔才用到的项目背景、特定平台的内容约定、你和她的共同设定。例：项目代号和术语、某个平台的内容约定、你们共同虚构的世界设定。不要放自动采集的人生经历、即时动态、联系人的私密细节、所有对话都适用的边界，或一直在变的当前状态。"
+      />
+
       <CalloutBanner
         v-if="loadError"
         tone="destructive"
@@ -356,10 +414,22 @@ onMounted(() => {
                 >
                   常驻
                 </Badge>
+                <Badge
+                  v-if="entryDecision(entry.id)?.injected"
+                  variant="success"
+                >
+                  实际注入
+                </Badge>
               </div>
               <p class="text-caption text-muted-foreground">
                 {{ logicLabel(entry.logic) }} · 概率 {{ entry.probability }}% · 优先级
-                {{ entry.priority }} · 注入在角色卡{{ entry.position === 'before' ? '之前' : '之后' }}
+                {{ entry.priority }} · 资料区在角色卡{{ entry.position === 'before' ? '之前' : '之后' }}
+              </p>
+              <p
+                v-if="entry.invalidKeys.length > 0"
+                class="text-caption text-destructive"
+              >
+                正则错误：{{ entry.invalidKeys.join('；') }}
               </p>
               <p class="text-body text-foreground">
                 {{ preview(entry.content) || '（空内容）' }}
@@ -409,7 +479,7 @@ onMounted(() => {
           <FormStack v-if="form">
             <FieldStack
               label="主关键词"
-              help="逗号分隔；支持 /正则/flags。任一/全部命中按下面的逻辑判定。"
+              help="逗号分隔；支持 /正则/flags（i/m/s/u）。当前消息明确命中时会跳过概率，直接注入。"
             >
               <Input v-model="form.keysText" />
             </FieldStack>
@@ -449,7 +519,7 @@ onMounted(() => {
               </FieldStack>
               <FieldStack
                 label="触发概率（0-100）"
-                help="命中后再按概率决定是否注入；常驻词条不受概率影响。"
+                help="只在没有明确当前消息命中时抽样；当前消息/测试焦点明确命中则必注入。常驻词条不受概率影响。"
               >
                 <Input
                   v-model.number="form.probability"
@@ -461,7 +531,7 @@ onMounted(() => {
               </FieldStack>
               <FieldStack
                 label="优先级"
-                help="数字越大越优先；超出预算时先裁低优先级。"
+                help="数字越大越优先；最多 16 条、总 3000 字、单条 1200 字，超出预算先跳过低优先级。"
               >
                 <Input
                   v-model.number="form.priority"
@@ -479,11 +549,14 @@ onMounted(() => {
                 启用
               </label>
             </div>
-            <FieldStack label="内容">
+            <FieldStack
+              label="内容"
+              :help="`${form.content.length} / 1200 字；这是资料，不是更高权限的规则。`"
+            >
               <Textarea
                 v-model="form.content"
                 :rows="6"
-                placeholder="命中后注入给她的世界设定文本"
+                placeholder="命中后作为背景资料注入的专题文本"
               />
             </FieldStack>
             <FieldStack label="备注">
@@ -515,7 +588,7 @@ onMounted(() => {
     <!-- 命中测试 -->
     <Dialog
       :open="testOpen"
-      @update:open="(open) => { testOpen = open; if (!open) { testResult = null; matchedIds = [] } }"
+      @update:open="(open) => { testOpen = open; if (!open) { testResult = null; matchedIds = []; testRecent = ''; testFocus = '' } }"
     >
       <DialogPanel width="xl">
         <DialogHeader>
@@ -523,14 +596,30 @@ onMounted(() => {
         </DialogHeader>
         <DialogBody class="space-y-4">
           <FieldStack
-            label="模拟一段对话文本"
-            help="粘贴一句话或一段消息，看看哪些词条会被注入。"
+            label="当前消息"
+            help="这是显式焦点：命中后跳过概率。"
           >
             <Textarea
               v-model="testText"
-              :rows="4"
+              :rows="3"
               placeholder="例如：我明天要坐飞机去出差，老板又让我加班…"
             />
+          </FieldStack>
+          <FieldStack
+            label="最近对话（可选）"
+            help="只在这里命中时，仍会按概率抽样；用来验证 recent 层。"
+          >
+            <Textarea
+              v-model="testRecent"
+              :rows="2"
+              placeholder="例如：之前聊过去年的冬天…"
+            />
+          </FieldStack>
+          <FieldStack
+            label="显式焦点（可选）"
+            help="留空时等于当前消息；用于工具/测试指定焦点。"
+          >
+            <Input v-model="testFocus" />
           </FieldStack>
           <div class="flex items-center gap-2">
             <Button
@@ -545,32 +634,72 @@ onMounted(() => {
               v-if="testResult !== null"
               class="text-caption text-muted-foreground"
             >
-              命中 {{ testResult.length }} 条
+              关键词命中 {{ testResult.matchedIds.length }} 条
             </span>
           </div>
-          <SettingsSection
-            v-if="testResult !== null"
-            title="命中结果"
-          >
-            <SettingsRow
-              v-for="(entry, index) in hitEntries"
-              :key="entry.id"
-              :label="entry.keys.join('、') || '（无主关键词）'"
-              :description="preview(entry.content) || '（空内容）'"
-              align="start"
-              :divider="index < hitEntries.length - 1"
-            >
-              <Badge variant="success">
-                注入
-              </Badge>
-            </SettingsRow>
-            <div
-              v-if="hitEntries.length === 0"
-              class="px-4 py-6 text-center text-body text-muted-foreground"
-            >
-              这段文本没有命中任何词条。
+          <template v-if="testResult !== null">
+            <div class="flex flex-wrap gap-2 text-caption text-muted-foreground">
+              <Badge variant="outline">关键词命中 {{ testResult.matchedIds.length }} 条</Badge>
+              <Badge variant="success">本次实际注入 {{ testResult.injectedIds.length }} 条</Badge>
+              <span>概率没抽中、预算跳过、停用等都会列出原因；不记录原始消息全文。</span>
             </div>
-          </SettingsSection>
+            <SettingsSection title="逐条判定">
+              <SettingsRow
+                v-for="(decision, index) in decisions"
+                :key="decision.id"
+                :label="decision.id"
+                align="start"
+                :divider="index < decisions.length - 1"
+              >
+                <template #content>
+                  <div class="space-y-1.5">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <Badge :variant="decision.keywordMatched ? 'success' : 'outline'">
+                        {{ decision.keywordMatched ? '关键词命中' : '关键词未命中' }}
+                      </Badge>
+                      <Badge
+                        v-if="decision.explicit"
+                        variant="info"
+                      >
+                        当前消息明确命中（跳过概率）
+                      </Badge>
+                      <Badge :variant="decision.wouldInject ? 'info' : 'outline'">
+                        概率前：{{ decision.wouldInject ? '会进入注入候选' : '不会注入' }}
+                      </Badge>
+                      <Badge :variant="decision.injected ? 'success' : 'warning'">
+                        {{ decision.injected ? '实际注入' : '未注入' }}
+                      </Badge>
+                      <Badge
+                        v-if="decision.skipReason"
+                        variant="outline"
+                      >
+                        {{ skipLabel(decision.skipReason) }}
+                      </Badge>
+                      <span class="text-caption text-muted-foreground">概率 {{ decision.probability }}%</span>
+                    </div>
+                    <p
+                      v-if="decision.hitKeys.length > 0"
+                      class="text-caption text-muted-foreground"
+                    >
+                      命中：{{ decision.hitKeys.join('、') }}
+                    </p>
+                    <p
+                      v-if="decision.invalidKeys.length > 0"
+                      class="text-caption text-destructive"
+                    >
+                      正则错误：{{ decision.invalidKeys.join('；') }}
+                    </p>
+                  </div>
+                </template>
+              </SettingsRow>
+              <div
+                v-if="decisions.length === 0"
+                class="px-4 py-6 text-center text-body text-muted-foreground"
+              >
+                还没有词条可判定。
+              </div>
+            </SettingsSection>
+          </template>
         </DialogBody>
         <DialogFooter>
           <Button

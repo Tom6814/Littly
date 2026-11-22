@@ -38,6 +38,7 @@ import {
 } from '@felinic/ui'
 import { CircleCheck, CircleX, FileText, Play, RotateCcw, Sparkles, XCircle } from 'lucide-vue-next'
 import { DASH, errText, fmtDateTime } from './shared/format'
+import { insightsApi, type InsightCard } from './api'
 import { useBots } from '@/stores/bots'
 import { growthApi, type GrowthData, type GrowthProposal } from './api'
 
@@ -45,6 +46,10 @@ const bots = useBots()
 const botId = computed(() => bots.currentBotId.value ?? '')
 
 const data = ref<GrowthData | null>(null)
+// 洞见：她安静存下的结论。保存不等于任何人收到过消息。
+const cards = ref<InsightCard[]>([])
+const cardsLoading = ref(false)
+const cardBusy = ref(false)
 const loading = ref(false)
 const loadError = ref('')
 const evaluating = ref(false)
@@ -60,6 +65,30 @@ const rollbackVersion = ref<number | null>(null)
 const dimensions = computed(() => data.value?.dimensions ?? [])
 const proposals = computed(() => data.value?.proposals ?? [])
 const versions = computed(() => data.value?.versions ?? [])
+
+async function loadCards(): Promise<void> {
+  cardsLoading.value = true
+  try {
+    cards.value = await insightsApi.list()
+  } catch {
+    cards.value = []
+  } finally {
+    cardsLoading.value = false
+  }
+}
+
+async function cardAction(card: InsightCard, action: 'share' | 'dismiss'): Promise<void> {
+  cardBusy.value = true
+  try {
+    await insightsApi.act(card.id, action)
+    await loadCards()
+    toast.success(action === 'dismiss' ? '已收起' : '已标记为分享过（没有发送任何消息）')
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '操作失败')
+  } finally {
+    cardBusy.value = false
+  }
+}
 
 async function load(): Promise<void> {
   if (!botId.value) {
@@ -162,6 +191,7 @@ async function confirmRollback(): Promise<void> {
 
 watch(botId, () => void load())
 onMounted(() => {
+  void loadCards()
   void bots.bootstrap()
   void load()
 })
@@ -225,6 +255,41 @@ onMounted(() => {
 
       <template v-else>
         <div class="space-y-6">
+        <!-- 洞见 -->
+        <SettingsSection title="洞见">
+          <template #actions>
+            <span class="text-caption text-muted-foreground">{{ cards.length }} 条</span>
+          </template>
+          <InlineLoadingRow v-if="cardsLoading" size="sm" surface="card-row">读取中…</InlineLoadingRow>
+          <div v-else-if="cards.length === 0" class="px-4 py-4 text-body text-muted-foreground">
+            她还没有安静存下什么结论。
+          </div>
+          <SettingsRow
+            v-for="(card, index) in cards"
+            :key="card.id"
+            :label="card.title"
+            :description="card.peopleNames.join('、')"
+            align="start"
+            :divider="index < cards.length - 1"
+          >
+            <div class="flex w-full flex-col gap-2">
+              <p class="whitespace-pre-wrap break-words text-body text-muted-foreground">{{ card.body }}</p>
+              <div class="flex items-center gap-2">
+                <span class="rounded bg-muted px-1.5 py-0.5 text-caption text-muted-foreground">
+                  {{ card.status === 'shared' ? '已分享过' : card.status === 'dismissed' ? '已收起' : '仅保存' }}
+                </span>
+                <template v-if="card.status === 'saved'">
+                  <Button variant="ghost" size="sm" :disabled="cardBusy" @click="cardAction(card, 'share')">标记为分享过</Button>
+                  <Button variant="ghost" size="sm" :disabled="cardBusy" @click="cardAction(card, 'dismiss')">收起</Button>
+                </template>
+              </div>
+            </div>
+          </SettingsRow>
+          <div class="px-4 pb-3 text-caption text-muted-foreground">
+            洞见默认只保存：生成卡片不会给她发消息，分享是她自己的另一个动作。
+          </div>
+        </SettingsSection>
+
         <!-- 成长维度 -->
         <SettingsSection title="成长维度">
           <template #actions>

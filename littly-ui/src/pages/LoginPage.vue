@@ -10,7 +10,7 @@ const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
 
-const username = ref('')
+const username = ref('admin')
 const password = ref('')
 const error = ref('')
 const usernameInput = ref<InstanceType<typeof Input> | null>(null)
@@ -61,13 +61,13 @@ async function focusPassword(): Promise<void> {
             @keydown.enter.prevent="focusPassword"
           />
         </FieldStack>
-        <FieldStack label="密码" for="login-password">
+        <FieldStack label="管理令牌" for="login-password">
           <Input
             id="login-password"
             v-model="password"
             type="password"
             autocomplete="current-password"
-            placeholder="请输入密码"
+            placeholder="请输入 LITTLY_ADMIN_TOKEN"
           />
         </FieldStack>
 
@@ -78,10 +78,7 @@ async function focusPassword(): Promise<void> {
       </form>
 
       <p class="mt-6 text-center text-label text-muted-foreground">
-        还没有账号？
-        <RouterLink to="/register" class="text-foreground underline underline-offset-4">
-          创建账号
-        </RouterLink>
+        使用部署时设置的管理令牌；首次本地启动生成的令牌保存在实例数据目录。
       </p>
     </div>
   </div>

@@ -37,6 +37,7 @@ const routes: RouteRecordRaw[] = [
   // 她
   { path: '/her/character', name: 'her-character', component: () => import('@/pages/her/CharacterPage.vue'), meta: { title: '角色卡' } },
   { path: '/her/worldbook', name: 'her-worldbook', component: () => import('@/pages/her/WorldbookPage.vue'), meta: { title: '世界书' } },
+  { path: '/her/whispers', name: 'her-whispers', component: () => import('@/pages/her/WhispersPage.vue'), meta: { title: '碎碎念' } },
   { path: '/her/rules', name: 'her-rules', component: () => import('@/pages/her/RulesPage.vue'), meta: { title: '铁律' } },
   { path: '/her/growth', name: 'her-growth', component: () => import('@/pages/her/GrowthPage.vue'), meta: { title: '成长' } },
   { path: '/her/album', name: 'her-album', component: () => import('@/pages/her/AlbumPage.vue'), meta: { title: '相册' } },
@@ -96,9 +97,8 @@ router.beforeEach(async (to) => {
 
   const onboarding = useOnboardingStore()
   await onboarding.bootstrap()
-  if (!onboarding.state.completed && to.path !== '/onboarding') {
-    return { path: '/onboarding' }
-  }
+  // Instance configuration remains available before model onboarding completes,
+  // so an unavailable provider never traps the administrator in the wizard.
   if (onboarding.state.completed && to.path === '/onboarding') {
     return { path: '/chat' }
   }

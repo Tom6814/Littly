@@ -26,6 +26,8 @@
  *             GET /api/wechat/status, POST /api/wechat/friend-qr, POST /api/wechat/logout
  */
 import { ApiError, asBool, asNum, asStr, firstOf, http, isRecord, pickArray, pickRecord, readErrorEnvelope } from './client'
+import QRCode from 'qrcode'
+
 import type {
   ActivityStats,
   AiSettings,
@@ -77,6 +79,7 @@ function toMessage(v: unknown): ChatMessage | undefined {
     text: asStr(v.text) ?? asStr(v.content) ?? '',
     pieces,
     replyType: asStr(v.replyType),
+    call: isRecord(v.call) ? { callId: asStr(v.call.callId), durationSec: asNum(v.call.durationSec), initiator: asStr(v.call.initiator), summary: asStr(v.call.summary), transcript: pickArray(v.call, 'transcript').map(String) } : undefined,
     reasoning: asStr(v.reasoning),
     deliveryStatus: asStr(v.deliveryStatus),
     bufferStatus: asStr(v.bufferStatus),
@@ -209,6 +212,25 @@ export const botsApi = {
 
 /* ---------------- chat ---------------- */
 
+/**
+ * 浏览器报告自己的 IANA 时区。
+ *
+ * 只用于渲染"真人时间线"，服务端不会从 IP、语言或机房推断位置；
+ * 拿不到时区就照常发，服务端退回它自己的配置时区。
+ */
+function clientTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function withClientTimezone<T extends Record<string, unknown>>(input: T): T & { clientTimezone?: string } {
+  const zone = clientTimezone()
+  return zone ? { ...input, clientTimezone: zone } : input
+}
+
 function toChatResponse(v: unknown): ChatResponse {
   const rec = isRecord(v) ? v : {}
   const messages = pickArray(rec, 'messages')
@@ -225,15 +247,15 @@ function toChatResponse(v: unknown): ChatResponse {
 
 export const chatApi = {
   async send(input: { botId: string; text: string; sender?: string }): Promise<ChatResponse> {
-    const out = await http.post<unknown>('/api/chat', input)
+    const out = await http.post<unknown>('/api/chat', withClientTimezone(input))
     return toChatResponse(out)
   },
   async regenerate(input: { botId: string; sender?: string }): Promise<ChatResponse> {
-    const out = await http.post<unknown>('/api/chat/regenerate', input)
+    const out = await http.post<unknown>('/api/chat/regenerate', withClientTimezone(input))
     return toChatResponse(out)
   },
   async edit(input: { botId: string; messageId: string; text?: string; sender?: string }): Promise<ChatResponse> {
-    const out = await http.post<unknown>('/api/chat/edit', input)
+    const out = await http.post<unknown>('/api/chat/edit', withClientTimezone(input))
     return toChatResponse(out)
   },
   /** 分页拉取消息：不传 before 取最近一页；传 before 取更早一页（createdAt/id 双游标）。 */
@@ -410,7 +432,9 @@ export const xApi = {
   /** POST /api/x/login（admin）{cookie? | authToken+ct0, proxy?} → status。 */
   async login(input: { cookie?: string; authToken?: string; ct0?: string; proxy?: string }): Promise<XStatus> {
     const out = await http.post<unknown>('/api/x/login', input)
-    return toXStatus(out, true)
+    const rec = isRecord(out) ? out : {}
+    if (rec.ok === false) throw new ApiError(400, 'x.login_failed', '凭据未通过验证')
+    return toXStatus(isRecord(rec.status) ? rec.status : rec, true)
   },
   /** POST /api/x/logout（admin）→ 清凭据。 */
   async logout(): Promise<void> {
@@ -443,7 +467,7 @@ export const xApi = {
         ? rec.output
         : JSON.stringify(rec.data ?? rec.result ?? rec, null, 2)
     return {
-      ok: asBool(rec.ok) ?? true,
+      ok: asBool(rec.ok) === true,
       output,
       error: asStr(rec.error) ?? undefined,
     }
@@ -985,6 +1009,7 @@ export interface MailAttachment {
   filename: string
   size: number
   contentType: string
+  url: string
 }
 
 export interface MailMessageBody {
@@ -1062,7 +1087,7 @@ function toMailCmdResult(v: unknown): MailCmdResult {
       : (asStr(errRaw) ?? '邮件命令执行失败')
     return { ok: false, dryRun, data: null, error }
   }
-  return { ok: asBool(rec.ok) ?? true, dryRun, data: rec.data ?? rec.result ?? rec, error: '' }
+  return { ok: asBool(rec.ok) === true, dryRun, data: rec.data ?? rec.result ?? rec, error: asBool(rec.ok) === true ? '' : '服务端未确认操作完成' }
 }
 
 function mailFromText(v: unknown): string {
@@ -1117,7 +1142,8 @@ function toMailBody(data: unknown): MailMessageBody {
       .map((a) => ({
         filename: asStr(a.filename) ?? asStr(a.name) ?? '',
         size: asNum(a.size) ?? 0,
-        contentType: asStr(a.contentType) ?? asStr(a.content_type) ?? '',
+        contentType: asStr(a.contentType) ?? asStr(a.content_type) ?? asStr(a.mime) ?? '',
+        url: typeof a.url === 'string' && a.url.startsWith('/littly/api/console/mail/attachment/') ? a.url : '',
       })),
   }
 }
@@ -1146,7 +1172,7 @@ export const mailApi = {
   },
   /** PUT /api/mail/account（admin）→ 保存配置（password 空=不修改），返回 status。 */
   async saveAccount(input: MailAccountInput): Promise<MailStatus> {
-    const out = await http.put<unknown>('/api/mail/account', input, { allowAnyStatus: true })
+    const out = await http.put<unknown>('/api/mail/account', input)
     // 路由返回 {ok, status}；兼容直接返回 status。
     const rec = isRecord(out) ? out : {}
     return toMailStatus(pickRecord(rec, 'status') ?? rec)
@@ -1989,7 +2015,7 @@ export const biliApi = {
     return {
       available: true,
       sessionId: asStr(rec.sessionId) ?? '',
-      qrDataUrl: asStr(rec.qrDataUrl) ?? asStr(rec.qrImage) ?? '',
+      qrDataUrl: asStr(rec.qrDataUrl) ?? asStr(rec.qrImage) ?? (asStr(rec.link) ? await QRCode.toDataURL(String(rec.link), { width: 256, margin: 2 }) : ''),
       link: asStr(rec.link) ?? asStr(rec.qrUrl) ?? '',
       expiresInMs: asNum(rec.expiresInMs) ?? 180_000,
     }

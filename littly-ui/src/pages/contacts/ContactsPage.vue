@@ -28,6 +28,7 @@ import {
   FormStack,
   InlineLoadingRow,
   Input,
+  Switch,
   PageShell,
   Select,
   SelectContent,
@@ -44,10 +45,19 @@ import { errText, fmtAgo } from '@/pages/her/shared/format'
 import { useBots } from '@/stores/bots'
 import {
   contactsApi,
+  focusApi,
+  heartTraceApi,
+  profileApi,
+  profileConfidenceLabel,
+  profileSourceLabel,
   relationsApi,
   memoryPreviewApi,
   type Contact,
   type MemoryPreview,
+  type FocusPosition,
+  type FocusView,
+  type HeartTrace,
+  type ProfileItem,
   type Relation,
 } from './api'
 
@@ -64,6 +74,35 @@ const search = ref('')
 const detail = ref<Contact | null>(null)
 const detailMemories = ref<MemoryPreview[]>([])
 const detailLoading = ref(false)
+
+// 她对这个人的结构化认识：来源、置信度、时效都在，本人可以纠正。
+const detailProfile = ref<ProfileItem[]>([])
+const profileLoading = ref(false)
+const newProfileAttribute = ref('likes')
+const newProfileValue = ref('')
+const savingProfile = ref(false)
+// 纠正用行内输入，不用浏览器弹窗：弹窗和页面其余部分完全不是一个东西，
+// 而且它会阻塞渲染，让这条路径无法被自动化验证。
+const editingProfileId = ref('')
+const editingProfileValue = ref('')
+const focus = ref<FocusView | null>(null)
+const focusBusy = ref(false)
+// 她写给这个人的心迹。只属于这个人，读它不会让内容进到别人的会话。
+const detailTraces = ref<HeartTrace[]>([])
+const tracesLoading = ref(false)
+const traceBusy = ref(false)
+
+const PROFILE_ATTRIBUTES = [
+  { value: 'nickname', label: '她怎么叫他' },
+  { value: 'likes', label: '喜欢' },
+  { value: 'dislikes', label: '不喜欢' },
+  { value: 'food', label: '吃的' },
+  { value: 'topics', label: '常聊' },
+  { value: 'cadence', label: '一般什么时候在' },
+  { value: 'birthday', label: '生日' },
+  { value: 'timezone', label: '时区' },
+  { value: 'boundaries', label: '边界' },
+]
 
 const renameTarget = ref<Contact | null>(null)
 const renameText = ref('')
@@ -115,7 +154,12 @@ async function load(): Promise<void> {
 async function openDetail(contact: Contact): Promise<void> {
   detail.value = contact
   detailMemories.value = []
+  detailProfile.value = []
+  detailTraces.value = []
   detailLoading.value = true
+  void loadProfile(contact.id)
+  void loadTraces(contact.id)
+  void loadFocus()
   try {
     const list = await memoryPreviewApi.list(botId.value, contact.id)
     detailMemories.value = list.filter((m) => !m.deleted).slice(0, 8)
@@ -123,6 +167,167 @@ async function openDetail(contact: Contact): Promise<void> {
     // 记忆速览是补充信息；失败不打断详情阅读（顶部有全局加载错误兜底）
   } finally {
     detailLoading.value = false
+  }
+}
+
+async function loadProfile(personId: string): Promise<void> {
+  if (!personId) return
+  profileLoading.value = true
+  try {
+    detailProfile.value = await profileApi.list(personId)
+  } catch {
+    // 认识条目读取失败不挡住详情；下面的空态会说明当前没有可用条目
+    detailProfile.value = []
+  } finally {
+    profileLoading.value = false
+  }
+}
+
+async function loadTraces(personId: string): Promise<void> {
+  if (!personId) return
+  tracesLoading.value = true
+  try {
+    detailTraces.value = await heartTraceApi.list(personId)
+  } catch {
+    detailTraces.value = []
+  } finally {
+    tracesLoading.value = false
+  }
+}
+
+async function removeTrace(trace: HeartTrace): Promise<void> {
+  const target = detail.value
+  if (!target) return
+  traceBusy.value = true
+  try {
+    await heartTraceApi.remove(trace.id)
+    await loadTraces(target.id)
+    toast.success('已删除这条心迹')
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '删除失败')
+  } finally {
+    traceBusy.value = false
+  }
+}
+
+function fmtTraceTime(value?: string): string {
+  if (!value) return ''
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleDateString()
+}
+
+async function loadFocus(): Promise<void> {
+  try {
+    focus.value = await focusApi.get()
+  } catch {
+    focus.value = null
+  }
+}
+
+/** 这个人是否在三个可变重点位里（固定首选位单独展示）。 */
+function focusPositionOf(personId: string): FocusPosition | null {
+  return focus.value?.positions.find((p) => p.personId === personId && p.state !== 'dormant') ?? null
+}
+
+function isPrimary(personId: string): boolean {
+  return focus.value?.primary.personId === personId
+}
+
+async function placeFocus(): Promise<void> {
+  const target = detail.value
+  if (!target) return
+  focusBusy.value = true
+  try {
+    await focusApi.act(target.id, 'place', '手动指定')
+    await loadFocus()
+    toast.success(`已把 ${target.name} 放进重点关系`)
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '设置失败')
+  } finally {
+    focusBusy.value = false
+  }
+}
+
+async function releaseFocus(): Promise<void> {
+  const target = detail.value
+  if (!target) return
+  focusBusy.value = true
+  try {
+    await focusApi.act(target.id, 'release', '手动移出')
+    await loadFocus()
+    toast.success(`已把 ${target.name} 移出重点关系（人和记录都还在）`)
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '移出失败')
+  } finally {
+    focusBusy.value = false
+  }
+}
+
+async function toggleFocusLock(): Promise<void> {
+  const target = detail.value
+  if (!target) return
+  const current = focusPositionOf(target.id)
+  if (!current) return
+  focusBusy.value = true
+  try {
+    await focusApi.act(target.id, current.locked ? 'unlock' : 'lock')
+    await loadFocus()
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '锁定切换失败')
+  } finally {
+    focusBusy.value = false
+  }
+}
+
+async function addProfileItem(): Promise<void> {
+  const target = detail.value
+  const value = newProfileValue.value.trim()
+  if (!target || value === '') {
+    toast.error('先写下要记的内容')
+    return
+  }
+  savingProfile.value = true
+  try {
+    await profileApi.add(target.id, newProfileAttribute.value, value)
+    newProfileValue.value = ''
+    await loadProfile(target.id)
+    toast.success('已记下')
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '保存失败')
+  } finally {
+    savingProfile.value = false
+  }
+}
+
+function startCorrect(item: ProfileItem): void {
+  editingProfileId.value = item.id
+  editingProfileValue.value = item.value
+}
+
+function cancelCorrect(): void {
+  editingProfileId.value = ''
+  editingProfileValue.value = ''
+}
+
+async function profileFeedback(item: ProfileItem, feedback: 'correct' | 'out_of_date' | 'not_about_me', corrected?: string): Promise<void> {
+  const target = detail.value
+  if (!target) return
+  let value: string | undefined
+  if (feedback === 'correct') {
+    value = (corrected ?? editingProfileValue.value).trim()
+    if (value === '') return
+  }
+  savingProfile.value = true
+  try {
+    await profileApi.feedback(item.id, feedback, value)
+    cancelCorrect()
+    await loadProfile(target.id)
+    toast.success(feedback === 'not_about_me' ? '已标记为「不是我」并从提示里移除' : '已更新')
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '更新失败')
+  } finally {
+    savingProfile.value = false
   }
 }
 
@@ -402,6 +607,171 @@ onMounted(() => {
             >
               还没有画像资料。
             </div>
+          </SettingsSection>
+
+          <SettingsSection title="她记下的">
+            <template #actions>
+              <span class="text-caption text-muted-foreground">
+                {{ detailProfile.filter((i) => i.status === 'active').length }} 条在用
+              </span>
+            </template>
+            <InlineLoadingRow
+              v-if="profileLoading"
+              size="sm"
+              surface="card-row"
+            >
+              读取中…
+            </InlineLoadingRow>
+            <div
+              v-else-if="detailProfile.length === 0"
+              class="px-4 py-4 text-body text-muted-foreground"
+            >
+              还没有结构化的认识。她说过的称呼、喜欢的、忌口会记在这里。
+            </div>
+            <SettingsRow
+              v-for="(item, index) in detailProfile"
+              :key="item.id"
+              :label="item.label"
+              align="start"
+              :divider="index < detailProfile.length - 1"
+            >
+              <div class="flex w-full flex-col gap-2">
+                <div class="flex items-center gap-2">
+                  <span
+                    class="flex-1 break-words text-body"
+                    :class="item.status === 'active' ? 'text-foreground' : 'text-muted-foreground line-through'"
+                  >{{ item.value }}</span>
+                  <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-caption text-muted-foreground">
+                    {{ profileConfidenceLabel(item.confidence) }} · {{ profileSourceLabel(item.source) }}
+                  </span>
+                  <span
+                    v-if="item.status === 'superseded'"
+                    class="shrink-0 text-caption text-muted-foreground"
+                  >已过时</span>
+                  <span
+                    v-else-if="item.status === 'rejected'"
+                    class="shrink-0 text-caption text-muted-foreground"
+                  >已否认</span>
+                </div>
+                <div
+                  v-if="item.status === 'active'"
+                  class="flex items-center gap-1"
+                >
+                  <template v-if="editingProfileId === item.id">
+                    <Input v-model="editingProfileValue" class="h-8 flex-1" autofocus aria-label="改成什么" @keyup.enter="profileFeedback(item, 'correct')" />
+                    <Button variant="ghost" size="sm" :disabled="savingProfile" @click="cancelCorrect">取消</Button>
+                    <Button size="sm" :loading="savingProfile" @click="profileFeedback(item, 'correct')">保存</Button>
+                  </template>
+                  <template v-else>
+                    <Button variant="ghost" size="sm" :disabled="savingProfile" @click="startCorrect(item)">纠正</Button>
+                    <Button variant="ghost" size="sm" :disabled="savingProfile" @click="profileFeedback(item, 'out_of_date')">过时了</Button>
+                    <Button variant="ghost" size="sm" :disabled="savingProfile" @click="profileFeedback(item, 'not_about_me')">不是我</Button>
+                  </template>
+                </div>
+              </div>
+            </SettingsRow>
+            <SettingsRow label="加一条" stack="sm">
+              <div class="flex w-full items-center gap-2">
+                <Select v-model="newProfileAttribute">
+                  <SelectTrigger class="w-40" aria-label="条目类型"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem v-for="a in PROFILE_ATTRIBUTES" :key="a.value" :value="a.value">{{ a.label }}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Input v-model="newProfileValue" placeholder="例如：乌龙茶" class="flex-1" @keyup.enter="addProfileItem" />
+                <Button size="sm" :loading="savingProfile" @click="addProfileItem">记下</Button>
+              </div>
+            </SettingsRow>
+          </SettingsSection>
+
+          <SettingsSection title="心迹">
+            <template #actions>
+              <span class="text-caption text-muted-foreground">
+                {{ detailTraces.length }} 条
+              </span>
+            </template>
+            <InlineLoadingRow
+              v-if="tracesLoading"
+              size="sm"
+              surface="card-row"
+            >
+              读取中…
+            </InlineLoadingRow>
+            <div
+              v-else-if="detailTraces.length === 0"
+              class="px-4 py-4 text-body text-muted-foreground"
+            >
+              她还没写下关于这个人的心迹。
+            </div>
+            <SettingsRow
+              v-for="(trace, index) in detailTraces"
+              :key="trace.id"
+              :label="fmtTraceTime(trace.createdAt)"
+              align="start"
+              :divider="index < detailTraces.length - 1"
+            >
+              <div class="flex w-full items-start gap-2">
+                <span class="flex-1 whitespace-pre-wrap break-words text-body text-muted-foreground">{{ trace.body }}</span>
+                <Button variant="ghost" size="sm" :disabled="traceBusy" @click="removeTrace(trace)">删除</Button>
+              </div>
+            </SettingsRow>
+            <div class="px-4 pb-3 text-caption text-muted-foreground">
+              心迹只属于这个人：她自己写，别人看不到，也不会因为这里查看就出现在别的会话里。
+            </div>
+          </SettingsSection>
+
+          <SettingsSection title="重点关系">
+            <SettingsRow
+              v-if="isPrimary(detail?.id ?? '')"
+              label="固定位置"
+              description="这是唯一固定的一位，不会被自动换掉"
+            >
+              <span class="text-body text-muted-foreground">一直是</span>
+            </SettingsRow>
+            <SettingsRow
+              v-else
+              label="当前状态"
+              description="重点关系只影响她分配多少注意力，不是给谁排名，也不会通知对方"
+            >
+              <span class="text-body text-muted-foreground">
+                {{ focusPositionOf(detail?.id ?? '') ? '在可变重点位里' : '不在重点位里' }}
+              </span>
+            </SettingsRow>
+            <SettingsRow
+              v-if="!isPrimary(detail?.id ?? '') && focusPositionOf(detail?.id ?? '')"
+              label="锁定"
+              description="锁定后她自己不会把它换掉"
+            >
+              <Switch
+                aria-label="锁定这个重点位置"
+                :model-value="focusPositionOf(detail?.id ?? '')?.locked ?? false"
+                :disabled="focusBusy"
+                @update:model-value="toggleFocusLock"
+              />
+            </SettingsRow>
+            <template #footer>
+              <Button
+                v-if="!isPrimary(detail?.id ?? '') && !focusPositionOf(detail?.id ?? '')"
+                :loading="focusBusy"
+                :disabled="(focus?.positions.filter((p) => p.state !== 'dormant').length ?? 0) >= (focus?.capacity ?? 3)"
+                @click="placeFocus"
+              >
+                放进重点关系
+              </Button>
+              <!-- A locked position cannot be released: the service refuses it.
+                   Offering an enabled button that always fails is worse than
+                   saying why. -->
+              <Button
+                v-else-if="!isPrimary(detail?.id ?? '')"
+                variant="outline"
+                :loading="focusBusy"
+                :disabled="focusPositionOf(detail?.id ?? '')?.locked ?? false"
+                :title="focusPositionOf(detail?.id ?? '')?.locked ? '先在上面关掉锁定再移出' : undefined"
+                @click="releaseFocus"
+              >
+                {{ focusPositionOf(detail?.id ?? '')?.locked ? '已锁定，需先解锁' : '移出重点关系' }}
+              </Button>
+            </template>
           </SettingsSection>
 
           <SettingsSection title="记忆速览">

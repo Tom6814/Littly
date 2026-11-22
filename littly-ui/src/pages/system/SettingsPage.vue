@@ -14,6 +14,11 @@ import {
   Input,
   PageShell,
   SegmentedControl,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   SettingsRow,
   SettingsSection,
   Spinner,
@@ -21,7 +26,7 @@ import {
   toast,
 } from '@felinic/ui'
 import { botsApi, settingsApi } from '@/api/endpoints'
-import { ApiError } from '@/api/client'
+import { ApiError, http } from '@/api/client'
 import { useBots } from '@/stores/bots'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useUiStore, type ThemeMode } from '@/stores/ui'
@@ -34,6 +39,8 @@ const ui = useUiStore()
 const loading = ref(true)
 const savingModel = ref(false)
 const savingVoice = ref(false)
+const savingVision = ref(false)
+const vision = reactive({ enabled: false, format: 'openai', baseURL: '', model: '', apiKey: '', apiKeySet: false })
 const savingPlatform = ref(false)
 const error = ref('')
 const denied = ref(false)
@@ -42,13 +49,30 @@ const modelKeyMask = ref('')
 const editingModelKey = ref(false)
 const voiceKeyMask = ref('')
 const editingVoiceKey = ref(false)
+const modelFormats = [
+  { value: 'openai', label: 'OpenAI Chat Completions（兼容 DeepSeek 等）' },
+  { value: 'responses', label: 'OpenAI Responses' },
+  { value: 'anthropic', label: 'Anthropic Messages（Claude）' },
+  { value: 'google', label: 'Google Gemini' },
+]
+const providerOptions = ref<Array<{id:string;name:string;format:string;clientType:string;baseURL:string;models:string[];embeddingModels:string[];hasKey:boolean}>>([])
+const providerAvailable = ref(false)
+const providerNote = ref('')
 const model = reactive({
+  format: 'openai',
   baseURL: '',
   apiKey: '',
   apiKeySet: false,
   chatModel: '',
   growthModel: '',
   webSearch: '',
+})
+// 向量模型和聊天模型是两个连接：协议、端点、模型都可能不同。
+const embedding = reactive({
+  format: 'openai',
+  baseURL: '',
+  model: '',
+  apiKeyEnv: '',
 })
 const voice = reactive({
   enabled: false,
@@ -58,6 +82,8 @@ const voice = reactive({
   speed: 1,
   apiKey: '',
   apiKeySet: false,
+  deepgramApiKey: '',
+  deepgramApiKeySet: false,
 })
 const platform = reactive({ registrationEnabled: true, seeded: false })
 const theme = computed<ThemeMode>(() => ui.state.theme)
@@ -72,13 +98,32 @@ async function loadAll(): Promise<void> {
   error.value = ''
   try {
     const ai = await settingsApi.getAi()
+    model.format = String(ai.format ?? 'openai')
     model.baseURL = String(ai.baseURL ?? '')
     modelKeyMask.value = String(ai.apiKey ?? '')
     model.apiKey = ''
     model.apiKeySet = Boolean(ai.apiKeySet)
     model.chatModel = String(ai.chatModel ?? '')
     model.growthModel = String(ai.growthModel ?? '')
-    model.webSearch = String(ai.webSearch ?? '')
+    model.webSearch = typeof ai.webSearch === 'string' ? ai.webSearch : ''
+    try {
+      const prov = await http.get<{available:boolean;providers:unknown[];formats:string[]}>('/littly/api/console/ai/providers')
+      providerAvailable.value = prov.available === true
+      providerNote.value = prov.available === true ? '' : '这个实例没有连接 Memoh 数据库，只能手动填写'
+      providerOptions.value = (prov.providers ?? []) as typeof providerOptions.value
+    } catch {
+      providerAvailable.value = false
+      providerOptions.value = []
+    }
+    const ec = ai.embeddingConfig as {format?:string;baseURL?:string;model?:string;apiKeyEnv?:string} | undefined
+    if (ec) {
+      embedding.format = String(ec.format ?? 'openai')
+      embedding.baseURL = String(ec.baseURL ?? '')
+      embedding.model = String(ec.model ?? '')
+      embedding.apiKeyEnv = String(ec.apiKeyEnv ?? '')
+    }
+    const visual = await http.get<{enabled:boolean;format:string;baseURL:string;model:string;apiKeySet:boolean}>('/littly/api/console/settings/vision')
+    Object.assign(vision, visual, {format: String(visual.format || 'openai'), apiKey:''})
     const plat = await settingsApi.getPlatform()
     platform.registrationEnabled = plat.registrationEnabled !== false
     platform.seeded = plat.seeded === true
@@ -102,6 +147,8 @@ async function loadAll(): Promise<void> {
       voiceKeyMask.value = String(v.apiKey ?? '')
       voice.apiKey = ''
       voice.apiKeySet = Boolean(v.apiKeySet)
+      voice.deepgramApiKeySet = Boolean(v.deepgramApiKeySet)
+      voice.deepgramApiKey = ''
     } catch {
       /* 静默：语音设置读取失败不阻塞页面 */
     }
@@ -145,6 +192,7 @@ async function saveModel(): Promise<void> {
   savingModel.value = true
   try {
     await settingsApi.saveAi({
+      format: model.format,
       baseURL: model.baseURL,
       apiKey: nextKey,
       chatModel: model.chatModel,
@@ -161,6 +209,46 @@ async function saveModel(): Promise<void> {
   } finally {
     savingModel.value = false
   }
+}
+
+function applyProvider(value: unknown): void {
+  const name = typeof value === 'string' ? value : ''
+  if (name === '') return
+  const picked = providerOptions.value.find((p) => p.name === name)
+  if (!picked) return
+  if (picked.format) model.format = picked.format
+  if (picked.baseURL) model.baseURL = picked.baseURL
+  if (picked.models.length === 1 && picked.models[0]) model.chatModel = picked.models[0]
+}
+
+async function saveEmbedding(): Promise<void> {
+  savingModel.value = true
+  try {
+    await settingsApi.saveAi({
+      embeddingConfig: {
+        format: embedding.format,
+        baseURL: embedding.baseURL,
+        model: embedding.model,
+        apiKeyEnv: embedding.apiKeyEnv,
+      },
+    })
+    await loadAll()
+    toast.success('向量模型设置已保存')
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '保存失败')
+  } finally {
+    savingModel.value = false
+  }
+}
+
+async function saveVision(): Promise<void> {
+  savingVision.value = true
+  try {
+    await http.put('/littly/api/console/settings/vision', { vision: vision.enabled })
+    await loadAll()
+    toast.success('读图设置已保存')
+  } catch (e) { toast.error(e instanceof Error ? e.message : '保存失败') }
+  finally { savingVision.value = false }
 }
 
 async function saveVoice(): Promise<void> {
@@ -184,6 +272,7 @@ async function saveVoice(): Promise<void> {
         temperature: voice.temperature,
         speed: voice.speed,
         apiKey: nextVoiceKey,
+        deepgramApiKey: voice.deepgramApiKey,
       },
     })
     editingVoiceKey.value = false
@@ -238,8 +327,34 @@ async function rerunOnboarding(): Promise<void> {
       <template v-else>
         <!-- 模型 -->
         <SettingsSection title="模型">
-          <SettingsRow label="Base URL" description="OpenAI 兼容接口地址" stack="sm">
-            <Input v-model="model.baseURL" placeholder="https://…/v1" />
+          <SettingsRow
+            v-if="providerAvailable && providerOptions.length > 0"
+            label="从已有 Provider 导入"
+            description="直接使用 Memoh 里已经配好的提供方，不用重填地址和密钥"
+            stack="sm"
+          >
+            <Select @update:model-value="applyProvider">
+              <SelectTrigger aria-label="选择已有提供方"><SelectValue placeholder="选择一个已配置的提供方" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="p in providerOptions" :key="p.id" :value="p.name">
+                  {{ p.name }}（{{ p.clientType }}{{ p.hasKey ? '' : '，无密钥' }}）
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+          <SettingsRow v-else-if="providerNote" label="已有 Provider" stack="sm">
+            <span class="text-caption text-muted-foreground">{{ providerNote }}</span>
+          </SettingsRow>
+          <SettingsRow label="接口格式" description="按提供方选择协议；不同协议的请求结构不同，选错会直接报错而不是静默降级" stack="sm">
+            <Select v-model="model.format">
+              <SelectTrigger aria-label="接口格式"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="f in modelFormats" :key="f.value" :value="f.value">{{ f.label }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+          <SettingsRow label="Base URL" description="留空则使用该格式的默认地址" stack="sm">
+            <Input v-model="model.baseURL" placeholder="https://…" />
           </SettingsRow>
           <SettingsRow
             label="API Key"
@@ -273,10 +388,56 @@ async function rerunOnboarding(): Promise<void> {
           </template>
         </SettingsSection>
 
-        <!-- 语音 -->
+
+
+        <!-- 向量模型：记忆检索用，和聊天模型是两个连接 -->
+        <SettingsSection title="向量模型">
+          <SettingsRow label="接口格式" description="Gemini 与 OpenAI 兼容接口的请求结构不同，选错会直接失败" stack="sm">
+            <Select v-model="embedding.format">
+              <SelectTrigger aria-label="向量接口格式"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="openai">OpenAI 兼容</SelectItem>
+                <SelectItem value="google">Google Gemini</SelectItem>
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+          <SettingsRow label="接口地址" description="留空则使用该格式的默认地址" stack="sm">
+            <Input v-model="embedding.baseURL" placeholder="https://…" />
+          </SettingsRow>
+          <SettingsRow label="模型" description="例如 text-embedding-004 或 text-embedding-3-small" stack="sm">
+            <Input v-model="embedding.model" placeholder="embedding model" />
+          </SettingsRow>
+          <SettingsRow label="密钥环境变量" description="从环境变量读取，不在页面里保存明文" stack="sm">
+            <Input v-model="embedding.apiKeyEnv" placeholder="例如 GEMINI_API_KEY" />
+          </SettingsRow>
+          <template #footer>
+            <Button :loading="savingModel" @click="saveEmbedding">保存向量模型</Button>
+          </template>
+        </SettingsSection>
+
+        <!-- 读图能力：是模型的一个属性，不是第二个模型 -->
+        <SettingsSection title="读图">
+          <SettingsRow
+            label="当前模型支持读图"
+            description="打开后，相册图片理解和对话里发来的图片都用上面这个模型读取，不需要再单独配置一套视觉接口"
+          >
+            <Switch v-model="vision.enabled" aria-label="当前模型支持读图" />
+          </SettingsRow>
+          <SettingsRow label="使用中的模型" stack="sm">
+            <span class="text-label text-muted-foreground">
+              {{ vision.model || '未设置模型' }}
+              <template v-if="!vision.enabled"> · 未开启读图</template>
+            </span>
+          </SettingsRow>
+          <template #footer><Button :loading="savingVision" @click="saveVision">保存</Button></template>
+        </SettingsSection>
+
         <SettingsSection title="语音">
           <SettingsRow label="语音回复" description="她可以用语音回你消息">
             <Switch v-model="voice.enabled" />
+          </SettingsRow>
+          <SettingsRow label="Deepgram API Key" :description="voice.deepgramApiKeySet ? '已设置；留空保持原密钥' : '语音识别所需密钥'">
+            <Input v-model="voice.deepgramApiKey" type="password" placeholder="输入新的 Deepgram 密钥" autocomplete="off" />
           </SettingsRow>
           <SettingsRow label="语音模型" description="TTS 模型标识" stack="sm">
             <Input v-model="voice.model" placeholder="例如 fish-speech" />

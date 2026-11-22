@@ -10,6 +10,7 @@ import {
   AvatarImage,
   Button,
   ConfirmPopover,
+  SurfaceCard,
   toast,
   useClipboard,
 } from '@felinic/ui'
@@ -33,7 +34,7 @@ const emit = defineEmits<{
 const textLines = computed(() => bubblesOf(props.message.text))
 const images = computed(() => props.message.pieces.filter((p) => p.type === 'image' && (p.url ?? '') !== ''))
 const files = computed(() => props.message.pieces.filter((p) => p.type === 'file' && (p.url ?? '') !== ''))
-const voices = computed(() => props.message.pieces.filter((p) => p.type === 'voice' && (p.url ?? '') !== ''))
+const voices = computed(() => props.message.pieces.filter((p) => (p.type === 'voice' || p.type === 'audio') && (p.url ?? '') !== ''))
 const hasAttachments = computed(() => images.value.length + files.value.length + voices.value.length > 0)
 const reasoning = computed(() => (props.message.reasoning ?? '').trim())
 const isPending = computed(() => props.message.pending === true)
@@ -115,21 +116,21 @@ async function copyText(): Promise<void> {
           <FileText class="size-3.5 shrink-0" />
           <span class="truncate">{{ pieceLabel(file) }}</span>
         </a>
-        <a
-          v-for="(voice, index) in voices"
-          :key="`voice-${index}`"
-          :href="voice.url"
-          target="_blank"
-          rel="noreferrer"
-          class="flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-section-card px-2.5 py-1.5 text-caption text-foreground transition-colors hover:bg-accent"
-        >
-          <Volume2 class="size-3.5 shrink-0" />
-          <span class="truncate">{{ pieceLabel(voice) }}</span>
-        </a>
+        <div v-for="(voice, index) in voices" :key="`audio-${index}`">
+          <audio :src="voice.url" controls preload="none" :aria-label="voice.text || '语音回复'" />
+        </div>
       </div>
 
+      <SurfaceCard v-if="message.replyType === 'call' && message.call" padding="row">
+        <p class="text-control font-medium">{{ message.call.initiator === 'ai' ? '她打来的电话' : '语音通话' }} · {{ Math.round(message.call.durationSec ?? 0) }} 秒</p>
+        <p v-if="message.call.summary" class="mt-1 text-body text-muted-foreground">{{ message.call.summary }}</p>
+        <details v-if="message.call.transcript?.length" class="mt-2 text-body">
+          <summary class="cursor-pointer">查看通话记录</summary>
+          <p v-for="(line, index) in message.call.transcript" :key="index" class="mt-1 whitespace-pre-wrap">{{ line }}</p>
+        </details>
+      </SurfaceCard>
       <!-- 一条消息按行分气泡：换行即分条，空行只作分隔 -->
-      <div class="flex flex-col gap-1" :class="mine ? 'items-end' : 'items-start'">
+      <div v-else class="flex flex-col gap-1" :class="mine ? 'items-end' : 'items-start'">
         <div
           v-for="(line, index) in textLines"
           :key="index"

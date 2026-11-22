@@ -25,6 +25,43 @@ export interface WorldEntry {
   enabled: boolean
   content: string
   comment: string
+  invalidKeys: string[]
+}
+
+export interface WorldTestDecision {
+  id: string
+  comment: string
+  keywordMatched: boolean
+  explicit: boolean
+  probability: number
+  wouldInject: boolean
+  injected: boolean
+  position: string
+  hitKeys: string[]
+  invalidKeys: string[]
+  skipReason?: string
+  contentChars: number
+}
+
+export interface WorldInjectionObservation {
+  at?: string
+  injectedIds: string[]
+  decisions: Array<{ id: string; keywordMatched: boolean; injected: boolean; skipReason?: string }>
+  beforeChars: number
+  afterChars: number
+}
+
+export interface WorldbookListResult {
+  entries: WorldEntry[]
+  lastInjection: WorldInjectionObservation | null
+  limits: { maxEntries: number; maxChars: number; maxEntryChars: number } | null
+}
+
+export interface WorldTestResult {
+  matchedIds: string[]
+  injectedIds: string[]
+  decisions: WorldTestDecision[]
+  sampled: boolean
 }
 
 function toWorldEntry(v: unknown): WorldEntry | undefined {
@@ -45,6 +82,7 @@ function toWorldEntry(v: unknown): WorldEntry | undefined {
     enabled: asBool(v.enabled) ?? true,
     content: asStr(v.content) ?? '',
     comment: asStr(v.comment) ?? '',
+    invalidKeys: pickArray(v, 'invalidKeys').map((k) => String(k ?? '')).filter(Boolean),
   }
 }
 
@@ -63,29 +101,140 @@ export interface WorldEntryInput {
 }
 
 export const worldbookApi = {
-  async list(botId: string): Promise<WorldEntry[]> {
-    const out = await http.get<unknown>('/api/world-entries', { botId })
+  async list(botId: string): Promise<WorldbookListResult> {
+    const out = await http.get<unknown>('/littly/api/console/world-entries', { botId })
     const rec = isRecord(out) ? out : {}
-    return pickArray(rec, 'entries')
-      .map(toWorldEntry)
-      .filter((e): e is WorldEntry => e !== undefined)
+    const rawLast = pickRecord(rec, 'lastInjection')
+    const lastInjection: WorldInjectionObservation | null = rawLast
+      ? {
+          at: asStr(rawLast.at),
+          injectedIds: pickArray(rawLast, 'injectedIds').map((x) => String(x ?? '')).filter(Boolean),
+          decisions: pickArray(rawLast, 'decisions').filter(isRecord).map((d) => ({
+            id: asStr(d.id) ?? '',
+            keywordMatched: asBool(d.keywordMatched) ?? false,
+            injected: asBool(d.injected) ?? false,
+            skipReason: asStr(d.skipReason),
+          })).filter((d) => d.id !== ''),
+          beforeChars: asNum(rawLast.beforeChars) ?? 0,
+          afterChars: asNum(rawLast.afterChars) ?? 0,
+        }
+      : null
+    const rawLimits = pickRecord(rec, 'limits')
+    return {
+      entries: pickArray(rec, 'entries')
+        .map(toWorldEntry)
+        .filter((e): e is WorldEntry => e !== undefined),
+      lastInjection,
+      limits: rawLimits
+        ? {
+            maxEntries: asNum(rawLimits.maxEntries) ?? 16,
+            maxChars: asNum(rawLimits.maxChars) ?? 3000,
+            maxEntryChars: asNum(rawLimits.maxEntryChars) ?? 1200,
+          }
+        : null,
+    }
   },
   async create(input: WorldEntryInput): Promise<void> {
-    await http.post('/api/world-entries', input)
+    await http.post('/littly/api/console/world-entries', input)
   },
   async update(id: string, input: WorldEntryInput): Promise<void> {
-    await http.patch(`/api/world-entries/${encodeURIComponent(id)}`, input)
+    await http.patch(`/littly/api/console/world-entries/${encodeURIComponent(id)}`, input)
   },
   async remove(id: string): Promise<void> {
-    await http.del(`/api/world-entries/${encodeURIComponent(id)}`)
+    await http.del(`/littly/api/console/world-entries/${encodeURIComponent(id)}`)
   },
-  /** 命中测试：与正式匹配共用 evaluateWorldEntry（纯函数，不掷概率）。 */
-  async test(botId: string, text: string): Promise<string[]> {
-    const out = await http.post<unknown>('/api/world-entries/test', { botId, text })
+  /** 命中测试：返回关键词命中、概率抽样与预算跳过的完整决策。 */
+  async test(botId: string, input: { current: string; recent?: string; focus?: string }): Promise<WorldTestResult> {
+    const out = await http.post<unknown>('/littly/api/console/world-entries/test', {
+      botId,
+      text: input.current,
+      current: input.current,
+      recent: input.recent ?? '',
+      focus: input.focus ?? input.current,
+      sample: true,
+    })
     const rec = isRecord(out) ? out : {}
-    return pickArray(rec, 'matchedIds')
-      .map((x) => String(x ?? ''))
-      .filter(Boolean)
+    const decisions = pickArray(rec, 'decisions')
+      .filter(isRecord)
+      .map((d): WorldTestDecision => ({
+        id: asStr(d.id) ?? '',
+        comment: asStr(d.comment) ?? '',
+        keywordMatched: asBool(d.keywordMatched) ?? false,
+        explicit: asBool(d.explicit) ?? false,
+        probability: asNum(d.probability) ?? 0,
+        wouldInject: asBool(d.wouldInject) ?? false,
+        injected: asBool(d.injected) ?? false,
+        position: asStr(d.position) ?? 'after',
+        hitKeys: pickArray(d, 'hitKeys').map((x) => String(x ?? '')).filter(Boolean),
+        invalidKeys: pickArray(d, 'invalidKeys').map((x) => String(x ?? '')).filter(Boolean),
+        skipReason: asStr(d.skipReason),
+        contentChars: asNum(d.contentChars) ?? 0,
+      }))
+      .filter((d) => d.id !== '')
+    return {
+      matchedIds: pickArray(rec, 'matchedIds').map((x) => String(x ?? '')).filter(Boolean),
+      injectedIds: pickArray(rec, 'injectedIds').map((x) => String(x ?? '')).filter(Boolean),
+      decisions,
+      sampled: asBool(rec.sampled) ?? false,
+    }
+  },
+}
+
+/* ---------------- 碎碎念 ---------------- */
+
+export interface WhisperEntry {
+  id: string
+  at: string
+  at_text: string
+  body: string
+  people_ids: string[]
+  event_ids: string[]
+  seq: number
+}
+
+export interface WhisperPageResult {
+  entries: WhisperEntry[]
+  hasMore: boolean
+  nextBefore: number
+  warnings: string[]
+  path: string
+}
+
+function toWhisper(v: unknown): WhisperEntry | undefined {
+  if (!isRecord(v)) return undefined
+  const id = asStr(v.id)
+  if (!id) return undefined
+  return {
+    id,
+    at: asStr(v.at) ?? '',
+    at_text: asStr(v.at_text) ?? asStr(v.at) ?? '',
+    body: asStr(v.body) ?? '',
+    people_ids: pickArray(v, 'people_ids').map((x) => String(x ?? '')).filter(Boolean),
+    event_ids: pickArray(v, 'event_ids').map((x) => String(x ?? '')).filter(Boolean),
+    seq: asNum(v.seq) ?? 0,
+  }
+}
+
+export const whisperApi = {
+  async list(opts: { limit?: number; before?: number; q?: string } = {}): Promise<WhisperPageResult> {
+    const out = await http.get<unknown>('/littly/api/console/whispers', {
+      limit: opts.limit ?? 30,
+      before: opts.before,
+      q: opts.q,
+    })
+    const rec = isRecord(out) ? out : {}
+    return {
+      entries: pickArray(rec, 'entries')
+        .map(toWhisper)
+        .filter((e): e is WhisperEntry => e !== undefined),
+      hasMore: asBool(rec.hasMore) ?? false,
+      nextBefore: asNum(rec.nextBefore) ?? 0,
+      warnings: pickArray(rec, 'warnings').map((x) => String(x ?? '')).filter(Boolean),
+      path: asStr(rec.path) ?? '',
+    }
+  },
+  async remove(id: string): Promise<void> {
+    await http.del(`/littly/api/console/whispers/${encodeURIComponent(id)}`)
   },
 }
 
@@ -386,5 +535,45 @@ export const diaryApi = {
   },
   async remove(id: string): Promise<void> {
     await http.del(`/api/diaries/${encodeURIComponent(id)}`)
+  },
+}
+
+/**
+ * 她安静存下的洞见卡片。
+ *
+ * 保存与分享是两个动作：这里读到的卡片不代表任何人已经收到过消息。
+ */
+export interface InsightCard {
+  id: string
+  title: string
+  body: string
+  peopleNames: string[]
+  evidenceIds: string[]
+  status: string
+  createdAt?: string
+  sharedAt?: string | null
+}
+
+export const insightsApi = {
+  async list(): Promise<InsightCard[]> {
+    const out = await http.get<unknown>('/littly/api/console/insights')
+    const rec = isRecord(out) ? out : {}
+    return pickArray(rec, 'insights').map((raw) => {
+      const v = isRecord(raw) ? raw : {}
+      return {
+        id: asStr(v.id) ?? '',
+        title: asStr(v.title) ?? '',
+        body: asStr(v.body) ?? '',
+        peopleNames: Array.isArray(v.peopleNames) ? (v.peopleNames as string[]) : [],
+        evidenceIds: Array.isArray(v.evidenceIds) ? (v.evidenceIds as string[]) : [],
+        status: asStr(v.status) ?? '',
+        createdAt: asStr(v.createdAt),
+        sharedAt: asStr(v.sharedAt) || null,
+      }
+    }).filter((card) => card.id !== '')
+  },
+  /** 只记录决定，不发送任何消息。 */
+  async act(id: string, action: 'share' | 'dismiss', personId = ''): Promise<void> {
+    await http.post('/littly/api/console/insights', { id, action, personId })
   },
 }

@@ -37,7 +37,35 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+// upstreamDetail returns the diagnostic a handler attached to a failure.
+//
+// Model providers answer with their own words ("invalid api key", "model not
+// found"), and replacing that with "请求失败，请稍后再试" makes every
+// misconfiguration look identical — the operator then has nothing to act on.
+export function upstreamDetail(body: unknown): string {
+  if (!isRecord(body)) return ''
+  const detail = body.detail
+  if (typeof detail !== 'string') return ''
+  return detail.trim()
+}
+
 export function readErrorEnvelope(body: unknown): { code: string; message: string } {
+  // A handler that carried a diagnostic wins over the generic wording, because
+  // it is the only text that says what actually went wrong.
+  const detail = upstreamDetail(body)
+  if (isRecord(body) && typeof body.code === 'string') {
+    // Go Problem responses use stable codes; do not expose private diagnostics.
+    const messages: Record<string, string> = {
+      'http.unauthorized': '登录已过期，请重新输入管理令牌',
+      'http.forbidden': '当前操作没有权限',
+      'http.not_found': '内容不存在，请刷新后重试',
+      'http.bad_request': '输入格式有误，请检查后重试',
+      'http.not_implemented': '此功能尚未接入，请稍后再试',
+      'internal': '操作失败，请稍后重试',
+    }
+    const generic = messages[body.code] ?? '操作未完成，请检查配置后重试'
+    return { code: body.code, message: detail !== '' ? `${generic}（${detail}）` : generic }
+  }
   if (isRecord(body) && isRecord(body.error)) {
     const code = typeof body.error.code === 'string' ? body.error.code : 'error'
     const message =
@@ -45,6 +73,7 @@ export function readErrorEnvelope(body: unknown): { code: string; message: strin
     return { code, message }
   }
   if (typeof body === 'string' && body) return { code: 'error', message: body }
+  if (detail !== '') return { code: 'error', message: detail }
   return { code: 'error', message: '请求失败，请稍后再试' }
 }
 
@@ -55,10 +84,10 @@ export function unwrapData(body: unknown): unknown {
 }
 
 function redirectToLogin(): void {
-  const { pathname } = window.location
-  if (pathname === '/login' || pathname === '/register') return
-  const next = encodeURIComponent(pathname + window.location.search)
-  window.location.assign(`/login?next=${next}`)
+  const route = window.location.hash.slice(1)
+  if (route.startsWith('/login')) return
+  const next = encodeURIComponent(route || '/chat')
+  window.location.assign(`/littly/#/login?next=${next}`)
 }
 
 export interface RequestOptions {

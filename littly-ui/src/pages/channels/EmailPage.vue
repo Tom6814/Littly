@@ -24,6 +24,7 @@ import {
   DialogHeader,
   DialogPanel,
   DialogTitle,
+  FieldStack,
   Input,
   PageShell,
   SettingsRow,
@@ -32,6 +33,7 @@ import {
   StatusDot,
   SurfaceCard,
   Switch,
+  Textarea,
   toast,
 } from '@felinic/ui'
 import { Inbox, Mail, Paperclip, RefreshCw, Search, Send } from 'lucide-vue-next'
@@ -88,6 +90,9 @@ const searching = ref(false)
 
 /* 读信弹窗 */
 const readDialog = reactive({ open: false, loading: false, body: null as MailMessageBody | null, error: '' })
+const replyText = ref('')
+const mailMutating = ref(false)
+const mutationResult = ref('')
 
 /* 发测试邮件结果 */
 const sendDialog = reactive({ open: false, loading: false, dryRun: false, message: '', error: '', preview: '' })
@@ -269,6 +274,8 @@ async function openMessage(message: MailMessage): Promise<void> {
   readDialog.loading = true
   readDialog.body = null
   readDialog.error = ''
+  replyText.value = ''
+  mutationResult.value = ''
   try {
     const out = await mailApi.cmd('read', { uid: message.uid })
     if (!out.ok) {
@@ -281,6 +288,23 @@ async function openMessage(message: MailMessage): Promise<void> {
   } finally {
     readDialog.loading = false
   }
+}
+
+async function mutateMail(command: 'reply' | 'mark-read' | 'mark-unread'): Promise<void> {
+  const uid = readDialog.body?.uid
+  if (!uid || mailMutating.value) return
+  if (command === 'reply' && !replyText.value.trim()) { toast.error('请输入回复正文'); return }
+  mailMutating.value = true
+  mutationResult.value = ''
+  try {
+    const out = await mailApi.cmd(command, {uid, ...(command === 'reply' ? {text:replyText.value.trim()} : {})})
+    if (!out.ok) throw new Error(out.error || '邮件操作失败')
+    if (out.dryRun) { mutationResult.value = '本次仅预演，没有修改邮箱或发送回复。'; return }
+    mutationResult.value = command === 'reply' ? 'SMTP 已接受这封回复。' : '邮件已读状态已更新并核实。'
+    if (command === 'reply') replyText.value = ''
+    else messages.value = messages.value.map(m => m.uid === uid ? {...m, unread:command === 'mark-unread'} : m)
+  } catch (e) { toast.error(e instanceof Error ? e.message : '操作失败') }
+  finally { mailMutating.value = false }
 }
 
 /* ---------------- 发测试邮件 ---------------- */
@@ -307,7 +331,7 @@ async function sendTestMail(): Promise<void> {
     sendDialog.error = ''
     sendDialog.preview = JSON.stringify(out.data, null, 2)
     if (out.dryRun) toast.success('写开关关闭：已生成预演结果（未真正发送）')
-    else toast.success('测试邮件已发送到你的邮箱')
+    else toast.success('SMTP 已接受测试邮件')
   } catch (e) {
     sendDialog.open = true
     sendDialog.loading = false
@@ -673,12 +697,20 @@ const testTone = computed<'warning' | 'neutral' | 'destructive'>(() => {
                 :key="file.filename"
                 class="text-caption text-muted-foreground"
               >
-                {{ file.filename }}（{{ Math.round(file.size / 1024) }} KB）
+                <a v-if="file.url" :href="file.url" download class="underline">{{ file.filename }}</a>
+                <span v-else>{{ file.filename }}</span>（{{ Math.round(file.size / 1024) }} KB）
               </p>
             </div>
+            <FieldStack label="回复正文" for="mail-reply-text">
+              <Textarea id="mail-reply-text" v-model="replyText" placeholder="输入回复正文" :disabled="mailMutating" />
+            </FieldStack>
+            <CalloutBanner v-if="mutationResult" tone="neutral" :description="mutationResult" size="sm" />
           </template>
         </DialogBody>
         <DialogFooter>
+          <Button v-if="readDialog.body" variant="outline" :disabled="mailMutating" @click="mutateMail('mark-read')">标记已读</Button>
+          <Button v-if="readDialog.body" variant="outline" :disabled="mailMutating" @click="mutateMail('mark-unread')">标记未读</Button>
+          <Button v-if="readDialog.body" :loading="mailMutating" @click="mutateMail('reply')">{{ writeAllowed ? '发送回复' : '预演回复' }}</Button>
           <Button variant="outline" @click="readDialog.open = false">关闭</Button>
         </DialogFooter>
       </DialogPanel>
@@ -701,7 +733,7 @@ const testTone = computed<'warning' | 'neutral' | 'destructive'>(() => {
               :description="
                 sendDialog.dryRun
                   ? '打开上方的写操作开关后，再点「发测试邮件」即可真正发送。'
-                  : '测试邮件已发送到你的绑定地址，稍后可在收件箱预览里确认。'
+                  : 'SMTP 已接受测试邮件，稍后可在收件箱里确认是否送达。'
               "
             />
             <CodePanel

@@ -29,6 +29,19 @@ export default defineConfig({
       '/api': {
         target: proxyTarget,
         changeOrigin: true,
+        // The Go server owns /littly/api; dev-only compatibility for the
+        // console shell's /api calls.
+        rewrite: (path) => {
+          if (path.startsWith('/api/auth/') || path.startsWith('/api/wechat/')) {
+            return path.replace(/^\/api/, '/littly/api')
+          }
+          return path.replace(/^\/api/, '/littly/api/console')
+        },
+      },
+      // The Go server mounts the single-person console API under /littly.
+      '/littly/api': {
+        target: proxyTarget,
+        changeOrigin: true,
       },
     },
   },

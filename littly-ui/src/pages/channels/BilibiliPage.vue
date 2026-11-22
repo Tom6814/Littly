@@ -354,7 +354,7 @@ async function runPreview(): Promise<void> {
 </script>
 
 <template>
-  <PageShell title="Bilibili" description="扫码登录或自动提取本机浏览器 Cookie，让她能用你的 B 站账号。">
+  <PageShell title="Bilibili" description="扫码登录或检测实例浏览器中的登录状态，让她能用你的 B 站账号。">
     <template #actions>
       <Badge :variant="unavailable ? 'warning' : authenticated ? 'success' : 'outline'">
         {{ unavailable ? '接口未就绪' : authenticated ? '已登录' : '未登录' }}
@@ -390,7 +390,7 @@ async function runPreview(): Promise<void> {
       <template v-else>
         <!-- 状态卡 -->
         <SettingsSection title="账号">
-          <SettingsRow label="登录状态" description="bilibili-cli 的凭证状态">
+          <SettingsRow label="登录状态" description="实例浏览器最近一次账号检测结果">
             <div class="flex items-center gap-2 text-control text-foreground">
               <StatusDot :status="authenticated ? 'success' : unavailable ? 'warning' : 'idle'" />
               {{ accountLabel }}
@@ -466,7 +466,7 @@ async function runPreview(): Promise<void> {
               提取 Cookie
             </Button>
           </SettingsRow>
-          <SettingsRow label="写操作" description="默认关闭；关闭时点赞/投币/三连等写命令只会预演">
+          <SettingsRow label="写操作" description="关闭时点赞/投币/三连等写命令只会预演">
             <div class="flex items-center gap-2">
               <Switch
                 :model-value="writeAllowed"

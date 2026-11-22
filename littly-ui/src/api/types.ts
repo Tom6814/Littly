@@ -30,6 +30,7 @@ export interface ChatMessage {
   text: string
   pieces: ChatMessagePiece[]
   replyType?: string
+  call?: { callId?: string; durationSec?: number; initiator?: string; summary?: string; transcript?: string[] }
   reasoning?: string
   deliveryStatus?: string
   bufferStatus?: string
@@ -156,6 +157,9 @@ export interface ChannelConfig {
 }
 
 export interface AiSettings {
+  /** Wire protocol: openai | responses | anthropic | google. */
+  format?: string
+  formats?: string[]
   baseUrl?: string
   apiKey?: string
   model?: string
