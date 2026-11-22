@@ -4,6 +4,51 @@ import "time"
 
 const SchemaVersion = 2
 
+// Message origins classify where a message came from. The origin decides
+// whether a message counts as a real human exchange. Background tasks, model
+// turns, whispers and tool activity must never advance a human baseline.
+const (
+	// MessageOriginHuman is a message a person typed or sent in real time.
+	MessageOriginHuman = "human"
+	// MessageOriginImported is history imported from elsewhere. Its record
+	// time is not the occurrence time unless OccurredAt is set.
+	MessageOriginImported = "imported"
+	// MessageOriginSynthetic is a system-composed message.
+	MessageOriginSynthetic = "synthetic"
+	// MessageOriginAuto is an automatic or proactive delivery.
+	MessageOriginAuto = "auto"
+	// MessageOriginBackground is output of a background task.
+	MessageOriginBackground = "background"
+	// MessageOriginUnknown is used when the origin cannot be established.
+	MessageOriginUnknown = "unknown"
+)
+
+// Time precision describes how exact a stored instant is. It is never
+// upgraded without evidence: a date-only fact stays date-only.
+const (
+	PrecisionExact   = "exact"
+	PrecisionMinute  = "minute"
+	PrecisionHour    = "hour"
+	PrecisionDay     = "day"
+	PrecisionUnknown = "unknown"
+)
+
+// NormalizeMessageOrigin maps a stored origin onto a known class. Legacy rows
+// carry no origin: a user-authored inbound message is treated as human input,
+// everything else is system output. Nothing is invented from a timestamp.
+func NormalizeMessageOrigin(origin string) string {
+	switch origin {
+	case MessageOriginHuman, MessageOriginImported, MessageOriginSynthetic, MessageOriginAuto, MessageOriginBackground:
+		return origin
+	case MessageOriginUnknown:
+		return MessageOriginUnknown
+	case "":
+		return MessageOriginUnknown
+	default:
+		return MessageOriginUnknown
+	}
+}
+
 type Person struct {
 	ID                string     `json:"id"`
 	DisplayName       string     `json:"display_name"`
@@ -23,29 +68,62 @@ type Person struct {
 	Boundaries        string     `json:"boundaries"`
 	InteractionCount  int        `json:"interaction_count"`
 	LastInteractionAt *time.Time `json:"last_interaction_at,omitempty"`
-	ArchivedAt        *time.Time `json:"archived_at,omitempty"`
-	ArchiveReason     string     `json:"archive_reason"`
-	RestoredAt        *time.Time `json:"restored_at,omitempty"`
-	RestoreCount      int        `json:"restore_count"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
+	// LastHumanInteractionAt is the last real human exchange with this
+	// identity. Background tasks and system messages never advance it.
+	LastHumanInteractionAt *time.Time `json:"last_human_interaction_at,omitempty"`
+	// LastHumanChannel records where that human exchange happened.
+	LastHumanChannel string `json:"last_human_channel,omitempty"`
+	// Timezone is the identity's own zone when it is explicitly configured.
+	// An empty value means "unknown", never "the server's zone".
+	TimezoneExplicit bool       `json:"timezone_explicit,omitempty"`
+	ArchivedAt       *time.Time `json:"archived_at,omitempty"`
+	ArchiveReason    string     `json:"archive_reason"`
+	RestoredAt       *time.Time `json:"restored_at,omitempty"`
+	RestoreCount     int        `json:"restore_count"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 type Memory struct {
-	ID                 string    `json:"id"`
-	Domain             string    `json:"domain"` // life|feelings|thoughts|plans|knowledge|routines
-	Kind               string    `json:"kind"`   // episodic|semantic|social|reflection
-	Title              string    `json:"title"`
-	Body               string    `json:"body"`
-	EventTime          time.Time `json:"event_time"`
-	RecordTime         time.Time `json:"record_time"`
+	ID         string    `json:"id"`
+	Domain     string    `json:"domain"` // life|feelings|thoughts|plans|knowledge|routines
+	Kind       string    `json:"kind"`   // episodic|semantic|social|reflection
+	Title      string    `json:"title"`
+	Body       string    `json:"body"`
+	EventTime  time.Time `json:"event_time"`           // when it happened
+	KnownTime  time.Time `json:"known_time,omitempty"` // when she learned it
+	RecordTime time.Time `json:"record_time"`
+	// TargetTime is a planned or promised time. It is not an occurrence and
+	// never replaces EventTime.
+	TargetTime *time.Time `json:"target_time,omitempty"`
+	// ValidFrom and ValidUntil bound a state that was true during an
+	// interval. A past plan is a past plan, not a completed fact.
+	ValidFrom  *time.Time `json:"valid_from,omitempty"`
+	ValidUntil *time.Time `json:"valid_until,omitempty"`
+	// TimePrecision states how exact EventTime is. "unknown" keeps the fact
+	// honest instead of inventing a precise moment.
+	TimePrecision string `json:"time_precision,omitempty"`
+	// EventTimeKnown is false when the occurrence time is genuinely unknown.
+	// A record time is never promoted to an occurrence time.
+	EventTimeKnown     bool      `json:"event_time_known,omitempty"`
 	Importance         int       `json:"importance"` // 1..5
 	Visibility         string    `json:"visibility"` // public|relationship|private
 	VisibilityPeopleID string    `json:"visibility_people_id,omitempty"`
 	Emotion            string    `json:"emotion"`
 	PeopleIDs          []string  `json:"people_ids"`
 	Source             string    `json:"source"`
+	SourceIDs          []string  `json:"source_ids,omitempty"`
+	SourceVersion      string    `json:"source_version,omitempty"`
 	VaultPath          string    `json:"vault_path"`
+	Version            int       `json:"version,omitempty"`
+	Status             string    `json:"status,omitempty"` // active|superseded|retracted|invalidated|expired
+	SupersededBy       string    `json:"superseded_by,omitempty"`
+	Assertion          string    `json:"assertion,omitempty"` // event|user_statement|other_statement|agent_feeling|inference|plan|promise
+	Confidence         float64   `json:"confidence,omitempty"`
+	Uncertainty        string    `json:"uncertainty,omitempty"`
+	DerivedFrom        []string  `json:"derived_from,omitempty"`
+	ConflictWith       []string  `json:"conflict_with,omitempty"`
+	UpdatedAt          time.Time `json:"updated_at,omitempty"`
 }
 
 type Activity struct {
@@ -98,18 +176,20 @@ type Heartbeat struct {
 }
 
 type HeartbeatRun struct {
-	ID          string     `json:"id"`
-	HeartbeatID string     `json:"heartbeat_id,omitempty"`
-	Kind        string     `json:"kind"` // self|fallback|event|manual
-	StartedAt   time.Time  `json:"started_at"`
-	EndedAt     *time.Time `json:"ended_at,omitempty"`
-	Outcome     string     `json:"outcome"` // living|progress|done|blocked|resting|needs_attention|noop|interrupted|error
-	Notify      *bool      `json:"notify,omitempty"`
-	Summary     string     `json:"summary"`
-	ModelTurns  int        `json:"model_turns"`
-	NextDueAt   *time.Time `json:"next_due_at,omitempty"`
-	NextReason  string     `json:"next_reason"`
-	Error       string     `json:"error"`
+	ID               string     `json:"id"`
+	HeartbeatID      string     `json:"heartbeat_id,omitempty"`
+	Kind             string     `json:"kind"` // self|fallback|event|manual
+	StartedAt        time.Time  `json:"started_at"`
+	EndedAt          *time.Time `json:"ended_at,omitempty"`
+	Outcome          string     `json:"outcome"` // living|progress|done|blocked|resting|needs_attention|noop|interrupted|error
+	Notify           *bool      `json:"notify,omitempty"`
+	Summary          string     `json:"summary"`
+	ModelTurns       int        `json:"model_turns"`
+	NextDueAt        *time.Time `json:"next_due_at,omitempty"`
+	NextReason       string     `json:"next_reason"`
+	Error            string     `json:"error"`
+	PrivateAccess    bool       `json:"private_access,omitempty"`
+	NotifySuppressed bool       `json:"notify_suppressed,omitempty"`
 }
 
 type ReplyDecision struct {
@@ -147,16 +227,31 @@ type Outbox struct {
 }
 
 type Message struct {
-	ID             string    `json:"id"`
-	ConversationID string    `json:"conversation_id"`
-	Channel        string    `json:"channel"`
-	PeopleID       string    `json:"people_id"`
-	Role           string    `json:"role"` // user|assistant|system
-	Content        string    `json:"content"`
-	At             time.Time `json:"at"`
-	ExternalID     string    `json:"external_id,omitempty"`
-	ReplyTo        string    `json:"reply_to,omitempty"`
-	Direction      string    `json:"direction"` // inbound|outbound
+	ID               string    `json:"id"`
+	ConversationID   string    `json:"conversation_id"`
+	ConversationType string    `json:"conversation_type,omitempty"` // private|group|thread
+	Channel          string    `json:"channel"`
+	PeopleID         string    `json:"people_id"`
+	Role             string    `json:"role"` // user|assistant|system
+	Content          string    `json:"content"`
+	At               time.Time `json:"at"`
+	// OccurredAt is the true occurrence time when it differs from At. It is
+	// set for imported history whose real moment is known; it stays nil when
+	// only the record time is known.
+	OccurredAt *time.Time `json:"occurred_at,omitempty"`
+	// Origin classifies the source of the message. Empty means legacy.
+	Origin string `json:"origin,omitempty"`
+	// OriginTimezone is the IANA zone the source reported, when it reported
+	// one. It is never inferred from IP, language or data centre.
+	OriginTimezone string `json:"origin_timezone,omitempty"`
+	// TimePrecision states how exact the stored instant is.
+	TimePrecision string `json:"time_precision,omitempty"`
+	// SourceVersion is the content hash of the source event this message
+	// was projected from. It is what makes an edited message detectable.
+	SourceVersion string `json:"source_version,omitempty"`
+	ExternalID    string `json:"external_id,omitempty"`
+	ReplyTo       string `json:"reply_to,omitempty"`
+	Direction     string `json:"direction"` // inbound|outbound
 }
 
 type Conversation struct {
@@ -244,6 +339,18 @@ type RuntimeState struct {
 	LastTickAt        time.Time  `json:"last_tick_at"`
 	NoopStreak        int        `json:"noop_streak"`
 	HeartbeatPaused   bool       `json:"heartbeat_paused"`
+	// LastHumanInteractionAt is the last real human exchange. Heartbeats,
+	// dreams, whispers and tool rounds never advance it.
+	LastHumanInteractionAt *time.Time `json:"last_human_interaction_at,omitempty"`
+	// LastBackgroundActivityAt is the last background task activity, tracked
+	// separately from human contact.
+	LastBackgroundActivityAt *time.Time `json:"last_background_activity_at,omitempty"`
+	// LastDreamAt and LastWhisperAt let the agent tell her own background
+	// activity apart from a human conversation.
+	LastDreamAt   *time.Time `json:"last_dream_at,omitempty"`
+	LastWhisperAt *time.Time `json:"last_whisper_at,omitempty"`
+	// LastToolActivityAt is the last tool execution, human-initiated or not.
+	LastToolActivityAt *time.Time `json:"last_tool_activity_at,omitempty"`
 }
 
 type State struct {
@@ -267,5 +374,13 @@ type State struct {
 	Threads        []Thread        `json:"threads"`
 	Events         []Event         `json:"events"`
 	Runtime        RuntimeState    `json:"runtime"`
-	Meta           map[string]any  `json:"meta,omitempty"`
+	// Standing structures are first-class fields, not entries in Meta. Keeping
+	// them in Meta forced a hand-written codec and produced a recurring class of
+	// bug where a value written during a mutation has a Go type and the same
+	// value after a reload has a JSON type.
+	RelationshipFocus []RelationshipFocus `json:"relationship_focus,omitempty"`
+	ProfileItems      []ProfileItem      `json:"profile_items,omitempty"`
+	HeartTraces       []HeartTrace       `json:"heart_traces,omitempty"`
+	InsightCards      []InsightCard      `json:"insight_cards,omitempty"`
+	Meta              map[string]any     `json:"meta,omitempty"`
 }
