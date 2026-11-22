@@ -23,7 +23,18 @@ type Person struct {
 	Traits     map[string]int `json:"traits"`
 }
 
+// Brain is the model connection. Format selects the wire protocol: the same
+// key and model can be reached through different APIs, and a provider that only
+// speaks one of them must not be forced into another's shape.
 type Brain struct {
+	// Format is one of openai (chat/completions, the default),
+	// responses (OpenAI Responses API), anthropic (Messages API) or
+	// google (Gemini generateContent).
+	Format string `json:"format,omitempty"`
+	// Vision states whether this model can read images. It replaces the old
+	// separate "image analysis" connection, which duplicated the endpoint and
+	// key and made it ambiguous which one a photo actually used.
+	Vision         bool    `json:"vision,omitempty"`
 	BaseURL        string  `json:"base_url"`
 	Model          string  `json:"model"`
 	APIKeyEnv      string  `json:"api_key_env"`
@@ -48,12 +59,29 @@ type Heartbeat struct {
 }
 
 type Memory struct {
-	VaultDir      string  `json:"vault_dir"`
-	RetrievalTopK int     `json:"retrieval_top_k"`
-	ImportanceW   float64 `json:"importance_weight"`
-	RecencyW      float64 `json:"recency_weight"`
-	RelevanceW    float64 `json:"relevance_weight"`
-	DreamHour     int     `json:"dream_hour"`
+	EmbeddingProvider  string  `json:"embedding_provider,omitempty"`
+	EmbeddingBaseURL   string  `json:"embedding_base_url,omitempty"`
+	EmbeddingModel     string  `json:"embedding_model,omitempty"`
+	EmbeddingAPIKeyEnv string  `json:"embedding_api_key_env,omitempty"`
+	EmbeddingBatch     int     `json:"embedding_batch"`
+	EmbeddingSeconds   int     `json:"embedding_interval_seconds"`
+	VaultDir           string  `json:"vault_dir"`
+	RetrievalTopK      int     `json:"retrieval_top_k"`
+	RetrievalChars     int     `json:"retrieval_char_budget"`
+	ImportanceW        float64 `json:"importance_weight"`
+	RecencyW           float64 `json:"recency_weight"`
+	RelevanceW         float64 `json:"relevance_weight"`
+	DreamHour          int     `json:"dream_hour"`
+	DreamMaxGroups     int     `json:"dream_max_groups"`
+	DreamMaxMessages   int     `json:"dream_max_messages"`
+	DreamMaxChars      int     `json:"dream_max_chars"`
+	WhisperRecent      int     `json:"whisper_recent"`
+	WhisperRecentChars int     `json:"whisper_recent_chars"`
+	// WhisperRecentMaxAgeDays stops old thoughts from being injected
+	// automatically. They stay readable on demand. Zero means no limit.
+	WhisperRecentMaxAgeDays int `json:"whisper_recent_max_age_days"`
+	WorldbookMaxChars       int `json:"worldbook_max_chars"`
+	WorldbookMaxEntry       int `json:"worldbook_max_entry_chars"`
 }
 
 type Workbench struct {
@@ -80,7 +108,7 @@ type ChannelConnection struct {
 }
 
 type Channels struct {
-	SnowLuma    SnowLuma                      `json:"snowluma"`
+	SnowLuma    SnowLuma                     `json:"snowluma"`
 	Connections map[string]ChannelConnection `json:"connections,omitempty"`
 }
 
@@ -142,10 +170,21 @@ func Default() Config {
 	c.Heartbeat.MaxTurnsPerDay = 24
 	c.Memory.VaultDir = "data/vault"
 	c.Memory.RetrievalTopK = 12
+	c.Memory.RetrievalChars = 1200
 	c.Memory.ImportanceW = 0.25
 	c.Memory.RecencyW = 0.20
 	c.Memory.RelevanceW = 0.55
 	c.Memory.DreamHour = 3
+	c.Memory.DreamMaxGroups = 12
+	c.Memory.DreamMaxMessages = 240
+	c.Memory.DreamMaxChars = 60000
+	c.Memory.WhisperRecent = 3
+	c.Memory.WhisperRecentChars = 420
+	c.Memory.WhisperRecentMaxAgeDays = 45
+	c.Memory.WorldbookMaxChars = 3000
+	c.Memory.WorldbookMaxEntry = 1200
+	c.Memory.EmbeddingBatch = 16
+	c.Memory.EmbeddingSeconds = 300
 	c.Workbench.Dir = "data/workspace"
 	c.Workbench.MaxFileBytes = 8 << 20
 	c.Workbench.AllowNetwork = true
@@ -231,6 +270,39 @@ func (c *Config) Resolve() error {
 	if c.Memory.RetrievalTopK <= 0 {
 		c.Memory.RetrievalTopK = 12
 	}
+	if c.Memory.RetrievalChars <= 0 {
+		c.Memory.RetrievalChars = 1200
+	}
+	if c.Memory.DreamMaxGroups <= 0 {
+		c.Memory.DreamMaxGroups = 12
+	}
+	if c.Memory.DreamMaxMessages <= 0 {
+		c.Memory.DreamMaxMessages = 240
+	}
+	if c.Memory.DreamMaxChars <= 0 {
+		c.Memory.DreamMaxChars = 60000
+	}
+	if c.Memory.WhisperRecent < 0 {
+		c.Memory.WhisperRecent = 3
+	}
+	if c.Memory.WhisperRecent > 5 {
+		c.Memory.WhisperRecent = 5
+	}
+	if c.Memory.WhisperRecentChars <= 0 {
+		c.Memory.WhisperRecentChars = 420
+	}
+	if c.Memory.WorldbookMaxChars <= 0 {
+		c.Memory.WorldbookMaxChars = 3000
+	}
+	if c.Memory.WorldbookMaxEntry <= 0 {
+		c.Memory.WorldbookMaxEntry = 1200
+	}
+	if c.Memory.EmbeddingBatch <= 0 {
+		c.Memory.EmbeddingBatch = 16
+	}
+	if c.Memory.EmbeddingSeconds <= 0 {
+		c.Memory.EmbeddingSeconds = 300
+	}
 	if c.Workbench.AutoActivityMinutes == 0 {
 		c.Workbench.AutoActivityMinutes = 180
 		c.Workbench.BrowserURL = "http://littly-browser:9222"
@@ -243,6 +315,9 @@ func (c *Config) Resolve() error {
 	}
 	if c.Person.Traits == nil {
 		c.Person.Traits = Default().Person.Traits
+	}
+	if c.Memory.WhisperRecentMaxAgeDays == 0 {
+		c.Memory.WhisperRecentMaxAgeDays = Default().Memory.WhisperRecentMaxAgeDays
 	}
 	return c.Validate()
 }

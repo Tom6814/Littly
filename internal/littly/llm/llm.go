@@ -1,4 +1,3 @@
-// Package llm is a tiny OpenAI-compatible chat client (DeepSeek first).
 package llm
 
 import (
@@ -9,11 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
-
-	"github.com/felinics/memoh/internal/littly/config"
 )
 
 type Role string
@@ -35,11 +31,13 @@ type ToolCall struct {
 }
 
 type Message struct {
-	Role       Role       `json:"role"`
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	Name       string     `json:"name,omitempty"`
+	Role             Role       `json:"role"`
+	Content          string     `json:"content"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
+	Name             string     `json:"name,omitempty"`
+	ImageURLs        []string   `json:"image_urls,omitempty"`
 }
 
 type Tool struct {
@@ -61,10 +59,11 @@ type Request struct {
 }
 
 type Response struct {
-	Content   string
-	ToolCalls []ToolCall
-	Usage     Usage
-	Model     string
+	Content          string
+	ReasoningContent string
+	ToolCalls        []ToolCall
+	Usage            Usage
+	Model            string
 }
 
 type Usage struct {
@@ -78,53 +77,25 @@ type Client interface {
 	Model() string
 }
 
-type DeepSeek struct {
-	baseURL string
-	model   string
-	apiKey  string
-	http    *http.Client
-	temp    float64
-	maxTok  int
-}
-
-func NewDeepSeek(cfg config.Brain) (*DeepSeek, error) {
-	key := cfg.APIKey
-	if key == "" && cfg.APIKeyEnv != "" {
-		key = os.Getenv(cfg.APIKeyEnv)
-	}
-	if key == "" {
-		key = os.Getenv("LITTLY_API_KEY")
-	}
-	if key == "" {
-		key = os.Getenv("DEEPSEEK_API_KEY")
-	}
-	if key == "" {
-		return nil, ErrMissingKey
-	}
-	base := strings.TrimRight(cfg.BaseURL, "/")
-	if base == "" {
-		base = "https://api.deepseek.com"
-	}
-	to := cfg.TimeoutSeconds
-	if to <= 0 {
-		to = 90
-	}
-	return &DeepSeek{
-		baseURL: base, model: cfg.Model, apiKey: key, temp: cfg.Temperature,
-		maxTok: cfg.MaxTokens, http: &http.Client{Timeout: time.Duration(to) * time.Second},
-	}, nil
-}
-
 var ErrMissingKey = errors.New("missing LLM API key (set LITTLY_API_KEY or config brain.api_key)")
 
-func (d *DeepSeek) Model() string { return d.model }
+// ---------------------------------------------------------------------------
+// OpenAI chat/completions (the default protocol)
+// ---------------------------------------------------------------------------
+
+// chatClient speaks the chat/completions shape. It is the default because it is
+// what most compatible endpoints implement, including DeepSeek.
+type chatClient struct{ cfg wireConfig }
+
+func (c *chatClient) Model() string { return c.cfg.model }
 
 type chatMessage struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	Name       string     `json:"name,omitempty"`
+	Role             string     `json:"role"`
+	Content          any        `json:"content"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
+	Name             string     `json:"name,omitempty"`
 }
 
 type chatRequest struct {
@@ -134,6 +105,12 @@ type chatRequest struct {
 	Temperature float64       `json:"temperature"`
 	MaxTokens   int           `json:"max_tokens,omitempty"`
 	Stream      bool          `json:"stream"`
+	// DeepSeek V4 thinking mode is enabled by default. Tool-call history must
+	// then carry reasoning_content across every round; the service does not
+	// persist that private chain, so explicitly disable thinking for this
+	// OpenAI-compatible endpoint. Reasoning fields remain supported if a future
+	// model/provider returns them.
+	Thinking map[string]string `json:"thinking,omitempty"`
 }
 
 type chatResponse struct {
@@ -151,71 +128,64 @@ type chatResponse struct {
 	} `json:"error"`
 }
 
-func (d *DeepSeek) Chat(ctx context.Context, req Request) (Response, error) {
-	msgs := make([]chatMessage, 0, len(req.Messages))
+func (c *chatClient) Chat(ctx context.Context, req Request) (Response, error) {
+	messages := make([]chatMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
-		msgs = append(msgs, chatMessage{Role: string(m.Role), Content: m.Content, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID, Name: m.Name})
+		messages = append(messages, chatMessage{
+			Role:             string(m.Role),
+			Content:          openAIContent(m),
+			ReasoningContent: m.ReasoningContent,
+			ToolCalls:        m.ToolCalls,
+			ToolCallID:       m.ToolCallID,
+			Name:             m.Name,
+		})
 	}
-	temp := req.Temperature
-	if temp == 0 {
-		temp = d.temp
-	}
-	maxTok := req.MaxTokens
-	if maxTok == 0 {
-		maxTok = d.maxTok
-	}
-	body, err := json.Marshal(chatRequest{Model: d.model, Messages: msgs, Tools: req.Tools, Temperature: temp, MaxTokens: maxTok})
+	body, err := json.Marshal(chatRequest{
+		Model: c.cfg.model, Messages: messages, Tools: req.Tools,
+		Temperature: req.Temperature, MaxTokens: c.cfg.maxTokens(req),
+		Thinking: map[string]string{"type": "disabled"},
+	})
 	if err != nil {
 		return Response{}, err
 	}
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return Response{}, ctx.Err()
-			case <-time.After(time.Duration(attempt) * 2 * time.Second):
-			}
-		}
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, d.baseURL+"/chat/completions", bytes.NewReader(body))
-		if err != nil {
-			return Response{}, err
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("Authorization", "Bearer "+d.apiKey)
-		resp, err := d.http.Do(httpReq)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-		resp.Body.Close()
-		if resp.StatusCode == 429 || resp.StatusCode >= 500 {
-			lastErr = fmt.Errorf("llm http %d: %s", resp.StatusCode, truncate(string(raw), 400))
-			continue
-		}
-		if resp.StatusCode >= 400 {
-			return Response{}, fmt.Errorf("llm http %d: %s", resp.StatusCode, truncate(string(raw), 400))
-		}
-		var cr chatResponse
-		if err := json.Unmarshal(raw, &cr); err != nil {
-			return Response{}, fmt.Errorf("llm decode: %w", err)
-		}
-		if cr.Error != nil {
-			return Response{}, fmt.Errorf("llm error: %s", cr.Error.Message)
-		}
-		if len(cr.Choices) == 0 {
-			return Response{}, fmt.Errorf("llm returned no choices")
-		}
-		ch := cr.Choices[0]
-		out := Response{Content: ch.Message.Content, ToolCalls: ch.Message.ToolCalls, Usage: cr.Usage, Model: cr.Model}
-		// Some providers return tool calls as a string in content when tools are unsupported.
-		if len(out.ToolCalls) == 0 && strings.Contains(out.Content, "\"tool_calls\"") {
-			// leave content as-is; callers may parse JSON decisions
-		}
-		return out, nil
+	raw, err := c.cfg.postJSON(ctx, c.cfg.baseURL+"/chat/completions", body, map[string]string{
+		"Authorization": "Bearer " + c.cfg.apiKey,
+	})
+	if err != nil {
+		return Response{}, err
 	}
-	return Response{}, fmt.Errorf("llm failed: %w", lastErr)
+	var decoded chatResponse
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return Response{}, fmt.Errorf("llm decode: %w", err)
+	}
+	if decoded.Error != nil {
+		return Response{}, fmt.Errorf("llm error: %s", decoded.Error.Message)
+	}
+	if len(decoded.Choices) == 0 {
+		return Response{}, fmt.Errorf("llm returned no choices")
+	}
+	choice := decoded.Choices[0]
+	text, _ := choice.Message.Content.(string)
+	return Response{
+		Content:          text,
+		ReasoningContent: choice.Message.ReasoningContent,
+		ToolCalls:        choice.Message.ToolCalls,
+		Usage:            decoded.Usage,
+		Model:            decoded.Model,
+	}, nil
+}
+
+// openAIContent keeps the text-only shape when there is no image, and switches
+// to the parts array only when an image is actually attached.
+func openAIContent(m Message) any {
+	if len(m.ImageURLs) == 0 {
+		return m.Content
+	}
+	parts := []map[string]any{{"type": "text", "text": m.Content}}
+	for _, image := range m.ImageURLs {
+		parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": image}})
+	}
+	return parts
 }
 
 func truncate(s string, n int) string {
@@ -268,4 +238,118 @@ func ParseJSONInto(s string, v any) error {
 		return fmt.Errorf("no JSON object in model output")
 	}
 	return json.Unmarshal([]byte(js), v)
+}
+
+// ---------------------------------------------------------------------------
+// Shared transport
+// ---------------------------------------------------------------------------
+
+// httpDoer is the subset of http.Client the clients need, so a test can point a
+// client at a local server.
+type httpDoer interface {
+	Do(req *http.Request) (*http.Response, error)
+}
+
+func newHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout}
+}
+
+// postJSON sends one request and returns the body.
+//
+// A 429 or a 5xx is retried; a 4xx is returned immediately because repeating a
+// malformed or unauthorised request only wastes the caller's turn. The error
+// text carries the provider's own message so a bad model name or a rejected key
+// is visible instead of being reported as a generic failure.
+func (c wireConfig) postJSON(ctx context.Context, url string, body []byte, headers map[string]string) ([]byte, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(attempt) * 2 * time.Second):
+			}
+		}
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		for key, value := range headers {
+			httpReq.Header.Set(key, value)
+		}
+		resp, err := c.http.Do(httpReq)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+		if resp.StatusCode == 429 || resp.StatusCode >= 500 {
+			lastErr = fmt.Errorf("llm http %d: %s", resp.StatusCode, truncate(string(raw), 400))
+			continue
+		}
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("llm http %d: %s", resp.StatusCode, truncate(string(raw), 600))
+		}
+		return raw, nil
+	}
+	return nil, fmt.Errorf("llm failed: %w", lastErr)
+}
+
+// schemaForProvider returns a copy of a tool schema with keys a given provider
+// rejects removed. It never changes the meaning: an unknown keyword is dropped,
+// not rewritten into something else.
+func schemaForProvider(schema map[string]any, dropKeys ...string) map[string]any {
+	drop := map[string]bool{}
+	for _, k := range dropKeys {
+		drop[k] = true
+	}
+	out := map[string]any{}
+	for k, v := range schema {
+		if drop[k] {
+			continue
+		}
+		out[k] = sanitizeSchemaValue(v, drop)
+	}
+	return out
+}
+
+func sanitizeSchemaValue(v any, drop map[string]bool) any {
+	switch typed := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, inner := range typed {
+			if drop[k] {
+				continue
+			}
+			out[k] = sanitizeSchemaValue(inner, drop)
+		}
+		return out
+	case []any:
+		out := make([]any, 0, len(typed))
+		for _, item := range typed {
+			out = append(out, sanitizeSchemaValue(item, drop))
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// splitSystem lifts the system messages out of a conversation. The Anthropic and
+// Gemini APIs carry the system prompt outside the message list, so the boundary
+// has to be explicit instead of being faked with a role.
+func splitSystem(messages []Message) (system string, rest []Message) {
+	var parts []string
+	for _, m := range messages {
+		if m.Role == RoleSystem {
+			if strings.TrimSpace(m.Content) != "" {
+				parts = append(parts, m.Content)
+			}
+			continue
+		}
+		rest = append(rest, m)
+	}
+	return strings.Join(parts, "\n\n"), rest
 }

@@ -35,7 +35,7 @@ func TestChatParsesContentAndToolCalls(t *testing.T) {
 	cfg.BaseURL = srv.URL
 	cfg.APIKey = "test-key"
 	cfg.Model = "deepseek-flash"
-	c, err := NewDeepSeek(cfg)
+	c, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestChatRetriesServerErrors(t *testing.T) {
 	cfg := config.Default().Brain
 	cfg.BaseURL = srv.URL
 	cfg.APIKey = "k"
-	c, _ := NewDeepSeek(cfg)
+	c, _ := New(cfg)
 	res, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "x"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ func TestNewDeepSeekMissingKey(t *testing.T) {
 	cfg := config.Default().Brain
 	cfg.APIKey = ""
 	cfg.APIKeyEnv = "NO_SUCH_KEY_ENV"
-	if _, err := NewDeepSeek(cfg); err == nil {
+	if _, err := New(cfg); err == nil {
 		t.Fatalf("expected missing key error")
 	}
 }
