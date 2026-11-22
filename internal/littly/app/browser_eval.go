@@ -4,13 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 // BrowserEval opens a URL in her persistent headless browser and evaluates a
@@ -26,62 +22,19 @@ func (s *Service) BrowserEval(ctx context.Context, rawURL, script string, screen
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, fmt.Errorf("only http(s) urls are allowed")
 	}
-	base := strings.TrimRight(s.cfg.Workbench.BrowserURL, "/")
-	if base == "" {
-		return nil, fmt.Errorf("browser is not configured")
+	if err := validateBrowserURL(ctx, rawURL, true); err != nil {
+		return nil, err
 	}
 	c, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(c, http.MethodPut, base+"/json/new?"+url.QueryEscape(rawURL), nil)
-	req.Host = "localhost"
-	resp, err := http.DefaultClient.Do(req)
+	cdp, cleanup, err := s.openBrowserTarget(c)
 	if err != nil {
-		return nil, fmt.Errorf("browser unavailable: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("browser new target: HTTP %d", resp.StatusCode)
-	}
-	var target cdpTarget
-	if err := json.NewDecoder(resp.Body).Decode(&target); err != nil {
 		return nil, err
 	}
-	if target.WebSocketDebuggerURL == "" {
-		return nil, fmt.Errorf("browser target missing ws url")
-	}
-	baseURL, _ := url.Parse(base)
-	dialAddr := baseURL.Host
-	if !strings.Contains(dialAddr, ":") {
-		dialAddr += ":9222"
-	}
-	parts, _ := url.Parse(target.WebSocketDebuggerURL)
-	wsURL := "ws://localhost:9223" + parts.Path
-	if parts != nil && parts.RawQuery != "" {
-		wsURL += "?" + parts.RawQuery
-	}
-	dialer := websocket.Dialer{NetDialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", dialAddr)
-	}}
-	ws, _, err := dialer.DialContext(c, wsURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("browser dial: %w", err)
-	}
-	cdp := &cdpConn{conn: ws}
-	defer ws.Close()
-	defer func() {
-		closeReq, _ := http.NewRequest(http.MethodGet, base+"/json/close/"+target.ID, nil)
-		closeReq.Host = "localhost"
-		_, _ = http.DefaultClient.Do(closeReq)
-	}()
-	if _, err := cdp.call("Page.enable", nil); err != nil {
+	defer cleanup()
+	if err := waitBrowserReady(c, cdp, rawURL, true); err != nil {
 		return nil, err
 	}
-	if _, err := cdp.call("Page.navigate", map[string]any{"url": rawURL}); err != nil {
-		return nil, err
-	}
-	// Give SPAs time to boot and restore cookies.
-	time.Sleep(2500 * time.Millisecond)
 	wrapped := "(async () => { " + script + " })()"
 	res, err := cdp.call("Runtime.evaluate", map[string]any{"expression": wrapped, "awaitPromise": true, "returnByValue": true})
 	if err != nil {
@@ -95,9 +48,11 @@ func (s *Service) BrowserEval(ctx context.Context, rawURL, script string, screen
 			Text string `json:"text"`
 		} `json:"exceptionDetails"`
 	}
-	_ = json.Unmarshal(res, &ev)
+	if err := json.Unmarshal(res, &ev); err != nil {
+		return nil, fmt.Errorf("invalid script response")
+	}
 	if ev.ExceptionDetails != nil {
-		return nil, fmt.Errorf("script error: %s", ev.ExceptionDetails.Text)
+		return nil, fmt.Errorf("browser script failed")
 	}
 	out := map[string]any{"url": rawURL, "result": ev.Result.Value}
 	title, _ := cdp.call("Runtime.evaluate", map[string]any{"expression": "document.title", "returnByValue": true})
@@ -105,7 +60,9 @@ func (s *Service) BrowserEval(ctx context.Context, rawURL, script string, screen
 	if screenshot {
 		shot, err := cdp.call("Page.captureScreenshot", map[string]any{"format": "png"})
 		if err == nil {
-			var img struct{ Data string `json:"data"` }
+			var img struct {
+				Data string `json:"data"`
+			}
 			if json.Unmarshal(shot, &img) == nil && img.Data != "" {
 				out["screenshot_base64_len"] = len(img.Data)
 			}

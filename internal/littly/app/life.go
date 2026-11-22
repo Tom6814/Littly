@@ -28,9 +28,20 @@ func (s *Service) RunSoloActivity(ctx context.Context) (store.Activity, error) {
 		return *cur, nil
 	}
 	plan := s.planSolo(ctx)
+	if err := ctx.Err(); err != nil {
+		return store.Activity{}, err
+	}
 	now := nowUTC()
 	a := store.Activity{ID: store.NewID("act"), Kind: plan.Kind, Title: plan.Title, Detail: "她自己的时间", Status: "running", Progress: 10, StartedAt: &now, CreatedAt: now, UpdatedAt: now}
+	claimed := false
 	if err := s.st.Mutate(func(st *store.State) error {
+		for _, existing := range st.Activities {
+			if existing.Status == "running" || existing.Status == "paused" {
+				a = existing
+				return nil
+			}
+		}
+		claimed = true
 		st.Activities = append(st.Activities, a)
 		st.Runtime.CurrentActivityID = a.ID
 		st.Runtime.Attention = "正在" + plan.Title
@@ -39,17 +50,28 @@ func (s *Service) RunSoloActivity(ctx context.Context) (store.Activity, error) {
 	}); err != nil {
 		return a, err
 	}
+	if !claimed {
+		return a, nil
+	}
 	path := filepath.Join("home", "notes", time.Now().Format("20060102-150405")+"-"+slug(plan.Title)+".md")
 	content := "# " + plan.Title + "\n\n" + strings.TrimSpace(plan.Note) + "\n"
 	if _, err := s.toolFileWrite(path, content); err != nil {
 		_ = s.finishActivity(a.ID, "写笔记失败："+err.Error(), 100)
 		return a, err
 	}
-	_ = s.finishActivity(a.ID, plan.Note, 100)
-	_, _ = s.addMemory(store.Memory{
-		Domain: "life", Kind: "episodic", Title: plan.Title, Body: truncate(plan.Note, 400),
-		Importance: 2, Visibility: "public", Source: "activity", EventTime: now,
-	})
+	if err := s.finishActivity(a.ID, plan.Note, 100); err != nil {
+		return a, err
+	}
+	// Her own finished activity is one more write through the command service,
+	// so two runs that produced the same note do not become two memories.
+	if _, memoryErr := s.SubmitMemory(context.Background(), MemoryCommand{
+		Intent: IntentObserve, Title: plan.Title, Body: truncate(plan.Note, 400),
+		Domain: "life", Kind: "episodic", Assertion: "agent_feeling",
+		Importance: 2, Visibility: "public", EventTime: now, EventTimeKnown: true,
+		TimePrecision: store.PrecisionMinute, Origin: "activity",
+	}); memoryErr != nil {
+		return a, memoryErr
+	}
 	st := s.st.Snapshot()
 	for _, x := range st.Activities {
 		if x.ID == a.ID {
@@ -98,11 +120,11 @@ func (s *Service) finishActivity(id, summary string, progress int) error {
 }
 
 func (s *Service) planSolo(ctx context.Context) soloPlan {
-	if s.LLM() != nil {
+	if client := s.LLM(); client != nil {
 		system := `你在过自己的时间，不是回复谁。决定做一件小事，并写一段第一人称的小笔记。
 只输出 JSON：{"kind":"write|learn|research|organize|create|maintain","title":"不超过20字","note":"3-6句，第一人称，像日记/笔记"}`
 		user := "最近的记忆：" + s.recentMemoryTitles(8) + "\n状态：" + s.stateText()
-		raw, err := s.LLM().Chat(ctx, llm.Request{Messages: []llm.Message{{Role: llm.RoleSystem, Content: system}, {Role: llm.RoleUser, Content: user}}, Temperature: 0.8, MaxTokens: 500})
+		raw, err := client.Chat(ctx, llm.Request{Messages: []llm.Message{{Role: llm.RoleSystem, Content: system}, {Role: llm.RoleUser, Content: user}}, Temperature: 0.8, MaxTokens: 500})
 		if err == nil {
 			var p soloPlan
 			if llm.ParseJSONInto(raw.Content, &p) == nil && p.Title != "" && p.Note != "" {
@@ -126,7 +148,7 @@ func (s *Service) recentMemoryTitles(n int) string {
 	st := s.st.Snapshot()
 	var out []string
 	for i := len(st.Memories) - 1; i >= 0 && len(out) < n; i-- {
-		if st.Memories[i].Visibility == "private" {
+		if st.Memories[i].Visibility != "public" {
 			continue
 		}
 		out = append(out, st.Memories[i].Title)
@@ -160,7 +182,8 @@ var _ = os.Getenv
 // day. Both are guarded against heartbeat/LLM overlap and can be disabled with
 // LITTLY_AUTO_ACTIVITY=0.
 func (s *Service) tickLife(local time.Time) {
-	if os.Getenv("LITTLY_AUTO_ACTIVITY") == "0" || s.cfg.Workbench.AutoActivityMinutes <= 0 || s.LLM() == nil {
+	cfg := s.Config()
+	if os.Getenv("LITTLY_AUTO_ACTIVITY") == "0" || cfg.Workbench.AutoActivityMinutes <= 0 || s.LLM() == nil {
 		return
 	}
 	s.mu.Lock()
@@ -169,31 +192,50 @@ func (s *Service) tickLife(local time.Time) {
 	if busy {
 		return
 	}
+	var work func(context.Context) error
 	if s.dreamDue(local) {
-		go func() {
-			if _, err := s.RunDream(context.Background()); err != nil {
-				s.log.Warn("littly: auto dream", "err", err)
-			}
-		}()
+		work = func(ctx context.Context) error { _, err := s.RunDream(ctx); return err }
+	} else if s.autoActivityDue(local) {
+		work = func(ctx context.Context) error { _, err := s.RunSoloActivity(ctx); return err }
+	}
+	if work == nil {
 		return
 	}
-	if s.autoActivityDue(local) {
+	s.mu.Lock()
+	if !s.running {
+		s.mu.Unlock()
+		return
+	}
+	s.wg.Add(1)
+	stop := s.stop
+	s.mu.Unlock()
+	go func() {
+		defer s.wg.Done()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
 		go func() {
-			if _, err := s.RunSoloActivity(context.Background()); err != nil {
-				s.log.Warn("littly: auto activity", "err", err)
+			select {
+			case <-stop:
+				cancel()
+			case <-done:
 			}
 		}()
-	}
+		defer close(done)
+		if err := work(ctx); err != nil {
+			s.log.Warn("littly: auto life", "err", err)
+		}
+	}()
 }
 
 func (s *Service) dreamDue(local time.Time) bool {
-	if local.Hour() != s.cfg.Memory.DreamHour {
+	if local.Hour() != s.Config().Memory.DreamHour {
 		return false
 	}
 	st := s.st.Snapshot()
 	day := local.Format("2006-01-02")
 	for _, d := range st.Dreams {
-		if d.StartedAt.In(local.Location()).Format("2006-01-02") == day {
+		if d.Status != "failed" && d.StartedAt.In(local.Location()).Format("2006-01-02") == day {
 			return false
 		}
 	}
@@ -201,7 +243,8 @@ func (s *Service) dreamDue(local time.Time) bool {
 }
 
 func (s *Service) autoActivityDue(local time.Time) bool {
-	if !isDay(local, s.cfg.Heartbeat.DayStart, s.cfg.Heartbeat.DayEnd) {
+	cfg := s.Config()
+	if !isDay(local, cfg.Heartbeat.DayStart, cfg.Heartbeat.DayEnd) {
 		return false
 	}
 	if s.currentRunningActivity() != nil {
@@ -214,5 +257,5 @@ func (s *Service) autoActivityDue(local time.Time) bool {
 			last = a.CreatedAt
 		}
 	}
-	return last.IsZero() || local.Sub(last) > time.Duration(s.cfg.Workbench.AutoActivityMinutes)*time.Minute
+	return last.IsZero() || local.Sub(last) > time.Duration(cfg.Workbench.AutoActivityMinutes)*time.Minute
 }

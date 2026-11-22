@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"github.com/felinics/memoh/internal/littly/store"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -121,7 +122,12 @@ func TestReplyRulesPersonality(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, _ := s.EnsureContact("snowluma", "30001", "Bob")
-	d := s.DecideReply(contextOrBackground(), p, "在吗")
+	tc := s.buildTurnTimeContext(TimeContextInput{
+		PersonID: p.ID, ConversationID: "private:" + p.ID, Channel: "snowluma",
+		ConversationType: "private", ReceivedAt: s.Now(), ReceivedKnown: true,
+		Origin: store.MessageOriginHuman,
+	})
+	d := s.DecideReply(contextOrBackground(), p, "在吗", tc)
 	if d.Action != "later" && d.Action != "no_reply" {
 		t.Fatalf("expected a low-energy personality to defer/ignore, got %+v", d)
 	}

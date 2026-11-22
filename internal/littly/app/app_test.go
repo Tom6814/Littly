@@ -24,6 +24,8 @@ import (
 func newTestService(t *testing.T) *Service {
 	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("LITTLY_ADMIN_TOKEN", "test-admin-token")
+	t.Setenv("VOICE_TOKEN_SECRET", "test-voice-secret")
 	t.Setenv("LITTLY_DATA_DIR", dir)
 	t.Setenv("LITTLY_CONFIG", "")
 	t.Setenv("LITTLY_API_KEY", "")
@@ -214,7 +216,7 @@ func TestHTTPBootstrapAndChat(t *testing.T) {
 	defer s.Stop()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/littly/api/bootstrap", nil)
+	req := authenticatedTestRequest(http.MethodGet, "/littly/api/bootstrap", nil)
 	e.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("bootstrap status %d: %s", rec.Code, rec.Body.String())
@@ -228,7 +230,7 @@ func TestHTTPBootstrapAndChat(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/littly/api/chat", strings.NewReader(`{"content":"在吗"}`))
+	req = authenticatedTestRequest(http.MethodPost, "/littly/api/chat", strings.NewReader(`{"content":"在吗"}`))
 	req.Header.Set("Content-Type", "application/json")
 	e.ServeHTTP(rec, req)
 	if rec.Code != 200 {
@@ -250,14 +252,14 @@ func TestSettingsUpdateReflectedInBootstrap(t *testing.T) {
 	h.Register(e)
 	defer s.Stop()
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPut, "/littly/api/config", strings.NewReader(`{"style":"新的说话方式"}`))
+	req := authenticatedTestRequest(http.MethodPut, "/littly/api/config", strings.NewReader(`{"style":"新的说话方式"}`))
 	req.Header.Set("Content-Type", "application/json")
 	e.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("put config status %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/littly/api/bootstrap", nil))
+	e.ServeHTTP(rec, authenticatedTestRequest(http.MethodGet, "/littly/api/bootstrap", nil))
 	var boot map[string]map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &boot); err != nil {
 		t.Fatalf("bootstrap decode: %v", err)
@@ -375,12 +377,12 @@ func TestRawFileServesInsideWorkspace(t *testing.T) {
 	h.Register(e)
 	defer s.Stop()
 	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/littly/api/files/raw?path=home/notes/a.txt", nil))
+	e.ServeHTTP(rec, authenticatedTestRequest(http.MethodGet, "/littly/api/files/raw?path=home/notes/a.txt", nil))
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "hello") {
 		t.Fatalf("raw file = %d %q", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/littly/api/files/raw?path=../etc/passwd", nil))
+	e.ServeHTTP(rec, authenticatedTestRequest(http.MethodGet, "/littly/api/files/raw?path=../etc/passwd", nil))
 	if rec.Code == 200 {
 		t.Fatalf("traversal must not be served")
 	}
@@ -398,9 +400,9 @@ func TestAPIEndToEnd(t *testing.T) {
 		t.Helper()
 		var r *http.Request
 		if body == "" {
-			r = httptest.NewRequest(method, path, nil)
+			r = authenticatedTestRequest(method, path, nil)
 		} else {
-			r = httptest.NewRequest(method, path, strings.NewReader(body))
+			r = authenticatedTestRequest(method, path, strings.NewReader(body))
 			r.Header.Set("Content-Type", "application/json")
 		}
 		rec := httptest.NewRecorder()
@@ -456,7 +458,7 @@ func TestDiariesAPI(t *testing.T) {
 	h.Register(e)
 	defer s.Stop()
 	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/littly/api/diaries", nil))
+	e.ServeHTTP(rec, authenticatedTestRequest(http.MethodGet, "/littly/api/diaries", nil))
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "今天写了心跳") {
 		t.Fatalf("diaries = %d %s", rec.Code, rec.Body.String())
 	}
@@ -469,14 +471,14 @@ func TestCreatePersonAndMemoryAPIs(t *testing.T) {
 	h.Register(e)
 	defer s.Stop()
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/littly/api/people", strings.NewReader(`{"name":"阿岚","channel":"manual"}`))
+	req := authenticatedTestRequest(http.MethodPost, "/littly/api/people", strings.NewReader(`{"name":"阿岚","channel":"manual"}`))
 	req.Header.Set("Content-Type", "application/json")
 	e.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("create person = %d %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/littly/api/memories", strings.NewReader(`{"title":"新记忆","body":"手动写的一条","domain":"life","importance":3,"visibility":"public"}`))
+	req = authenticatedTestRequest(http.MethodPost, "/littly/api/memories", strings.NewReader(`{"title":"新记忆","body":"手动写的一条","domain":"life","importance":3,"visibility":"public"}`))
 	req.Header.Set("Content-Type", "application/json")
 	e.ServeHTTP(rec, req)
 	if rec.Code != 200 {
@@ -562,7 +564,7 @@ func TestChatLLMErrorReturns500WithoutPanic(t *testing.T) {
 	h.Register(e)
 	defer s.Stop()
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/littly/api/chat", strings.NewReader(`{"content":"在吗"}`))
+	req := authenticatedTestRequest(http.MethodPost, "/littly/api/chat", strings.NewReader(`{"content":"在吗"}`))
 	req.Header.Set("Content-Type", "application/json")
 	e.ServeHTTP(rec, req)
 	if rec.Code != 500 {
@@ -570,7 +572,7 @@ func TestChatLLMErrorReturns500WithoutPanic(t *testing.T) {
 	}
 	// service still answers health
 	rec = httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/littly/api/health", nil))
+	e.ServeHTTP(rec, authenticatedTestRequest(http.MethodGet, "/littly/api/health", nil))
 	if rec.Code != 200 {
 		t.Fatalf("health after error = %d", rec.Code)
 	}
@@ -593,7 +595,7 @@ func TestTestModelWithoutLLM(t *testing.T) {
 	h.Register(e)
 	defer s.Stop()
 	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/littly/api/test-model", nil))
+	e.ServeHTTP(rec, authenticatedTestRequest(http.MethodPost, "/littly/api/test-model", nil))
 	if rec.Code != 502 {
 		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
 	}
@@ -639,14 +641,14 @@ func TestApprovalAPI(t *testing.T) {
 	h.Register(e)
 	defer s.Stop()
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/littly/api/terminal", strings.NewReader(`{"command":"rm -rf home/approval-api-test"}`))
+	req := authenticatedTestRequest(http.MethodPost, "/littly/api/terminal", strings.NewReader(`{"command":"rm -rf home/approval-api-test"}`))
 	req.Header.Set("Content-Type", "application/json")
 	e.ServeHTTP(rec, req)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "等待主人批准") {
 		t.Fatalf("terminal = %d %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/littly/api/approvals", nil))
+	e.ServeHTTP(rec, authenticatedTestRequest(http.MethodGet, "/littly/api/approvals", nil))
 	if !strings.Contains(rec.Body.String(), "approval-api-test") {
 		t.Fatalf("approvals missing: %s", rec.Body.String())
 	}
@@ -655,8 +657,14 @@ func TestApprovalAPI(t *testing.T) {
 		t.Fatalf("pending = %d", len(pending))
 	}
 	rec = httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/littly/api/approvals/"+pending[0].ID+"/deny", nil))
+	e.ServeHTTP(rec, authenticatedTestRequest(http.MethodPost, "/littly/api/approvals/"+pending[0].ID+"/deny", nil))
 	if rec.Code != 200 || len(s.ListApprovals()) != 0 {
 		t.Fatalf("deny failed: %d %s", rec.Code, rec.Body.String())
 	}
+}
+
+func authenticatedTestRequest(method, target string, body io.Reader) *http.Request {
+	req := httptest.NewRequest(method, target, body)
+	req.Header.Set("Authorization", "Bearer test-admin-token")
+	return req
 }

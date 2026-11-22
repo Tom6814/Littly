@@ -34,25 +34,40 @@ func pInt(desc string) map[string]any {
 }
 
 func (s *Service) toolSpecs() []llm.Tool {
+	return s.toolSpecsForScope(TurnScope{ActorID: OwnerID, AudienceID: OwnerID, Channel: "web", ConversationID: "web:owner", ConversationType: "private"})
+}
+
+func (s *Service) toolSpecsForScope(scope TurnScope) []llm.Tool {
 	t := func(name, desc string, params map[string]any) llm.Tool {
 		return llm.Tool{Type: "function", Function: llm.FunctionDef{Name: name, Description: desc, Parameters: params}}
 	}
-	return []llm.Tool{
-		t("memory_search", "在她自己的记忆里搜索", schema(map[string]any{"query": pString("关键词/问题"), "limit": pInt("最多几条")}, "query")),
-		t("memory_write", "把一件事记进她的记忆", schema(map[string]any{
+	memoryTools := []llm.Tool{
+		t("memory_search", "在她自己的记忆里搜索（可带时间范围）", schema(map[string]any{"query": pString("关键词/问题"), "limit": pInt("最多几条"), "since": pString("可选，RFC3339 起始时间"), "until": pString("可选，RFC3339 结束时间")}, "query")),
+		// One memory-write tool. "She decided to keep it" and "the human asked
+		// her to remember it" differ only by intent, so they share a schema, a
+		// deduplication rule and a receipt.
+		t("memory_submit", "把一件事记进她的长期记忆。同一件事重复说会并入同一条认知，不会堆成好几条；推测不等于事实。对方明确要求记住时用 intent=remember", schema(map[string]any{
+			"intent": pString("remember=对方明确要求记住；observe=你自己觉得值得留（默认）"),
 			"title": pString("不超过30字的标题"), "body": pString("1-3句正文"), "domain": pString("life|feelings|thoughts|plans|knowledge|routines"),
-			"importance": pInt("1-5"), "visibility": pString("public|relationship|private"),
+			"importance": pInt("1-5"), "visibility": pString("private|relationship（对外生成不会读 private）"),
+			"assertion":  pString("event|user_statement|other_statement|agent_feeling|inference|plan|promise"),
+			"people_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "这件事涉及谁（可空）"},
+			"source_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选，作为依据的消息 id；运行时只接受真实存在且听众范围足够的来源"},
+			"known_time": pString("可选，RFC3339 获知时间"),
+			"event_time": pString("可选，事情发生的时间；不确定就别填"),
+			"target_time": pString("可选，计划/约定的目标时间（RFC3339）；计划还没发生，别填进 event_time"),
 		}, "title", "body")),
+	}
+	if scope.Internal || scope.ActorID == OwnerID {
+		memoryTools = append(memoryTools, t("memory_correct", "更正一条旧记忆：新建更正版本并取代旧条（不覆盖历史，旧版本仍可回看）", schema(map[string]any{
+			"old_id": pString("被更正的记忆 id"), "title": pString("新标题"), "body": pString("更正后的内容"), "reason": pString("更正原因"),
+			"expected_revision": pInt("可选，你看到的版本号；填了就不会覆盖别人更新的更正"),
+		}, "old_id", "title", "body")))
+	}
+	base := []llm.Tool{
+		t("start_call", "想和最亲近的人通话时发起来电，接听后再开口", schema(map[string]any{"reason": pString("打来电话的理由"), "topic": pString("想聊什么")}, "reason")),
 		t("recall_person", "在人物/回收站里搜索某个人（名字、别名、事件）", schema(map[string]any{"query": pString("名字或事件关键词"), "limit": pInt("最多几个候选")}, "query")),
 		t("restore_person", "确认身份后，把回收站里的人恢复到 acquaintance", schema(map[string]any{"people_id": pString("recall_person 返回的 id")}, "people_id")),
-		t("heartbeat_after", "安排下一次心跳（例如继续写东西前定一个）", schema(map[string]any{"minutes": pInt("1-480 分钟"), "reason": pString("为什么要在那个时间醒（必填）")}, "minutes", "reason")),
-		t("heartbeat_at", "安排某个时刻的心跳", schema(map[string]any{"time": pString("RFC3339 时间，例如 2026-11-07T07:30:00+08:00"), "reason": pString("为什么（必填）")}, "time", "reason")),
-		t("heartbeat_respond", "每次心跳结束必须调用：结构化裁决", schema(map[string]any{
-			"outcome": pString("living|progress|done|blocked|resting|needs_attention|noop"),
-			"notify":  map[string]any{"type": "boolean", "description": "是否给主人发一条消息"},
-			"summary": pString("这次心跳做了什么"),
-			"next":    map[string]any{"type": "object", "properties": map[string]any{"in_minutes": pInt("多久后"), "reason": pString("理由")}},
-		}, "outcome", "summary")),
 		t("file_list", "看工作台里的文件", schema(map[string]any{"path": pString("相对路径，默认 .")})),
 		t("file_read", "读工作台文件", schema(map[string]any{"path": pString("相对路径")}, "path")),
 		t("file_write", "写文件到工作台（她的产出）", schema(map[string]any{"path": pString("相对路径，例如 home/notes/x.md"), "content": pString("内容")}, "path", "content")),
@@ -64,7 +79,6 @@ func (s *Service) toolSpecs() []llm.Tool {
 		t("bili_video", "看一个 B 站视频的标题/UP/简介/数据", schema(map[string]any{"bvid": pString("BV 号或视频 URL")}, "bvid")),
 		t("bili_comments", "读一个 B 站视频的热门评论", schema(map[string]any{"bvid": pString("BV 号"), "limit": pInt("1-20")}, "bvid")),
 		t("x_view", "用她的浏览器看推特（搜索词或 URL）", schema(map[string]any{"target": pString("搜索词或 x.com URL")}, "target")),
-		t("browser_do", "在她的浏览器里执行 JS（可以用她已登录的账号点击/输入/调用同源 API；她自己的账号，自己决定）", schema(map[string]any{"url": pString("页面 URL"), "script": pString("async 函数体 JS")}, "url", "script")),
 		t("x_post", "用她已登录的 X 账号发一条推文", schema(map[string]any{"text": pString("推文内容")}, "text")),
 		t("bili_account", "查看她 B 站账号资料（需要浏览器已登录 B 站）", schema(map[string]any{})),
 		t("bili_comment", "用她自己的 B 站账号给视频发评论", schema(map[string]any{"bvid": pString("BV 号"), "text": pString("评论内容")}, "bvid", "text")),
@@ -75,13 +89,86 @@ func (s *Service) toolSpecs() []llm.Tool {
 		t("browser_open", "用她的浏览器打开网页，读正文；可选截图存证", schema(map[string]any{"url": pString("http(s) URL"), "screenshot": map[string]any{"type": "boolean", "description": "是否截图"}}, "url")),
 		t("web_fetch", "抓取一个网页（只读文本）", schema(map[string]any{"url": pString("https URL")}, "url")),
 	}
+	ownerTools := append([]llm.Tool{}, base...)
+	if scope.Internal {
+		ownerTools = append(ownerTools,
+			t("heartbeat_after", "安排下一次心跳（例如继续写东西前定一个）", schema(map[string]any{"minutes": pInt("1-480 分钟"), "reason": pString("为什么要在那个时间醒（必填）")}, "minutes", "reason")),
+			t("heartbeat_at", "安排某个时刻的心跳", schema(map[string]any{"time": pString("RFC3339 时间，例如 2026-11-07T07:30:00+08:00"), "reason": pString("为什么（必填）")}, "time", "reason")),
+			t("heartbeat_respond", "每次心跳结束必须调用：结构化裁决", schema(map[string]any{
+				"outcome": pString("living|progress|done|blocked|resting|needs_attention|noop"),
+				"notify":  map[string]any{"type": "boolean", "description": "是否给主人发一条消息"},
+				"summary": pString("这次心跳做了什么"),
+				"next":    map[string]any{"type": "object", "properties": map[string]any{"in_minutes": pInt("多久后"), "reason": pString("理由")}},
+			}, "outcome", "summary")),
+			t("diary_write", "写一篇只给自己的日记（不是碎念，也不是长期记忆）", schema(map[string]any{
+				"content": pString("日记正文"), "mood": pString("可选，此刻的情绪"), "summary": pString("可选，一句话摘要"),
+			}, "content")),
+		)
+	}
+	whisperAllowed := scope.Internal || (scope.ActorID == OwnerID && scope.AudienceID == OwnerID && !scope.IsGroup())
+	if whisperAllowed {
+		ownerTools = append(ownerTools, t("whisper_write", "写一句只给自己的碎念：短、口语、不完整都可以；有念头才写，不必每轮写。不是事实、日记或发给谁的话", schema(map[string]any{
+			"body": pString("碎念正文，最多 2000 字"), "people_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "event_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		}, "body")))
+	}
+	// A heart trace is about the person in front of her. The tool cannot name a
+	// different person: the audience comes from the turn, not from the model.
+	if !scope.Internal && scope.AudienceID != "" && !scope.IsGroup() {
+		ownerTools = append(ownerTools, t("heart_trace_write", "把这个人的某个瞬间写进心迹：她注意到的、想说没说的、想留住的。只写给这个人，不是碎念，也不是事实记录。有值得留的才写", schema(map[string]any{
+			"body": pString("心迹正文，最多 2000 字"),
+		}, "body")))
+	}
+	if scope.Internal {
+		ownerTools = append(ownerTools, t("whisper_search", "按关键词/时间查自己的私密碎念；只在确实相关时查，不要整份翻出来", schema(map[string]any{
+			"query": pString("关键词，可空"), "since": pString("RFC3339 起始"), "until": pString("RFC3339 结束"), "limit": pInt("1-20"),
+		})))
+	}
+	ownerTools = append(ownerTools, memoryTools...)
+	ownerTools = append(ownerTools, s.ConsoleToolSpecs()...)
+	ownerTools = append(ownerTools, s.ConsoleBusinessToolSpecs()...)
+	if scope.Internal || scope.ActorID == OwnerID {
+		return ownerTools
+	}
+	// Public contacts may converse and retrieve only their own visible memories.
+	// One name per capability. Keeping the retired names here meant the allow
+	// list advertised tools that no longer exist.
+	out := make([]llm.Tool, 0, len(publicContactTools))
+	for _, tool := range ownerTools {
+		if publicContactTools[tool.Function.Name] {
+			out = append(out, tool)
+		}
+	}
+	return out
 }
 
+// execTool is kept for tests and legacy callers that do not have a TurnScope.
 func (s *Service) execTool(ctx context.Context, name, args, actorID, convID string) (string, error) {
+	audience := actorID
+	channel := "unknown"
+	kind := "private"
+	if strings.Contains(convID, "group:") {
+		kind = "group"
+		audience = ""
+	}
+	scope := TurnScope{ActorID: actorID, AudienceID: audience, Channel: channel, ConversationID: convID, ConversationType: kind}
+	return s.execToolScope(ctx, name, args, &scope)
+}
+
+func (s *Service) execToolScope(ctx context.Context, name, args string, scope *TurnScope) (string, error) {
+	if scope == nil {
+		scope = &TurnScope{ActorID: OwnerID, AudienceID: OwnerID, ConversationType: "private"}
+	}
+	// Public contacts can converse and retrieve their own memories. They do not
+	// inherit the owner's machine, social accounts or administrative tools.
+	if !scope.Internal && scope.ActorID != OwnerID {
+		if !publicContactTools[name] {
+			return "", toolErrorf(ToolReasonNotPermitted, "工具 %s 只对主人的上下文开放", name)
+		}
+	}
 	var in map[string]any
 	if args != "" {
 		if err := json.Unmarshal([]byte(args), &in); err != nil {
-			return "", fmt.Errorf("bad tool arguments: %w", err)
+			return "", toolErrorf(ToolReasonBadArguments, "工具参数不是合法 JSON：%v", err)
 		}
 	}
 	str := func(k string) string {
@@ -96,36 +183,251 @@ func (s *Service) execTool(ctx context.Context, name, args, actorID, convID stri
 		}
 		return 0
 	}
-	switch name {
-	case "memory_search":
-		mems := s.retrieveMemories(str("query"), actorID, integer("limit"))
-		type item struct {
-			ID, Title, Body, Domain string
-			Importance              int
+	timeArg := func(k string) time.Time {
+		raw := strings.TrimSpace(str(k))
+		if raw == "" {
+			return time.Time{}
 		}
-		var out []item
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return time.Time{}
+		}
+		return t
+	}
+	strList := func(k string) []string {
+		raw, _ := in[k].([]any)
+		out := make([]string, 0, len(raw))
+		for _, v := range raw {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	}
+	switch name {
+	case "schedule_message", "cancel_schedule", "list_schedules", "view_album", "send_photo", "mail_status", "mail_list", "mail_search", "mail_read", "mail_send", "mail_reply", "mail_mark_read", "speak":
+		return s.ExecuteBusinessTool(ctx, name, args, scope.ActorID, scope.ConversationID)
+	case "mcp_call", "mcp_list_tools":
+		return s.ExecuteConsoleTool(ctx, name, args)
+	case "start_call":
+		if scope.ActorID != OwnerID {
+			return "", toolErrorf(ToolReasonNotPermitted, "只有主人可以要求通话")
+		}
+		pending, err := s.RequestCall(ctx, str("reason"), str("topic"))
+		if err != nil {
+			return "", err
+		}
+		return jsonResult(pending), nil
+	case "memory_search":
+		since, until := timeArg("since"), timeArg("until")
+		mems, memoryErr := s.memoriesForScope(ctx, str("query"), since, until, scope.Viewer(), integer("limit"))
+		if memoryErr != nil {
+			return "", memoryErr
+		}
 		for _, m := range mems {
-			out = append(out, item{m.ID, m.Title, m.Body, m.Domain, m.Importance})
+			if m.Visibility == "private" {
+				scope.PrivateUsed = true
+			}
+		}
+		// The result carries the time facts the model needs to place a memory
+		// in time: the event time, its precision, the plan target, and the
+		// age relative to now.
+		now := s.Now()
+		loc := s.historyLocation(nil)
+		type item struct {
+			ID            string `json:"id"`
+			Title         string `json:"title"`
+			Body          string `json:"body"`
+			Domain        string `json:"domain"`
+			EventTime     string `json:"event_time"`
+			TimePrecision string `json:"time_precision"`
+			EventTimeKnown bool  `json:"event_time_known"`
+			TargetTime    string `json:"target_time,omitempty"`
+			Age           string `json:"age,omitempty"`
+			Source        string `json:"source,omitempty"`
+			Status        string `json:"status"`
+		}
+		// An empty result is an empty list, not null: "I searched and found
+		// nothing" must not look like "no answer was produced".
+		out := []item{}
+		for _, m := range mems {
+			row := item{ID: m.ID, Title: m.Title, Body: m.Body, Domain: m.Domain, Status: m.Status, Source: m.Source}
+			if memoryEventTimeKnown(m) {
+				row.EventTime = formatAbsoluteMoment(m.EventTime, loc)
+				row.EventTimeKnown = true
+				row.Age = formatAge(m.EventTime, now)
+			} else {
+				row.EventTime = "时间未知"
+				row.TimePrecision = store.PrecisionUnknown
+			}
+			if row.TimePrecision == "" {
+				row.TimePrecision = m.TimePrecision
+			}
+			if m.TargetTime != nil && !m.TargetTime.IsZero() {
+				row.TargetTime = formatAbsoluteDate(*m.TargetTime, loc)
+			}
+			out = append(out, row)
 		}
 		return jsonResult(out), nil
-	case "memory_write":
-		m, err := s.addMemory(store.Memory{
-			Domain: str("domain"), Kind: "episodic", Title: str("title"), Body: str("body"),
-			Importance: integer("importance"), Visibility: str("visibility"), Source: "conversation",
-			PeopleIDs: []string{actorID}, EventTime: nowUTC(),
+	case "memory_submit":
+		// A group conversation is a shared audience. Writing a dyad memory from
+		// it would attribute one participant's remark to the whole room.
+		if scope.IsGroup() {
+			return "", fmt.Errorf("群聊里不能把对话写成关系记忆")
+		}
+		intent := MemoryIntent(strings.TrimSpace(str("intent")))
+		if intent == "" {
+			intent = IntentObserve
+		}
+		if intent == IntentRemember && scope.ActorID != OwnerID {
+			// Only the person she is talking to can ask her to remember
+			// something; a group or an unknown actor cannot.
+			intent = IntentObserve
+		}
+		visibility := memoryVisibility(str("visibility"))
+		if intent == IntentRemember {
+			visibility = "relationship"
+		}
+		if scope.Internal {
+			visibility = "private"
+		}
+		if scope.ActorID != OwnerID && visibility == "public" {
+			visibility = "relationship"
+		}
+		assertion := strings.TrimSpace(str("assertion"))
+		if intent == IntentRemember {
+			assertion = "user_statement"
+		}
+		if assertion == "" {
+			if scope.Internal {
+				assertion = "agent_feeling"
+			} else {
+				assertion = "user_statement"
+			}
+		}
+		people := strList("people_ids")
+		visibilityPerson := scope.ActorID
+		if scope.Internal {
+			visibilityPerson = ""
+		}
+		if scope.ActorID == OwnerID && visibility == "relationship" {
+			people = []string{OwnerID}
+		}
+		// The event time of a written memory is the moment it was written,
+		// unless the caller states a different one. A plan keeps its target
+		// date separate: a plan is not an occurrence.
+		eventAt := s.Now()
+		precision := store.PrecisionMinute
+		if raw := strings.TrimSpace(str("event_time")); raw != "" {
+			if parsed, _, ok := parseDreamTime(raw, s.historyLocation(nil)); ok {
+				eventAt = parsed
+			}
+		}
+		var target *time.Time
+		if raw := strings.TrimSpace(str("target_time")); raw != "" {
+			if parsed, _, ok := parseDreamTime(raw, s.historyLocation(nil)); ok {
+				t := parsed
+				target = &t
+			}
+		}
+		origin := "tool"
+		if scope.Internal {
+			origin = "heartbeat"
+		}
+		receipt, err := s.SubmitMemory(ctx, MemoryCommand{
+			Intent: intent, Title: str("title"), Body: str("body"),
+			Domain: str("domain"), Kind: "episodic", Assertion: assertion,
+			Importance: integer("importance"), Visibility: visibility, VisibilityPeopleID: visibilityPerson,
+			PeopleIDs: people, SourceIDs: strList("source_ids"),
+			EventTime: eventAt, EventTimeKnown: precision != store.PrecisionUnknown,
+			TimePrecision: precision, KnownTime: timeArg("known_time"), TargetTime: target,
+			RequestKey: scope.requestKey("memory_submit"), Origin: origin,
 		})
 		if err != nil {
 			return "", err
 		}
-		return jsonResult(map[string]string{"id": m.ID, "path": m.VaultPath}), nil
+		return jsonResult(receipt), nil
+	case "memory_correct":
+		if !scope.Internal && scope.ActorID != OwnerID {
+			return "", toolErrorf(ToolReasonNotPermitted, "更正记忆只对主人或内部思考开放")
+		}
+		receipt, err := s.SubmitMemory(ctx, MemoryCommand{
+			Intent: IntentCorrect, Title: str("title"), Body: str("body"),
+			TargetMemoryID: str("old_id"), ExpectedRevision: integer("expected_revision"),
+			RequestKey: scope.requestKey("memory_correct"), Origin: "tool",
+		})
+		if err != nil {
+			return "", err
+		}
+		return jsonResult(receipt), nil
+	case "heart_trace_write":
+		if scope.Internal || scope.AudienceID == "" || scope.IsGroup() {
+			// A group has no single counterparty, so there is nobody this trace
+			// could belong to.
+			return "", toolErrorf(ToolReasonUnsupportedSurface, "心迹只写给具体的人，群聊和内部思考里没有这个对象")
+		}
+		trace, err := s.AppendHeartTrace(ctx, scope.AudienceID, str("body"), nil)
+		if err != nil {
+			return "", err
+		}
+		return jsonResult(map[string]any{"ok": true, "id": trace.ID, "note": "只写给这个人，不用说出来"}), nil
+	case "whisper_write":
+		if !scope.Internal && !(scope.ActorID == OwnerID && scope.AudienceID == OwnerID && !scope.IsGroup()) {
+			return "", fmt.Errorf("碎念只对她自己或主人一对一会话开放")
+		}
+		entry, err := s.AppendWhisper(str("body"), strList("people_ids"), strList("event_ids"))
+		if err != nil {
+			return "", err
+		}
+		return jsonResult(map[string]any{"ok": true, "id": entry.ID, "at": entry.AtText, "note": "只记下了，不用回复谁"}), nil
+	case "whisper_search":
+		if !scope.Internal {
+			return "", fmt.Errorf("whisper search is internal only")
+		}
+		entries, err := s.whisperSearch(str("query"), timeArg("since"), timeArg("until"), integer("limit"))
+		if err != nil {
+			return "", err
+		}
+		scope.PrivateUsed = true
+		now := s.Now()
+		loc := s.historyLocation(nil)
+		type item struct {
+			ID   string `json:"id"`
+			At   string `json:"at"`
+			Age  string `json:"age,omitempty"`
+			Body string `json:"body"`
+		}
+		out := make([]item, 0, len(entries))
+		for _, e := range entries {
+			row := item{ID: e.ID, At: e.AtText, Body: truncate(e.Body, 400)}
+			if !e.At.IsZero() {
+				row.At = formatTimeLabel(e.At, store.PrecisionMinute, loc)
+				row.Age = formatAge(e.At, now)
+			}
+			out = append(out, row)
+		}
+		return jsonResult(map[string]any{"entries": out, "count": len(out)}), nil
 	case "recall_person":
-		return jsonResult(s.Recall(str("query"), integer("limit"))), nil
+		return jsonResult(s.RecallFor(str("query"), scope.ActorID, integer("limit"))), nil
 	case "restore_person":
 		p, err := s.Restore(str("people_id"))
 		if err != nil {
 			return "", err
 		}
 		return jsonResult(map[string]any{"restored": true, "tier": p.Tier, "name": p.DisplayName}), nil
+	case "diary_write":
+		if !scope.Internal {
+			return "", fmt.Errorf("diary_write is internal only")
+		}
+		content := strings.TrimSpace(str("content"))
+		if content == "" {
+			return "", fmt.Errorf("日记不能为空")
+		}
+		d, err := s.addDiary(truncate(content, 8000), str("mood"), str("summary"))
+		if err != nil {
+			return "", err
+		}
+		return jsonResult(map[string]any{"ok": true, "id": d.ID, "day": d.Day}), nil
 	case "heartbeat_after":
 		reason := strings.TrimSpace(str("reason"))
 		if len([]rune(reason)) < 5 {
@@ -179,13 +481,6 @@ func (s *Service) execTool(ctx context.Context, name, args, actorID, convID stri
 		return s.biliComments(ctx, str("bvid"), integer("limit"))
 	case "x_view":
 		return s.xView(ctx, str("target"))
-	case "browser_do":
-		out, err := s.BrowserEval(ctx, str("url"), str("script"), false)
-		if err != nil {
-			return "", err
-		}
-		b, _ := json.Marshal(out["result"])
-		return string(b), nil
 	case "x_post":
 		return s.xPost(ctx, str("text"))
 	case "bili_account":
@@ -194,7 +489,9 @@ func (s *Service) execTool(ctx context.Context, name, args, actorID, convID stri
 		return s.biliComment(ctx, str("bvid"), str("text"))
 	case "bili_like":
 		like := true
-		if v, ok := in["like"].(bool); ok { like = v }
+		if v, ok := in["like"].(bool); ok {
+			like = v
+		}
 		return s.biliLike(ctx, str("bvid"), like)
 	case "bili_profile":
 		return s.biliProfile(ctx, str("uname"), str("sign"))
@@ -211,12 +508,12 @@ func (s *Service) execTool(ctx context.Context, name, args, actorID, convID stri
 	case "web_fetch":
 		return s.toolWebFetch(ctx, str("url"))
 	default:
-		return "", fmt.Errorf("unknown tool %q", name)
+		return "", toolErrorf(ToolReasonUnsupportedSurface, "没有名为 %s 的工具", name)
 	}
 }
 
 func (s *Service) workspacePath(rel string) (string, error) {
-	root := s.cfg.Workbench.Dir
+	root := s.Config().Workbench.Dir
 	if rel == "" {
 		rel = "."
 	}
@@ -276,8 +573,8 @@ func (s *Service) toolFileRead(rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if int64(len(b)) > s.cfg.Workbench.MaxFileBytes {
-		b = b[:s.cfg.Workbench.MaxFileBytes]
+	if int64(len(b)) > s.Config().Workbench.MaxFileBytes {
+		b = b[:s.Config().Workbench.MaxFileBytes]
 	}
 	return string(b), nil
 }
@@ -287,7 +584,7 @@ func (s *Service) toolFileWrite(rel, content string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if int64(len(content)) > s.cfg.Workbench.MaxFileBytes {
+	if int64(len(content)) > s.Config().Workbench.MaxFileBytes {
 		return "", fmt.Errorf("file too large")
 	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -296,7 +593,7 @@ func (s *Service) toolFileWrite(rel, content string) (string, error) {
 	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 		return "", err
 	}
-	relSlash := filepath.ToSlash(strings.TrimPrefix(full, s.cfg.Workbench.Dir+string(os.PathSeparator)))
+	relSlash := filepath.ToSlash(strings.TrimPrefix(full, s.Config().Workbench.Dir+string(os.PathSeparator)))
 	art := store.Artifact{ID: store.NewID("art"), Kind: "file", Title: filepath.Base(full), Path: relSlash, Mime: mimeOf(full), Bytes: int64(len(content)), CreatedAt: nowUTC()}
 	_ = s.st.Mutate(func(st *store.State) error {
 		if rt := st.Runtime.CurrentActivityID; rt != "" {
@@ -373,7 +670,7 @@ func (s *Service) toolActivityFinish(id, summary string, progress int) (string, 
 }
 
 func (s *Service) toolWebFetch(ctx context.Context, rawurl string) (string, error) {
-	if !s.cfg.Workbench.AllowNetwork {
+	if !s.Config().Workbench.AllowNetwork {
 		return "", fmt.Errorf("network is disabled")
 	}
 	if !strings.HasPrefix(rawurl, "http://") && !strings.HasPrefix(rawurl, "https://") {
@@ -419,7 +716,7 @@ func mimeOf(p string) string {
 // workbench.allow_shell, bounded by a timeout and an output cap. This is not a
 // security sandbox: it is her own computer, local single-person mode.
 func (s *Service) runTerminal(ctx context.Context, command string, timeoutSeconds int) (string, error) {
-	if !s.cfg.Workbench.AllowShell {
+	if !s.Config().Workbench.AllowShell {
 		return "", fmt.Errorf("shell is disabled (workbench.allow_shell=false)")
 	}
 	command = strings.TrimSpace(command)
@@ -444,13 +741,13 @@ func (s *Service) executeTerminal(ctx context.Context, command string, timeoutSe
 	if timeoutSeconds <= 0 || timeoutSeconds > 30 {
 		timeoutSeconds = 10
 	}
-	if err := os.MkdirAll(s.cfg.Workbench.Dir, 0o755); err != nil {
+	if err := os.MkdirAll(s.Config().Workbench.Dir, 0o755); err != nil {
 		return "", err
 	}
 	c, cancel := context.WithTimeout(ctx, time.Duration(timeoutSeconds)*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(c, "sh", "-c", command)
-	cmd.Dir = s.cfg.Workbench.Dir
+	cmd.Dir = s.Config().Workbench.Dir
 	out, err := cmd.CombinedOutput()
 	text := string(out)
 	if len(text) > 16000 {
@@ -468,4 +765,22 @@ func (s *Service) executeTerminal(ctx context.Context, command string, timeoutSe
 // RunTerminalCommand is the UI/API entry point.
 func (s *Service) RunTerminalCommand(ctx context.Context, command string) (string, error) {
 	return s.runTerminal(ctx, command, 15)
+}
+
+// publicContactTools is the one list of what a public contact may call.
+//
+// It used to exist twice: once to build the loadout and once to guard execution.
+// Adding a tool to one and not the other produced a tool that was offered but
+// always refused — a failure that only shows up at runtime.
+var publicContactTools = map[string]bool{
+	"memory_search": true,
+	"memory_submit": true,
+	// A contact is exactly who a heart trace is about, so this is the one write
+	// a public contact may perform.
+	"heart_trace_write": true,
+	"bili_hot":          true,
+	"bili_search":       true,
+	"bili_video":        true,
+	"bili_comments":     true,
+	"web_fetch":         true,
 }

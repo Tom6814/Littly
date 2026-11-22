@@ -4,13 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/http"
-	"net/url"
 	"strings"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 type BrowserCookie struct {
@@ -23,48 +18,22 @@ type BrowserCookie struct {
 
 // SetBrowserCookies writes login cookies into the persistent browser profile.
 func (s *Service) SetBrowserCookies(ctx context.Context, cookies []BrowserCookie) (int, error) {
-	base := strings.TrimRight(s.cfg.Workbench.BrowserURL, "/")
-	if base == "" {
-		return 0, fmt.Errorf("browser is not configured")
+	if len(cookies) == 0 || len(cookies) > 100 {
+		return 0, fmt.Errorf("cookie count must be between 1 and 100")
+	}
+	for _, ck := range cookies {
+		domain := strings.TrimPrefix(ck.Domain, ".")
+		if !socialHost(domain) || strings.ContainsAny(ck.Name, ";\r\n\x00") || strings.TrimSpace(ck.Name) == "" || len(ck.Value) > 16384 || strings.ContainsAny(ck.Value, "\r\n\x00") || ck.Path != "" && !strings.HasPrefix(ck.Path, "/") {
+			return 0, fmt.Errorf("invalid account cookie scope")
+		}
 	}
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(c, http.MethodPut, base+"/json/new?about:blank", nil)
-	req.Host = "localhost"
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("browser unavailable: %w", err)
-	}
-	defer resp.Body.Close()
-	var target cdpTarget
-	if err := json.NewDecoder(resp.Body).Decode(&target); err != nil {
-		return 0, err
-	}
-	baseURL, _ := url.Parse(base)
-	dialAddr := baseURL.Host
-	if !strings.Contains(dialAddr, ":") {
-		dialAddr += ":9222"
-	}
-	parts, _ := url.Parse(target.WebSocketDebuggerURL)
-	wsURL := "ws://localhost:9223" + parts.Path
-	dialer := websocket.Dialer{NetDialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", dialAddr)
-	}}
-	ws, _, err := dialer.DialContext(c, wsURL, nil)
+	cdp, cleanup, err := s.openBrowserTarget(c)
 	if err != nil {
 		return 0, err
 	}
-	cdp := &cdpConn{conn: ws}
-	defer ws.Close()
-	defer func() {
-		r, _ := http.NewRequest(http.MethodGet, base+"/json/close/"+target.ID, nil)
-		r.Host = "localhost"
-		_, _ = http.DefaultClient.Do(r)
-	}()
-	if _, err := cdp.call("Network.enable", nil); err != nil {
-		return 0, err
-	}
+	defer cleanup()
 	n := 0
 	for _, ck := range cookies {
 		if strings.TrimSpace(ck.Name) == "" || ck.Domain == "" {
@@ -74,10 +43,18 @@ func (s *Service) SetBrowserCookies(ctx context.Context, cookies []BrowserCookie
 		if path == "" {
 			path = "/"
 		}
-		params := map[string]any{"name": ck.Name, "value": ck.Value, "domain": ck.Domain, "path": path, "secure": ck.Secure}
-		if _, err := cdp.call("Network.setCookie", params); err == nil {
-			n++
+		params := map[string]any{"name": ck.Name, "value": ck.Value, "domain": ck.Domain, "path": path, "secure": true, "expires": float64(time.Now().Add(30 * 24 * time.Hour).Unix())}
+		res, err := cdp.call("Network.setCookie", params)
+		if err != nil {
+			return n, err
 		}
+		var result struct {
+			Success bool `json:"success"`
+		}
+		if json.Unmarshal(res, &result) != nil || !result.Success {
+			return n, fmt.Errorf("browser rejected cookie")
+		}
+		n++
 	}
 	return n, nil
 }

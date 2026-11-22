@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -30,13 +31,18 @@ func biliGet(ctx context.Context, path string) (map[string]any, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("bilibili HTTP request failed")
+	}
 	var out map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, 4<<20))
+	decoder.UseNumber()
+	if err := decoder.Decode(&out); err != nil {
 		return nil, err
 	}
-	if code, _ := out["code"].(float64); code != 0 {
-		msg, _ := out["message"].(string)
-		return nil, fmt.Errorf("bilibili api %v: %s", code, msg)
+	code, ok := out["code"].(json.Number)
+	if !ok || code.String() != "0" {
+		return nil, fmt.Errorf("bilibili API rejected response")
 	}
 	data, _ := out["data"].(map[string]any)
 	if data == nil {
@@ -51,7 +57,7 @@ func cleanBiliTitle(s string) string {
 }
 
 func fmtNum(v any) string {
-	f, _ := v.(float64)
+	f := biliNumber(v)
 	if f >= 100000000 {
 		return fmt.Sprintf("%.1f亿", f/1e8)
 	}
@@ -78,7 +84,7 @@ func (s *Service) biliHot(ctx context.Context, limit int) (string, error) {
 			continue
 		}
 		stat, _ := m["stat"].(map[string]any)
-		fmt.Fprintf(&b, "%d. %s | %s | 播放%s | %s\n   %s\n", i+1, m["bvid"], cleanBiliTitle(fmt.Sprint(m["title"])), fmtNum(stat["view"]), fmt.Sprint(m["owner"].(map[string]any)["name"]), fmt.Sprint(m["desc"]))
+		fmt.Fprintf(&b, "%d. %s | %s | 播放%s | %s\n   %s\n", i+1, m["bvid"], cleanBiliTitle(fmt.Sprint(m["title"])), fmtNum(stat["view"]), fmt.Sprint(biliObject(m["owner"])["name"]), fmt.Sprint(m["desc"]))
 	}
 	return b.String(), nil
 }
@@ -137,8 +143,8 @@ func (s *Service) biliVideo(ctx context.Context, bvid string) (string, error) {
 	}
 	stat, _ := data["stat"].(map[string]any)
 	owner, _ := data["owner"].(map[string]any)
-	dur, _ := data["duration"].(float64)
-	pub, _ := data["pubdate"].(float64)
+	dur := biliNumber(data["duration"])
+	pub := biliNumber(data["pubdate"])
 	var b strings.Builder
 	fmt.Fprintf(&b, "视频：%s（%s）\nUP：%s\n时长：%d分%d秒 | 播放%s 弹幕%s 评论%s 点赞%s\n发布：%s\n%s\n链接：https://www.bilibili.com/video/%s\n",
 		cleanBiliTitle(fmt.Sprint(data["title"])), bvid, fmt.Sprint(owner["name"]), int(dur)/60, int(dur)%60,
@@ -162,11 +168,11 @@ func (s *Service) biliComments(ctx context.Context, bvid string, limit int) (str
 	if err != nil {
 		return "", err
 	}
-	aid, _ := view["aid"].(float64)
-	if aid == 0 {
+	aid, ok := view["aid"].(json.Number)
+	if !ok || aid.String() == "0" {
 		return "", fmt.Errorf("cannot resolve aid")
 	}
-	data, err := biliGet(ctx, fmt.Sprintf("/x/v2/reply?type=1&oid=%.0f&sort=2&ps=%d&pn=1", aid, limit))
+	data, err := biliGet(ctx, fmt.Sprintf("/x/v2/reply?type=1&oid=%s&sort=2&ps=%d&pn=1", url.QueryEscape(aid.String()), limit))
 	if err != nil {
 		return "", err
 	}
@@ -206,4 +212,23 @@ func (s *Service) xView(ctx context.Context, target string) (string, error) {
 	}
 	text, _ := out["text"].(string)
 	return "X 页面（浏览器看到的）：\n" + truncate(text, 4000), nil
+}
+
+func biliObject(v any) map[string]any { m, _ := v.(map[string]any); return m }
+func biliNumber(v any) float64 {
+	switch n := v.(type) {
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	case float64:
+		return n
+	}
+	return 0
+}
+func normalizeBVID(v string) (string, error) {
+	m := bvIDRe.FindString(strings.TrimSpace(v))
+	if m == "" {
+		return "", fmt.Errorf("invalid Bilibili video ID")
+	}
+	return m, nil
 }

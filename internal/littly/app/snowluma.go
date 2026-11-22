@@ -3,7 +3,10 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/felinics/memoh/internal/littly/store"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -34,6 +37,11 @@ type SnowLumaClient struct {
 	seen       map[string]time.Time
 	selfID     int64
 	accountRef string
+	verified   bool
+	generation uint64
+	pending    map[string]chan error
+	ctx        context.Context
+	cancel     context.CancelFunc
 }
 
 func (s *Service) startSnowLuma() {
@@ -58,6 +66,9 @@ func (s *Service) stopSnowLuma() {
 	if c != nil {
 		close(c.stop)
 		c.mu.Lock()
+		if c.cancel != nil {
+			c.cancel()
+		}
 		if c.conn != nil {
 			_ = c.conn.Close()
 		}
@@ -78,7 +89,9 @@ func (s *Service) snowLumaStatusLocked() SnowLumaStatus {
 	s.snowluma.mu.Lock()
 	defer s.snowluma.mu.Unlock()
 	st := s.snowluma.status
-	if st.Connected {
+	if st.LastError == "account_mismatch" {
+		st.State = "account_mismatch"
+	} else if st.Connected {
 		st.State = "connected"
 	} else if strings.Contains(st.LastError, "connection refused") {
 		st.State = "waiting_login"
@@ -120,8 +133,14 @@ func (c *SnowLumaClient) loop(s *Service) {
 		}
 		c.mu.Lock()
 		c.conn = conn
+		c.ctx, c.cancel = context.WithCancel(context.Background())
 		c.mu.Unlock()
-		c.setStatus(true, "")
+		c.mu.Lock()
+		c.verified = false
+		c.generation++
+		c.mu.Unlock()
+		c.setStatus(false, "verifying_account")
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 		backoff = 5 * time.Second
 		// Verify identity; the account must never silently switch.
 		c.send(map[string]any{"action": "get_login_info", "params": map[string]any{}, "echo": "login"})
@@ -138,6 +157,21 @@ func (c *SnowLumaClient) loop(s *Service) {
 		}
 		c.mu.Unlock()
 		_ = conn.Close()
+		c.mu.Lock()
+		if c.cancel != nil {
+			c.cancel()
+		}
+		mismatch := c.status.LastError == "account_mismatch"
+		c.verified = false
+		c.generation++
+		for id, ch := range c.pending {
+			ch <- errors.New("connection closed")
+			delete(c.pending, id)
+		}
+		c.mu.Unlock()
+		if mismatch {
+			return
+		}
 		c.setStatus(false, "disconnected")
 		select {
 		case <-c.stop:
@@ -162,16 +196,17 @@ func (c *SnowLumaClient) setStatus(connected bool, errText string) {
 	c.mu.Unlock()
 }
 
-func (c *SnowLumaClient) send(v any) {
+func (c *SnowLumaClient) send(v any) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	c.mu.Lock()
 	conn := c.conn
 	c.mu.Unlock()
 	if conn == nil {
-		return
+		return errors.New("snowluma disconnected")
 	}
-	_ = conn.WriteJSON(v)
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return conn.WriteJSON(v)
 }
 
 func (c *SnowLumaClient) handle(s *Service, ev map[string]any) {
@@ -181,18 +216,63 @@ func (c *SnowLumaClient) handle(s *Service, ev map[string]any) {
 	if ev["post_type"] == "message_sent" {
 		return
 	}
-	// login response
-	if data, ok := ev["data"].(map[string]any); ok && ev["echo"] == "login" {
-		if uid, ok := asInt64(data["user_id"]); ok {
-			c.mu.Lock()
-			c.selfID = uid
-			c.mu.Unlock()
-			c.setStatus(true, "")
-			if c.accountRef != "" && c.accountRef != strconv.FormatInt(uid, 10) {
-				s.log.Warn("littly: snowluma account mismatch", "want", c.accountRef, "got", uid)
-				c.setStatus(false, "account_mismatch")
-			}
+	// Correlate OneBot action acknowledgements before processing messages.
+	if echo, ok := ev["echo"].(string); ok && echo != "login" {
+		c.mu.Lock()
+		ch := c.pending[echo]
+		if ch != nil {
+			delete(c.pending, echo)
 		}
+		c.mu.Unlock()
+		if ch != nil {
+			ret, hasRet := asInt64(ev["retcode"])
+			if ev["status"] == "ok" && (!hasRet || ret == 0) {
+				ch <- nil
+			} else {
+				ch <- errors.New("onebot delivery rejected")
+			}
+			return
+		}
+	}
+	if ev["echo"] == "login" {
+		data, _ := ev["data"].(map[string]any)
+		uid, ok := asInt64(data["user_id"])
+		if ev["status"] == "failed" {
+			ok = false
+		}
+		if ret, has := asInt64(ev["retcode"]); has && ret != 0 {
+			ok = false
+		}
+		c.mu.Lock()
+		if !ok || uid <= 0 || (c.accountRef != "" && c.accountRef != strconv.FormatInt(uid, 10)) {
+			c.verified = false
+			c.status.Connected = false
+			c.status.LastError = "account_mismatch"
+			if c.conn != nil {
+				_ = c.conn.Close()
+			}
+			c.mu.Unlock()
+			return
+		}
+		c.selfID = uid
+		c.verified = true
+		c.status.SelfID = uid
+		c.status.Connected = true
+		c.status.LastError = ""
+		if c.conn != nil {
+			_ = c.conn.SetReadDeadline(time.Time{})
+		}
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Lock()
+	verified, account, generation := c.verified, c.selfID, c.generation
+	turnCtx := c.ctx
+	if turnCtx == nil {
+		turnCtx = context.Background()
+	}
+	c.mu.Unlock()
+	if !verified {
 		return
 	}
 	if ev["post_type"] != "message" {
@@ -203,11 +283,17 @@ func (c *SnowLumaClient) handle(s *Service, ev map[string]any) {
 		return
 	}
 	selfID, _ := asInt64(ev["self_id"])
+	if selfID != account {
+		return
+	}
 	userID, ok := asInt64(ev["user_id"])
-	if !ok || userID == 0 || userID == selfID {
+	if !ok || userID <= 0 || userID == selfID {
 		return
 	}
 	groupID, _ := asInt64(ev["group_id"])
+	if msgType == "group" && groupID <= 0 {
+		return
+	}
 	msgID := fmt.Sprintf("%v", ev["message_id"])
 	key := fmt.Sprintf("%s:%s:%s", msgType, strconv.FormatInt(groupID, 10), msgID)
 	if !c.firstSeen(key) {
@@ -229,7 +315,13 @@ func (c *SnowLumaClient) handle(s *Service, ev map[string]any) {
 	if sender, ok := ev["sender"].(map[string]any); ok {
 		nick, _ = sender["nickname"].(string)
 	}
-	person, err := s.EnsureContact(channel, ext, nick)
+	if handled, err := s.ConsumeBinding(turnCtx, channel, ext, text); handled {
+		if err != nil {
+			s.log.Warn("littly: QQ binding rejected")
+		}
+		return
+	}
+	person, err := s.ResolveChannelPerson(channel, ext, nick)
 	if err != nil {
 		s.log.Warn("littly: snowluma ensure contact", "err", err)
 		return
@@ -238,12 +330,16 @@ func (c *SnowLumaClient) handle(s *Service, ev map[string]any) {
 	c.status.LastEvent = time.Now().Format(time.RFC3339)
 	c.mu.Unlock()
 	go func() {
-		reply, err := s.HandleChat(context.Background(), text)
+		reply, err := s.HandleChannelChatWithType(turnCtx, person, "snowluma:"+ext, channel, msgType, text)
 		if err != nil || !reply.Replied || strings.TrimSpace(reply.Reply) == "" {
 			return
 		}
-		c.sendOneBotReply(msgType, userID, groupID, reply.Reply)
-		_ = person
+		c.mu.Lock()
+		live := c.verified && c.generation == generation
+		c.mu.Unlock()
+		if live {
+			_ = c.sendOneBotReply(msgType, userID, groupID, reply.Reply)
+		}
 	}()
 }
 
@@ -263,33 +359,78 @@ func (c *SnowLumaClient) firstSeen(key string) bool {
 	return true
 }
 
-func (c *SnowLumaClient) sendOneBotReply(msgType string, userID, groupID int64, text string) {
+func (c *SnowLumaClient) sendOneBotReply(msgType string, userID, groupID int64, text string) error {
 	if msgType == "group" {
 		msg := []map[string]any{{"type": "at", "data": map[string]any{"qq": strconv.FormatInt(userID, 10)}}, {"type": "text", "data": map[string]any{"text": " " + text}}}
-		c.send(map[string]any{"action": "send_group_msg", "params": map[string]any{"group_id": groupID, "message": msg}})
-		return
+		return c.sendConfirmed(map[string]any{"action": "send_group_msg", "params": map[string]any{"group_id": groupID, "message": msg}})
 	}
-	c.send(map[string]any{"action": "send_private_msg", "params": map[string]any{"user_id": userID, "message": text}})
+	return c.sendConfirmed(map[string]any{"action": "send_private_msg", "params": map[string]any{"user_id": userID, "message": text}})
 }
 
-func (s *Service) snowlumaSend(peopleID, content string) {
+func (c *SnowLumaClient) sendConfirmed(action map[string]any) error {
+	echo := store.NewID("qqsend")
+	ch := make(chan error, 1)
+	c.mu.Lock()
+	if !c.verified {
+		c.mu.Unlock()
+		return errors.New("snowluma account unverified")
+	}
+	if c.pending == nil {
+		c.pending = map[string]chan error{}
+	}
+	c.pending[echo] = ch
+	c.mu.Unlock()
+	defer func() { c.mu.Lock(); delete(c.pending, echo); c.mu.Unlock() }()
+	action["echo"] = echo
+	if err := c.send(action); err != nil {
+		return err
+	}
+	select {
+	case err := <-ch:
+		return err
+	case <-c.stop:
+		return errors.New("snowluma stopped")
+	case <-time.After(10 * time.Second):
+		return errors.New("onebot acknowledgement timeout")
+	}
+}
+
+func (s *Service) snowlumaSend(peopleID, content string) error {
 	s.mu.Lock()
-	c := s.snowluma
-	cfg := s.cfg.Channels.SnowLuma
+	c, cfg := s.snowluma, s.cfg.Channels.SnowLuma
 	s.mu.Unlock()
 	if c == nil || !cfg.Enabled {
-		return
+		return errors.New("snowluma disabled")
 	}
-	if cfg.OwnerExternalID != "" {
-		if uid, err := strconv.ParseInt(cfg.OwnerExternalID, 10, 64); err == nil {
-			c.sendOneBotReply("private", uid, 0, content)
+	ext := ""
+	if peopleID == "owner" {
+		ext = cfg.OwnerExternalID
+		if ext == "" {
+			_ = s.st.View(func(st *store.State) error { ext = ownerIdentities(st)["snowluma"]; return nil })
 		}
+	} else if p, ok := s.st.GetPerson(peopleID); ok && p.Channel == "snowluma" {
+		ext = p.ExternalID
 	}
+	var gid, uid int64
+	if strings.HasPrefix(ext, "group:") {
+		if n, _ := fmt.Sscanf(ext, "group:%d:user:%d", &gid, &uid); n != 2 || gid <= 0 || uid <= 0 {
+			return errors.New("invalid QQ group target")
+		}
+		return c.sendOneBotReply("group", uid, gid, content)
+	}
+	uid, err := strconv.ParseInt(ext, 10, 64)
+	if err != nil || uid <= 0 {
+		return errors.New("QQ recipient not found")
+	}
+	return c.sendOneBotReply("private", uid, 0, content)
 }
 
 func asInt64(v any) (int64, bool) {
 	switch x := v.(type) {
 	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) || x != math.Trunc(x) || math.Abs(x) > 9007199254740991 {
+			return 0, false
+		}
 		return int64(x), true
 	case int64:
 		return x, true

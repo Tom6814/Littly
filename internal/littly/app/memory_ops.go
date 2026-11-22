@@ -1,34 +1,50 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 
-	"github.com/felinics/memoh/internal/littly/llm"
 	"github.com/felinics/memoh/internal/littly/store"
 )
 
 func (s *Service) addMemory(m store.Memory) (store.Memory, error) {
-	now := nowUTC()
+	now := s.Now()
 	if m.ID == "" {
 		m.ID = store.NewID("mem")
 	}
 	if m.RecordTime.IsZero() {
 		m.RecordTime = now
 	}
-	if m.EventTime.IsZero() {
+	if m.KnownTime.IsZero() {
+		m.KnownTime = now
+	}
+	if m.EventTime.IsZero() && m.TimePrecision != store.PrecisionUnknown {
+		// A record time is not an occurrence time. When the caller did not
+		// supply an event time and did not say the time is unknown, the
+		// memory keeps saying so instead of borrowing the moment it was
+		// written.
 		m.EventTime = now
+		m.EventTimeKnown = false
+		m.TimePrecision = store.PrecisionUnknown
+	}
+	if m.TimePrecision == "" {
+		m.TimePrecision = store.PrecisionMinute
 	}
 	if m.Importance < 1 || m.Importance > 5 {
 		m.Importance = 3
 	}
-	if m.Visibility == "" {
-		m.Visibility = "public"
+	if err := normalizeMemoryScope(&m); err != nil {
+		return m, err
 	}
 	if m.Domain == "" {
 		m.Domain = "life"
+	}
+	if !contains([]string{"life", "feelings", "thoughts", "plans", "knowledge", "routines"}, m.Domain) {
+		return m, fmt.Errorf("invalid memory domain")
+	}
+	if m.ID == "." || m.ID == ".." || strings.ContainsAny(m.ID, "/\\\\") {
+		return m, fmt.Errorf("invalid memory id")
 	}
 	if m.Kind == "" {
 		m.Kind = "episodic"
@@ -36,12 +52,34 @@ func (s *Service) addMemory(m store.Memory) (store.Memory, error) {
 	if m.Source == "" {
 		m.Source = "conversation"
 	}
-	path, err := s.vault.WriteMemory(m)
+	path, err := s.vault.safePath(s.vault.MemoryPath(m))
 	if err != nil {
 		return m, err
 	}
 	m.VaultPath = path
-	err = s.st.Mutate(func(st *store.State) error {
+	// Same source, same title, different body is a conflict, not a silent
+	// overwrite. The new row records the disagreement; the old row stays.
+	for _, existing := range s.st.Snapshot().Memories {
+		if !memoryActive(existing) || existing.Domain != m.Domain || existing.Title != m.Title || existing.Body == m.Body {
+			continue
+		}
+		overlap := false
+		for _, id := range existing.SourceIDs {
+			if contains(m.SourceIDs, id) {
+				overlap = true
+				break
+			}
+		}
+		if overlap {
+			m.ConflictWith = appendUnique(m.ConflictWith, existing.ID)
+		}
+	}
+	err = s.persistMemory(m, false, func(st *store.State) error {
+		for _, existing := range st.Memories {
+			if existing.ID == m.ID {
+				return fmt.Errorf("memory already exists")
+			}
+		}
 		st.Memories = append(st.Memories, m)
 		s.st.AppendEvent(st, "memory", "记住："+m.Title, "", "", "")
 		return nil
@@ -60,81 +98,13 @@ func (s *Service) addDiary(content, mood, summary string) (store.Diary, error) {
 	return d, err
 }
 
-// RunDream is a manual/nightly consolidation. Without an LLM it degrades to a
-// deterministic diary entry so the feature is still testable.
-func (s *Service) RunDream(ctx context.Context) (store.Dream, error) {
-	d := store.Dream{ID: store.NewID("dream"), StartedAt: nowUTC(), Status: "running", Stats: map[string]any{}}
-	_ = s.st.Mutate(func(st *store.State) error { st.Dreams = append(st.Dreams, d); return nil })
-	msgs := s.recentMessages("", 30)
-	var extracted int
-	if s.llm != nil && len(msgs) > 0 {
-		var transcript strings.Builder
-		for _, m := range msgs {
-			fmt.Fprintf(&transcript, "%s: %s\n", m.Role, truncate(m.Content, 300))
-		}
-		system := `你在替她整理今天。只输出 JSON：{"memories":[{"domain":"life|feelings|thoughts|plans|knowledge","kind":"episodic|semantic|social|reflection","title":"不超过30字","body":"1-3句","importance":1-5,"visibility":"public|relationship|private"}],"diary":"第一人称日记，2-4句","mood":"一个词"}`
-		raw, err := s.llm.Chat(ctx, llm.Request{Messages: []llm.Message{{Role: llm.RoleSystem, Content: system}, {Role: llm.RoleUser, Content: transcript.String()}}, Temperature: 0.4, MaxTokens: 900})
-		if err == nil {
-			var out struct {
-				Memories []struct {
-					Domain, Kind, Title, Body, Visibility string
-					Importance                            int
-				} `json:"memories"`
-				Diary string `json:"diary"`
-				Mood  string `json:"mood"`
-			}
-			if e := llm.ParseJSONInto(raw.Content, &out); e == nil {
-				for _, m := range out.Memories {
-					vis := m.Visibility
-					if vis == "" {
-						vis = "private"
-					}
-					_, _ = s.addMemory(store.Memory{Domain: m.Domain, Kind: m.Kind, Title: m.Title, Body: m.Body, Importance: m.Importance, Visibility: vis, Source: "dream", EventTime: nowUTC()})
-					extracted++
-				}
-				if out.Diary != "" {
-					_, _ = s.addDiary(out.Diary, out.Mood, out.Diary)
-				}
-			}
-		}
-	}
-	if extracted == 0 {
-		_, _ = s.addDiary("今天没什么特别的事，但我还在过自己的日子。", "平静", "平淡的一天")
-	}
-	ended := nowUTC()
-	d.EndedAt = &ended
-	d.Status = "ok"
-	d.Summary = fmt.Sprintf("整理出 %d 条记忆，写了一篇日记", extracted)
-	d.Stats["extracted"] = extracted
-	_ = s.st.Mutate(func(st *store.State) error {
-		for i := range st.Dreams {
-			if st.Dreams[i].ID == d.ID {
-				st.Dreams[i] = d
-			}
-		}
-		return nil
-	})
-	return d, nil
-}
-
+// recentMessages returns the newest messages of one person, oldest first.
 func (s *Service) recentMessages(peopleID string, limit int) []store.Message {
-	var out []store.Message
-	_ = s.st.View(func(st *store.State) error {
-		for i := len(st.Messages) - 1; i >= 0; i-- {
-			m := st.Messages[i]
-			if peopleID != "" && m.PeopleID != peopleID {
-				continue
-			}
-			if m.Role != "user" && m.Role != "assistant" {
-				continue
-			}
-			out = append(out, m)
-			if len(out) >= limit {
-				break
-			}
-		}
-		return nil
-	})
+	q := store.ArchiveQuery{Limit: limit, Roles: []string{"user", "assistant"}}
+	if peopleID != "" {
+		q.ActorID = peopleID
+	}
+	out := s.archiveMessages(q)
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}

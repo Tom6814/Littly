@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"embed"
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"os"
 	"sort"
@@ -28,6 +30,11 @@ type Handler struct {
 func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 
 func (h *Handler) Register(e *echo.Echo) {
+	e.Use(h.authenticate)
+	e.POST("/littly/api/auth/login", h.authLogin)
+	e.GET("/littly/api/auth/status", h.authStatus)
+	e.GET("/littly/api/auth/session", h.authStatus)
+	e.POST("/littly/api/auth/logout", h.authLogout)
 	h.svc.Start()
 	g := e.Group("/littly")
 	g.GET("", func(c echo.Context) error { return c.Redirect(http.StatusFound, "/littly/") })
@@ -47,6 +54,9 @@ func (h *Handler) Register(e *echo.Echo) {
 		return c.Blob(200, "text/css; charset=utf-8", b)
 	})
 	api := g.Group("/api")
+	api.Any("/wechat/*", h.wechatProxy)
+	api.GET("/audio/:name", h.BusinessAudio)
+	h.RegisterConsole(e)
 	api.GET("/health", h.health)
 	api.GET("/bootstrap", h.bootstrap)
 	api.GET("/config", h.getConfig)
@@ -92,7 +102,10 @@ func (h *Handler) Register(e *echo.Echo) {
 	api.GET("/connections", h.connections)
 	api.PUT("/connections/:type", h.connectionUpdate)
 	api.POST("/channel/inbound", h.channelInbound)
+	api.POST("/channel/bind-owner", h.channelBindOwner)
 	api.POST("/call/token", h.callToken)
+	api.POST("/call/turn", h.callTurn)
+	api.GET("/call/config", h.callConfig)
 	api.POST("/call/ended", h.callEnded)
 }
 
@@ -272,11 +285,26 @@ func (h *Handler) messages(c echo.Context) error {
 func (h *Handler) chat(c echo.Context) error {
 	var body struct {
 		Content string `json:"content"`
+		// ClientTimezone is the browser's own IANA zone. It is used only for
+		// rendering the human timeline. It is never inferred from the IP
+		// address, the language or the data centre.
+		ClientTimezone string `json:"client_timezone,omitempty"`
+		// Images are data URLs attached to this message. They are shaped so a
+		// non-vision model fails loudly at the provider rather than silently
+		// receiving a message with a picture missing.
+		Images []string `json:"images,omitempty"`
 	}
 	if err := c.Bind(&body); err != nil {
 		return jsonErr(c, 400, "bad json", err)
 	}
-	res, err := h.svc.HandleChat(c.Request().Context(), body.Content)
+	images, err := normalizeChatImages(body.Images)
+	if err != nil {
+		return jsonErr(c, 400, "bad image", err)
+	}
+	opts := chatOptionsFrom(store.MessageOriginHuman)
+	opts.ClientZone = strings.TrimSpace(body.ClientTimezone)
+	opts.Images = images
+	res, err := h.svc.HandleChatWithOptions(c.Request().Context(), body.Content, opts)
 	if err != nil {
 		return jsonErr(c, 500, "chat failed", err)
 	}
@@ -395,11 +423,25 @@ func (h *Handler) memoriesCreate(c echo.Context) error {
 	if body.Visibility == "" {
 		body.Visibility = "public"
 	}
-	m, err := h.svc.addMemory(store.Memory{Domain: body.Domain, Kind: "episodic", Title: body.Title, Body: body.Body, Importance: body.Importance, Visibility: body.Visibility, Source: "owner", EventTime: nowUTC()})
+	receipt, err := h.svc.SubmitMemory(c.Request().Context(), MemoryCommand{
+		Intent: IntentImport, Title: body.Title, Body: body.Body,
+		Domain: body.Domain, Kind: "episodic", Assertion: "user_statement",
+		Importance: body.Importance, Visibility: body.Visibility,
+		EventTime: nowUTC(), EventTimeKnown: true, TimePrecision: store.PrecisionMinute,
+		RequestKey: "console:create:" + body.Title + ":" + body.Body, Origin: "owner",
+	})
 	if err != nil {
 		return jsonErr(c, 400, "create memory failed", err)
 	}
-	return c.JSON(200, map[string]any{"memory": m})
+	if receipt.MemoryID == "" {
+		return jsonErr(c, 400, "create memory failed", fmt.Errorf("%s", receipt.ReasonCode))
+	}
+	for _, m := range h.svc.st.Snapshot().Memories {
+		if m.ID == receipt.MemoryID {
+			return c.JSON(200, map[string]any{"memory": m, "receipt": receipt})
+		}
+	}
+	return jsonErr(c, 400, "create memory failed", fmt.Errorf("memory not found"))
 }
 
 func (h *Handler) person(c echo.Context) error {
@@ -604,8 +646,8 @@ func (h *Handler) browser(c echo.Context) error {
 func (h *Handler) browserCookies(c echo.Context) error {
 	var body struct {
 		Cookies []BrowserCookie `json:"cookies"`
-		Header   string          `json:"header"`
-		Domain   string          `json:"domain"`
+		Header  string          `json:"header"`
+		Domain  string          `json:"domain"`
 	}
 	if err := c.Bind(&body); err != nil {
 		return jsonErr(c, 400, "bad json", err)
@@ -708,20 +750,51 @@ func (h *Handler) dream(c echo.Context) error {
 	return c.JSON(200, map[string]any{"dream": d})
 }
 
+func (h *Handler) callTurn(c echo.Context) error {
+	var input CallTurnInput
+	if err := c.Bind(&input); err != nil {
+		return jsonErr(c, 400, "bad call turn", err)
+	}
+	result, err := h.svc.HandleCallTurn(c.Request().Context(), input)
+	if err != nil {
+		return jsonErr(c, 502, "call turn failed", err)
+	}
+	return c.JSON(200, result)
+}
+
 func (h *Handler) callToken(c echo.Context) error {
+	var input struct {
+		CallID string `json:"call_id"`
+	}
+	if c.Request().ContentLength > 0 {
+		if err := c.Bind(&input); err != nil {
+			return jsonErr(c, 400, "bad call token request", err)
+		}
+	}
+	if input.CallID != "" {
+		token, ttl, err := h.svc.SignPendingCallToken(input.CallID)
+		if err != nil {
+			return jsonErr(c, 400, "pending call unavailable", err)
+		}
+		return c.JSON(200, map[string]any{"token": token, "expiresInMs": ttl})
+	}
 	token, ttl := h.svc.SignCallToken()
+	if token == "" {
+		return c.JSON(503, map[string]string{"error": "voice_token_secret_not_configured"})
+	}
 	return c.JSON(200, map[string]any{"token": token, "expiresInMs": ttl})
 }
 
 func (h *Handler) callEnded(c echo.Context) error {
 	var body struct {
 		DurationSec int      `json:"duration_sec"`
+		CallID      string   `json:"call_id"`
 		Transcript  []string `json:"transcript"`
 	}
 	if err := c.Bind(&body); err != nil {
 		return jsonErr(c, 400, "bad json", err)
 	}
-	if err := h.svc.OnCallEnded(c.Request().Context(), body.DurationSec, body.Transcript); err != nil {
+	if err := h.svc.OnCallEndedFor(c.Request().Context(), body.CallID, body.DurationSec, body.Transcript); err != nil {
 		return jsonErr(c, 500, "call end failed", err)
 	}
 	return c.JSON(200, map[string]any{"ok": true})
@@ -729,10 +802,11 @@ func (h *Handler) callEnded(c echo.Context) error {
 
 func (h *Handler) channelInbound(c echo.Context) error {
 	var body struct {
-		Channel    string `json:"channel"`
-		ExternalID string `json:"external_id"`
-		Name       string `json:"name"`
-		Text       string `json:"text"`
+		Channel         string `json:"channel"`
+		ExternalID      string `json:"external_id"`
+		OwnerExternalID string `json:"owner_external_id"`
+		Name            string `json:"name"`
+		Text            string `json:"text"`
 	}
 	if err := c.Bind(&body); err != nil {
 		return jsonErr(c, 400, "bad json", err)
@@ -743,7 +817,25 @@ func (h *Handler) channelInbound(c echo.Context) error {
 	if body.Channel == "" {
 		body.Channel = "wechat"
 	}
-	p, err := h.svc.EnsureContact(body.Channel, body.ExternalID, body.Name)
+	if handled, err := h.svc.ConsumeBinding(c.Request().Context(), body.Channel, body.ExternalID, body.Text); err != nil {
+		return jsonErr(c, 400, "binding failed", err)
+	} else if handled {
+		return c.JSON(200, map[string]any{"replied": true, "reply": "绑定好了。", "action": "binding"})
+	}
+	var p store.Person
+	var err error
+	if body.Channel == "wechat" && body.OwnerExternalID != "" && body.ExternalID == body.OwnerExternalID && secureEqual(c.Request().Header.Get("X-Littly-Bridge-Token"), os.Getenv("LITTLY_BRIDGE_TOKEN")) {
+		p = h.svc.Person()
+		err = h.svc.st.Mutate(func(st *store.State) error {
+			if st.Meta == nil {
+				st.Meta = map[string]any{}
+			}
+			st.Meta["wechat_owner_external_id"] = body.OwnerExternalID
+			return nil
+		})
+	} else {
+		p, err = h.svc.ResolveChannelPerson(body.Channel, body.ExternalID, body.Name)
+	}
 	if err != nil {
 		return jsonErr(c, 400, "contact failed", err)
 	}
@@ -809,4 +901,45 @@ func (h *BrokenHandler) Register(e *echo.Echo) {
 	e.GET("/littly/*", func(c echo.Context) error {
 		return c.JSON(503, map[string]any{"error": "littly unavailable", "detail": h.Err.Error()})
 	})
+}
+
+// chatImageLimit bounds one message's attachments. A handful is a conversation;
+// a hundred is a file transfer.
+const chatImageLimit = 4
+
+// chatImageBytes bounds a single attachment after base64 decoding.
+const chatImageBytes = 6 << 20
+
+// normalizeChatImages validates the data URLs a chat request attached.
+//
+// Only inline data URLs are accepted: fetching a remote URL here would let the
+// client make the server reach arbitrary hosts, and a plain path would let it
+// read the filesystem.
+func normalizeChatImages(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > chatImageLimit {
+		return nil, fmt.Errorf("最多 %d 张图片", chatImageLimit)
+	}
+	out := make([]string, 0, len(raw))
+	for _, value := range raw {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if !strings.HasPrefix(value, "data:image/") {
+			return nil, fmt.Errorf("只接受内嵌图片数据（data:image/...）")
+		}
+		comma := strings.IndexByte(value, ',')
+		if comma < 0 || !strings.Contains(value[:comma], ";base64") {
+			return nil, fmt.Errorf("图片数据必须是 base64 编码")
+		}
+		decoded := base64.StdEncoding.DecodedLen(len(value) - comma - 1)
+		if decoded > chatImageBytes {
+			return nil, fmt.Errorf("图片超过大小上限")
+		}
+		out = append(out, value)
+	}
+	return out, nil
 }

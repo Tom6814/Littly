@@ -27,20 +27,20 @@ func (s *Service) snapshotDir() string { return filepath.Join(s.dataDir, "snapsh
 // CreateSnapshot tars her workspace into data/snapshots and records an
 // artifact. Snapshot files are never included in later snapshots.
 func (s *Service) CreateSnapshot() (SnapshotInfo, error) {
-	if err := os.MkdirAll(s.snapshotDir(), 0o755); err != nil {
+	if err := os.MkdirAll(s.snapshotDir(), 0o700); err != nil {
 		return SnapshotInfo{}, err
 	}
-	id := time.Now().Format("20060102-150405")
+	id := time.Now().Format("20060102-150405.000000000")
 	name := "snapshot-" + id + ".tar.gz"
 	full := filepath.Join(s.snapshotDir(), name)
-	f, err := os.Create(full)
+	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return SnapshotInfo{}, err
 	}
 	defer f.Close()
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
-	root := s.cfg.Workbench.Dir
+	root := s.Config().Workbench.Dir
 	files := 0
 	walkErr := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -54,8 +54,11 @@ func (s *Service) CreateSnapshot() (SnapshotInfo, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if strings.HasPrefix(rel, "home/snapshots") {
+		if rel == "home/snapshots" || strings.HasPrefix(rel, "home/snapshots/") {
 			return nil
+		}
+		if !info.Mode().IsRegular() && !info.IsDir() {
+			return fmt.Errorf("unsupported workspace file")
 		}
 		hdr, err := tar.FileInfoHeader(info, "")
 		if err != nil {
@@ -139,49 +142,136 @@ func (s *Service) RestoreSnapshot(id string) (int, error) {
 		return 0, err
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
-	root := s.cfg.Workbench.Dir
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	root := s.Config().Workbench.Dir
+	if err := os.MkdirAll(root, 0700); err != nil {
 		return 0, err
 	}
-	n := 0
+	rooted, err := os.OpenRoot(root)
+	if err != nil {
+		return 0, err
+	}
+	defer rooted.Close()
+	stage, err := os.MkdirTemp(s.dataDir, "snapshot-restore-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(stage)
+	tr := tar.NewReader(gz)
+	type member struct {
+		name      string
+		mode      os.FileMode
+		directory bool
+	}
+	members := []member{}
+	seen := map[string]bool{}
+	var total int64
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return n, err
+			return 0, err
 		}
-		clean := path.Clean("/" + hdr.Name)
-		rel := strings.TrimPrefix(clean, "/")
-		if rel == "" || strings.Contains(rel, "..") {
-			continue
+		name := path.Clean(hdr.Name)
+		if name == "." || path.IsAbs(hdr.Name) || strings.Contains(hdr.Name, "\\") || name == ".." || strings.HasPrefix(name, "../") || seen[name] {
+			return 0, fmt.Errorf("invalid snapshot member")
 		}
-		dst := filepath.Join(root, filepath.FromSlash(rel))
-		if !strings.HasPrefix(dst, filepath.Clean(root)+string(os.PathSeparator)) {
-			continue
+		if len(members) >= 10000 || hdr.Size < 0 || hdr.Size > 64<<20 || total+hdr.Size > 256<<20 {
+			return 0, fmt.Errorf("snapshot size limit exceeded")
 		}
+		seen[name] = true
+		total += hdr.Size
+		mode := os.FileMode(hdr.Mode) & 0777
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(dst, 0o755); err != nil {
-				return n, err
+			if err := os.MkdirAll(filepath.Join(stage, name), 0700); err != nil {
+				return 0, err
 			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-				return n, err
+			members = append(members, member{name, mode, true})
+		case tar.TypeReg, tar.TypeRegA:
+			dst := filepath.Join(stage, name)
+			if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+				return 0, err
 			}
-			out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 			if err != nil {
-				return n, err
+				return 0, err
 			}
-			if _, err := io.Copy(out, tr); err != nil {
-				_ = out.Close()
-				return n, err
+			_, copyErr := io.CopyN(out, tr, hdr.Size)
+			closeErr := out.Close()
+			if copyErr != nil {
+				return 0, copyErr
 			}
-			_ = out.Close()
-			n++
+			if closeErr != nil {
+				return 0, closeErr
+			}
+			members = append(members, member{name, mode, false})
+		default:
+			return 0, fmt.Errorf("unsupported snapshot member")
 		}
+	}
+	remaining, err := io.Copy(io.Discard, io.LimitReader(gz, 1<<20))
+	if err != nil {
+		return 0, err
+	}
+	if remaining == 1<<20 {
+		return 0, fmt.Errorf("snapshot trailing data limit exceeded")
+	}
+	// Validate every destination before touching existing data. os.Root also
+	// confines symlink resolution during the subsequent writes.
+	for _, m := range members {
+		parts := strings.Split(m.name, "/")
+		for i := 1; i <= len(parts); i++ {
+			p := strings.Join(parts[:i], "/")
+			info, err := rooted.Lstat(p)
+			if err == nil && info.Mode()&os.ModeSymlink != 0 {
+				return 0, fmt.Errorf("snapshot destination contains symlink")
+			}
+			if err != nil && !os.IsNotExist(err) {
+				return 0, err
+			}
+		}
+	}
+	n := 0
+	for _, m := range members {
+		if m.directory {
+			if err := rooted.MkdirAll(m.name, m.mode|0700); err != nil {
+				return n, err
+			}
+			continue
+		}
+		if err := rooted.MkdirAll(path.Dir(m.name), 0700); err != nil {
+			return n, err
+		}
+		// Write a new file and atomically replace each destination after validation.
+		tmp := m.name + ".restore-" + store.NewID("tmp")
+		out, err := rooted.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, m.mode&0700)
+		if err != nil {
+			return n, err
+		}
+		src, err := os.Open(filepath.Join(stage, m.name))
+		if err != nil {
+			out.Close()
+			rooted.Remove(tmp)
+			return n, err
+		}
+		_, copyErr := io.Copy(out, src)
+		src.Close()
+		closeErr := out.Close()
+		if copyErr != nil {
+			rooted.Remove(tmp)
+			return n, copyErr
+		}
+		if closeErr != nil {
+			rooted.Remove(tmp)
+			return n, closeErr
+		}
+		if err := rooted.Rename(tmp, m.name); err != nil {
+			rooted.Remove(tmp)
+			return n, err
+		}
+		n++
 	}
 	return n, nil
 }

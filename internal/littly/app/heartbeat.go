@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"math/rand"
 	"strings"
@@ -36,7 +35,7 @@ func (s *Service) scheduleSelfHeartbeatAt(t time.Time, reason string) error {
 	if len([]rune(reason)) < 5 {
 		return fmt.Errorf("reason is required")
 	}
-	now := nowUTC()
+	now := s.Now()
 	h := store.Heartbeat{ID: store.NewID("hb"), Kind: "self", DueAt: t.UTC(), Reason: truncate(reason, 200), Status: "pending", CreatedAt: now}
 	return s.st.Mutate(func(st *store.State) error {
 		for i := range st.Heartbeats {
@@ -78,9 +77,26 @@ func (s *Service) nextHeartbeatInfo() map[string]any {
 
 func (s *Service) runHeartbeat(kind, reason string) {
 	s.mu.Lock()
-	if s.heartRunning || s.paused || s.llm == nil || !s.cfg.Heartbeat.Enabled {
+	if s.heartRunning || (s.paused && kind != "self") || s.llm == nil || !s.cfg.Heartbeat.Enabled {
 		s.mu.Unlock()
 		return
+	}
+	if !s.lastBeatAt.IsZero() && time.Since(s.lastBeatAt) < time.Duration(s.cfg.Heartbeat.SpacingSeconds)*time.Second {
+		s.mu.Unlock()
+		return
+	}
+	if s.cfg.Heartbeat.MaxTurnsPerDay > 0 {
+		count := 0
+		today := s.LocalNow().Format("2006-01-02")
+		for _, previous := range s.st.Snapshot().HeartbeatRuns {
+			if previous.StartedAt.In(s.LocalNow().Location()).Format("2006-01-02") == today {
+				count++
+			}
+		}
+		if count >= s.cfg.Heartbeat.MaxTurnsPerDay {
+			s.mu.Unlock()
+			return
+		}
 	}
 	s.heartRunning = true
 	s.mu.Unlock()
@@ -89,7 +105,7 @@ func (s *Service) runHeartbeat(kind, reason string) {
 		s.heartRunning = false
 		s.mu.Unlock()
 	}()
-	started := nowUTC()
+	started := s.Now()
 	hbID := ""
 	if kind == "self" {
 		_ = s.st.Mutate(func(st *store.State) error {
@@ -112,17 +128,27 @@ func (s *Service) runHeartbeat(kind, reason string) {
 	_ = s.st.Mutate(func(st *store.State) error { st.HeartbeatRuns = append(st.HeartbeatRuns, run); return nil })
 
 	messages := []llm.Message{{Role: llm.RoleSystem, Content: s.heartbeatSystemPrompt()}, {Role: llm.RoleUser, Content: s.heartbeatContext(kind, reason)}}
+	scope := TurnScope{ActorID: AgentSelfID, AudienceID: OwnerID, Channel: "internal", ConversationID: "heartbeat", ConversationType: "internal", Internal: true}
 	var verdict heartbeatVerdict
 	captured := false
-	_, err := s.runTools(s.heartbeatCtx(), messages, s.toolSpecs(), "owner", "web:owner", func(name, args string) bool {
+	ctx, cancel := s.backgroundContext(3 * time.Minute)
+	defer cancel()
+	_, err := s.runTools(ctx, messages, s.toolSpecsForScope(scope), &scope, func(name, args string) bool {
 		if name != "heartbeat_respond" {
 			return false
 		}
+		if parseErr := llm.ParseJSONInto(args, &verdict); parseErr != nil {
+			return false
+		}
+		switch verdict.Outcome {
+		case "living", "progress", "done", "blocked", "resting", "needs_attention", "noop":
+		default:
+			return false
+		}
 		captured = true
-		_ = llm.ParseJSONInto(args, &verdict)
 		return true
 	})
-	ended := nowUTC()
+	ended := s.Now()
 	outcome := verdict.Outcome
 	if outcome == "" {
 		outcome = "noop"
@@ -139,9 +165,17 @@ func (s *Service) runHeartbeat(kind, reason string) {
 	run.Notify = &verdict.Notify
 	run.Summary = truncate(verdict.Summary, 300)
 	run.ModelTurns = 1
+	run.PrivateAccess = scope.PrivateUsed
+	if verdict.Notify && scope.PrivateUsed {
+		// ACL, not model self-restraint: a run that read private memories may
+		// not send its summary to anyone.
+		verdict.Notify = false
+		run.Notify = &verdict.Notify
+		run.NotifySuppressed = true
+	}
 	if verdict.Next.InMinutes > 0 && verdict.Next.Reason != "" {
 		_ = s.scheduleSelfHeartbeat(time.Duration(verdict.Next.InMinutes)*time.Minute, verdict.Next.Reason)
-		next := time.Now().Add(time.Duration(verdict.Next.InMinutes) * time.Minute)
+		next := s.Now().Add(time.Duration(verdict.Next.InMinutes) * time.Minute)
 		run.NextDueAt = &next
 		run.NextReason = verdict.Next.Reason
 	}
@@ -151,9 +185,12 @@ func (s *Service) runHeartbeat(kind, reason string) {
 				st.HeartbeatRuns[i] = run
 			}
 		}
-		now := nowUTC()
+		now := s.Now()
 		st.Runtime.LastHeartbeatAt = &now
 		st.Runtime.LastWakeAt = &now
+		// Background activity is recorded on its own clock and never touches
+		// the human interaction baseline.
+		st.Runtime.LastBackgroundActivityAt = &now
 		st.Runtime.Attention = ""
 		if outcome == "noop" || outcome == "resting" {
 			st.Runtime.NoopStreak++
@@ -173,21 +210,19 @@ func (s *Service) runHeartbeat(kind, reason string) {
 	if verdict.Notify {
 		text := strings.TrimSpace(verdict.Summary)
 		if text != "" {
-			quiet := s.inQuiet(s.LocalNow())
-			_ = s.st.Mutate(func(st *store.State) error {
-				st.Messages = append(st.Messages, store.Message{ID: store.NewID("msg"), ConversationID: "web:owner", Channel: "web", PeopleID: "owner", Role: "assistant", Content: text, At: nowUTC(), Direction: "outbound"})
-				if quiet {
-					s.st.AppendEvent(st, "proactive", "安静时段：留给早上的话", truncate(text, 80), "owner", "")
-				} else {
-					s.st.AppendEvent(st, "proactive", "她主动找你", truncate(text, 80), "owner", "")
+			due := s.nextNotificationTime(s.LocalNow())
+			notificationChannels := s.OwnerNotificationChannels()
+			if err := s.st.Mutate(func(st *store.State) error {
+				for _, channelType := range notificationChannels {
+					st.Outbox = append(st.Outbox, store.Outbox{ID: store.NewID("ob"), Kind: "proactive", Channel: channelType, PeopleID: "owner", ConversationRef: channelType + ":owner", Payload: text, DueAt: due, Status: "queued", CreatedAt: nowUTC(), UpdatedAt: nowUTC()})
 				}
 				return nil
-			})
-			if !quiet {
-				s.snowlumaSend("owner", text)
+			}); err != nil {
+				s.log.Error("queue heartbeat notification", "err", err)
 			}
 		}
 	}
+
 	// no-op governor & next fallback
 	s.mu.Lock()
 	s.lastBeatAt = time.Now()
@@ -247,12 +282,6 @@ func parseClockSafe(s string) (int, int) {
 	return h*60 + m, 0
 }
 
-func (s *Service) heartbeatCtx() context.Context {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	_ = cancel // intentionally leak-free: runTools uses ctx; timeout applies via LLM client too
-	return ctx
-}
-
 func (s *Service) heartbeatSystemPrompt() string {
 	return s.promptContext() + `
 <rules>
@@ -269,18 +298,54 @@ func (s *Service) heartbeatSystemPrompt() string {
 - 你可以自己刷 B 站（bili_hot/bili_search/bili_video/bili_comments）或看推特（x_view/browser_open），不需要问主人；刷到有意思的可以写进记忆，想分享再分享。
 - 你的 B 站/X 账号是你自己的：可以自己决定发帖（bili_post/x_post）、评论（bili_comment）、点赞（bili_like）、改资料（bili_profile/x_profile），不用征求主人同意。前提只是浏览器里已经登录了你的账号。
 - 这是你自己的时间，做你想做的事；不想刷也可以休息。
+- <heartbeat> 里的时间都是消息记录里的事实，分别指不同的事："最近一次有真人跟她说话"是任何渠道的真人；"主人上次在网页上跟她说话"只是主人网页会话；重点关系那几行只是那个人。不要把其中任何一个当成"所有人都不理我"。对方可能只是忙、可能在别的地方，也可能根本没看到；这不等于对方冷落你，不要拿它去抱怨、数落或演委屈。
+- 相对日期按"现在"理解；引用旧消息里的相对日期按那条消息当时理解。
 </heartbeat_rules>`
 }
 
 func (s *Service) heartbeatContext(kind, reason string) string {
 	st := s.st.Snapshot()
+	loc := s.historyLocation(nil)
 	var b strings.Builder
-	fmt.Fprintf(&b, "<heartbeat>\n本次心跳：%s\n现在：%s（%s）\n", kind, s.LocalNow().Format("2006-01-02 15:04 Monday"), s.Person().Timezone)
+	fmt.Fprintf(&b, "<heartbeat>\n本次心跳：%s\n现在：%s（%s）\n", kind, s.Now().In(loc).Format("2006-01-02 15:04 Monday"), s.Person().Timezone)
 	last := "无"
 	if st.Runtime.LastHeartbeatAt != nil {
-		last = st.Runtime.LastHeartbeatAt.Local().Format("15:04")
+		last = st.Runtime.LastHeartbeatAt.In(loc).Format("2006-01-02 15:04")
 	}
 	fmt.Fprintf(&b, "上次心跳：%s\n本次理由：%s\n", last, reason)
+	// Background work is tracked on its own clock. A heartbeat is not human
+	// contact and must never be read as "the owner just spoke".
+	if st.Runtime.LastBackgroundActivityAt != nil {
+		fmt.Fprintf(&b, "上次后台活动时间：%s\n", st.Runtime.LastBackgroundActivityAt.In(loc).Format("2006-01-02 15:04"))
+	}
+	if st.Runtime.LastDreamAt != nil {
+		fmt.Fprintf(&b, "上次整理记忆：%s\n", st.Runtime.LastDreamAt.In(loc).Format("2006-01-02 15:04"))
+	}
+	if st.Runtime.LastWhisperAt != nil {
+		fmt.Fprintf(&b, "上次写碎念：%s\n", st.Runtime.LastWhisperAt.In(loc).Format("2006-01-02 15:04"))
+	}
+	// Three different questions, each labelled for what it actually measures.
+	// Using the owner's web conversation as "the last time someone spoke to you"
+	// described a silence that may not exist while someone wrote on another
+	// channel that morning.
+	global := s.MostRecentHumanContact("")
+	if global.Known {
+		fmt.Fprintf(&b, "最近一次有真人跟她说话：%s（%s，%s）\n",
+			renderElapsed(s.elapsedFor(global.Since)),
+			displayNameFor(s.st.Snapshot(), global.PersonID), global.Channel)
+	} else {
+		fmt.Fprintf(&b, "最近一次有真人跟她说话：未知（没有可用的历史记录）\n")
+	}
+	ownerHuman := measureHumanActivity(s.captureHumanActivity(OwnerID, "web:owner", "web", ""), s.Now())
+	fmt.Fprintf(&b, "主人上次在网页上跟她说话：%s\n", renderElapsed(ownerHuman.Conversation))
+	for _, focus := range s.RelationshipFocusList() {
+		if focus.State == FocusDormant || focus.PersonID == OwnerID {
+			continue
+		}
+		human := measureHumanActivity(s.captureHumanActivity(focus.PersonID, "", "", ""), s.Now())
+		fmt.Fprintf(&b, "重点关系 %s 上次跟她说话：%s\n",
+			displayNameFor(s.st.Snapshot(), focus.PersonID), renderElapsed(human.Speaker))
+	}
 	if st.Runtime.CurrentActivityID != "" {
 		for _, a := range st.Activities {
 			if a.ID == st.Runtime.CurrentActivityID && a.Status == "running" {
@@ -306,6 +371,9 @@ func (s *Service) heartbeatContext(kind, reason string) string {
 	if len(acts) > 0 {
 		b.WriteString("最近活动：\n" + strings.Join(acts, "\n") + "\n")
 	}
+	if recent := s.recentConversationText(OwnerID, "web:owner", 4, ""); recent != "" {
+		b.WriteString("最近和主人的对话：\n" + recent + "\n")
+	}
 	var evs []string
 	for i := len(st.Events) - 1; i >= 0 && len(evs) < 6; i-- {
 		evs = append(evs, "- "+st.Events[i].Title)
@@ -329,7 +397,8 @@ func clamp(v, lo, hi int) int {
 
 // inQuiet reports whether local time falls inside the configured quiet window.
 func (s *Service) inQuiet(local time.Time) bool {
-	start, end := s.cfg.Security.QuietStart, s.cfg.Security.QuietEnd
+	cfg := s.Config()
+	start, end := cfg.Security.QuietStart, cfg.Security.QuietEnd
 	if strings.TrimSpace(start) == "" || strings.TrimSpace(end) == "" {
 		return false
 	}
@@ -343,4 +412,39 @@ func (s *Service) inQuiet(local time.Time) bool {
 		return m >= sm && m < em
 	}
 	return m >= sm || m < em
+}
+
+func (s *Service) nextNotificationTime(now time.Time) time.Time {
+	if !s.inQuiet(now) {
+		return now
+	}
+	end, _ := parseClockSafe(s.Config().Security.QuietEnd)
+	due := time.Date(now.Year(), now.Month(), now.Day(), end/60, end%60, 0, 0, now.Location())
+	if !due.After(now) {
+		due = due.AddDate(0, 0, 1)
+	}
+	return due
+}
+
+// displayNameFor renders a person for her own internal context. An unknown id is
+// shown as itself rather than dropped: a nameless gap would read as nobody.
+func displayNameFor(st store.State, personID string) string {
+	if personID == "" {
+		return "某人"
+	}
+	if personID == OwnerID {
+		if st.Person != nil && st.Person.DisplayName != "" {
+			return st.Person.DisplayName + "（主人）"
+		}
+		return "主人"
+	}
+	for _, p := range st.People {
+		if p.ID == personID {
+			if p.DisplayName != "" {
+				return p.DisplayName
+			}
+			return personID
+		}
+	}
+	return personID
 }

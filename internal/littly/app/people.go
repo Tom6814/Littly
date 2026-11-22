@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -60,14 +61,35 @@ func (s *Service) EnsureContact(channel, externalID, displayName string) (store.
 		Closeness: 10, Important: false, CardMode: "summary", CreatedAt: now, UpdatedAt: now,
 	}
 	err := s.st.Mutate(func(st *store.State) error {
+		for _, existing := range st.People {
+			if existing.Channel == channel && existing.ExternalID == externalID {
+				p = existing
+				return nil
+			}
+		}
 		st.People = append(st.People, p)
 		return nil
 	})
 	return p, err
 }
 
-func (s *Service) TouchInteraction(peopleID string) (store.Person, error) {
-	now := nowUTC()
+// TouchInteraction records an interaction with a person.
+//
+// The origin decides whether this counts as a human exchange. Only a human
+// origin advances LastHumanInteractionAt: a background task, an automatic
+// delivery or a system-composed message must never make it look as if the
+// person had just spoken.
+//
+// The optional argument keeps older call sites working. When it is omitted
+// the interaction is treated as human input, which is what every legacy call
+// site did.
+func (s *Service) TouchInteraction(peopleID string, origin ...string) (store.Person, error) {
+	now := s.Now()
+	kind := store.MessageOriginHuman
+	if len(origin) > 0 && strings.TrimSpace(origin[0]) != "" {
+		kind = origin[0]
+	}
+	human := kind == store.MessageOriginHuman
 	var out store.Person
 	err := s.st.Mutate(func(st *store.State) error {
 		for i := range st.People {
@@ -77,6 +99,10 @@ func (s *Service) TouchInteraction(peopleID string) (store.Person, error) {
 			p := &st.People[i]
 			p.InteractionCount++
 			p.LastInteractionAt = &now
+			if human {
+				p.LastHumanInteractionAt = &now
+				p.LastHumanChannel = p.Channel
+			}
 			p.UpdatedAt = now
 			if p.Tier == TierStranger && p.InteractionCount >= 3 {
 				p.Tier = TierAcquaintance
@@ -108,9 +134,13 @@ func (s *Service) TouchInteraction(peopleID string) (store.Person, error) {
 		return out, err
 	}
 	if out.CardPath != "" {
-		_, _ = s.vault.WritePersonCard(out, s.recentNotes(out.ID))
+		if _, err := s.vault.WritePersonCard(out, s.recentNotes(out.ID)); err != nil {
+			return out, err
+		}
 	}
-	_ = s.rebuildAcquaintances()
+	if err := s.rebuildAcquaintances(); err != nil {
+		return out, err
+	}
 	return out, nil
 }
 
@@ -135,7 +165,7 @@ func (s *Service) recentNotes(peopleID string) []string {
 }
 
 func (s *Service) SetImportant(peopleID string, important bool) error {
-	now := nowUTC()
+	now := s.Now()
 	err := s.st.Mutate(func(st *store.State) error {
 		for i := range st.People {
 			if st.People[i].ID != peopleID {
@@ -158,9 +188,53 @@ func (s *Service) SetImportant(peopleID string, important bool) error {
 		return err
 	}
 	if p, ok := s.st.GetPerson(peopleID); ok {
-		_, _ = s.vault.WritePersonCard(p, s.recentNotes(peopleID))
+		if _, err := s.vault.WritePersonCard(p, s.recentNotes(peopleID)); err != nil {
+			return err
+		}
 	}
 	return s.rebuildAcquaintances()
+}
+
+// SetPersonTimezone records the time zone a person is actually in.
+//
+// It exists for channels that carry no client time zone, such as WeChat.
+// The zone is only ever set explicitly: nothing infers a location from an IP
+// address, a language, a data centre or the server's own zone. An empty name
+// clears the explicit zone and returns the person to "unknown".
+func (s *Service) SetPersonTimezone(peopleID, timezone string) (store.Person, error) {
+	name := strings.TrimSpace(timezone)
+	if name != "" {
+		if _, err := time.LoadLocation(name); err != nil {
+			return store.Person{}, fmt.Errorf("unknown timezone %q", name)
+		}
+	}
+	now := s.Now()
+	var out store.Person
+	err := s.st.Mutate(func(st *store.State) error {
+		for i := range st.People {
+			if st.People[i].ID != peopleID {
+				continue
+			}
+			p := &st.People[i]
+			p.TimezoneExplicit = name != ""
+			if name != "" {
+				p.Timezone = name
+			}
+			p.UpdatedAt = now
+			out = *p
+			return nil
+		}
+		return fmt.Errorf("person not found")
+	})
+	if err != nil {
+		return out, err
+	}
+	if out.CardPath != "" {
+		if _, err := s.vault.WritePersonCard(out, s.recentNotes(out.ID)); err != nil {
+			return out, err
+		}
+	}
+	return out, s.rebuildAcquaintances()
 }
 
 // Archive moves a contact to the recycle bin. Memories stay; the card is moved
@@ -203,14 +277,18 @@ func (s *Service) SetTier(peopleID, tier string) (store.Person, error) {
 		return store.Person{}, err
 	}
 	if out.CardMode == "full" {
-		_, _ = s.vault.WritePersonCard(out, s.recentNotes(out.ID))
+		if _, err := s.vault.WritePersonCard(out, s.recentNotes(out.ID)); err != nil {
+			return out, err
+		}
 	}
-	_ = s.rebuildAcquaintances()
-	_ = s.st.Mutate(func(st *store.State) error {
+	if err := s.rebuildAcquaintances(); err != nil {
+		return out, err
+	}
+	err = s.st.Mutate(func(st *store.State) error {
 		s.st.AppendEvent(st, "people", "关系调整："+out.DisplayName, tier, out.ID, "")
 		return nil
 	})
-	return out, nil
+	return out, err
 }
 
 func (s *Service) Archive(peopleID, reason string) error {
@@ -246,9 +324,13 @@ func (s *Service) Archive(peopleID, reason string) error {
 	if err != nil {
 		return err
 	}
-	_ = s.rebuildAcquaintances()
+	if err := s.rebuildAcquaintances(); err != nil {
+		return err
+	}
 	if p.CardPath != "" {
-		_ = s.vaultMoveCardToHistory(p.ID)
+		if err := s.vaultMoveCardToHistory(p.ID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -262,7 +344,9 @@ func (s *Service) vaultMoveCardToHistory(peopleID string) error {
 	if err != nil {
 		return err
 	}
-	_ = ensureDir(to)
+	if err := ensureDir(to); err != nil {
+		return err
+	}
 	return moveFile(from, to)
 }
 
@@ -295,18 +379,27 @@ func (s *Service) Restore(peopleID string) (store.Person, error) {
 	if err != nil {
 		return out, err
 	}
-	_ = s.rebuildAcquaintances()
-	_, _ = s.addMemory(store.Memory{
-		Domain: "life", Kind: "episodic", Title: "想起了 " + out.DisplayName,
-		Body: "我在回收站里找到了 " + out.DisplayName + "。", EventTime: now, RecordTime: now,
-		Importance: 3, Visibility: "public", PeopleIDs: []string{out.ID}, Source: "recycle_bin",
+	if err := s.rebuildAcquaintances(); err != nil {
+		return out, err
+	}
+	_, err = s.SubmitMemory(context.Background(), MemoryCommand{
+		Intent: IntentObserve, Title: "想起了 " + out.DisplayName,
+		Body: "我在回收站里找到了 " + out.DisplayName + "。",
+		Domain: "life", Kind: "episodic", Assertion: "event",
+		Importance: 3, Visibility: "relationship", VisibilityPeopleID: out.ID,
+		PeopleIDs: []string{out.ID}, EventTime: now, EventTimeKnown: true,
+		TimePrecision: store.PrecisionMinute, Origin: "recycle_bin",
 	})
-	return out, nil
+	return out, err
 }
 
 // Recall searches the recycle bin (and active people) by name/alias/brief and
 // memory snippets. It never auto-restores.
 func (s *Service) Recall(query string, limit int) []RecallCandidate {
+	return s.RecallFor(query, "", limit)
+}
+
+func (s *Service) RecallFor(query, viewer string, limit int) []RecallCandidate {
 	if limit <= 0 {
 		limit = 5
 	}
@@ -318,6 +411,9 @@ func (s *Service) Recall(query string, limit int) []RecallCandidate {
 	var out []RecallCandidate
 	_ = s.st.View(func(st *store.State) error {
 		for _, p := range st.People {
+			if viewer != "" && p.ID != viewer {
+				continue
+			}
 			hay := strings.ToLower(p.DisplayName + " " + strings.Join(p.Aliases, " ") + " " + p.Brief + " " + p.Notes)
 			score := 0.0
 			if strings.Contains(hay, q) {
@@ -331,7 +427,7 @@ func (s *Service) Recall(query string, limit int) []RecallCandidate {
 			var memTitles []string
 			for i := len(st.Memories) - 1; i >= 0 && len(memTitles) < 3; i-- {
 				m := st.Memories[i]
-				if contains(m.PeopleIDs, p.ID) && (strings.Contains(strings.ToLower(m.Title+m.Body), q) || score > 0) {
+				if memoryVisible(m, viewer) && contains(m.PeopleIDs, p.ID) && (strings.Contains(strings.ToLower(m.Title+m.Body), q) || score > 0) {
 					if strings.Contains(strings.ToLower(m.Title+m.Body), q) {
 						score += 0.8
 					}

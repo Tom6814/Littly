@@ -3,8 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -19,11 +18,17 @@ func (s *Service) MemorySearch(ctx context.Context, query string, limit int) ([]
 	if limit <= 0 || limit > 20 {
 		limit = 8
 	}
-	mems := s.retrieveMemories(query, "owner", limit)
+	mems, err := s.memoriesForTurn(ctx, query, memoryViewer(ctx), limit)
+	if err != nil {
+		return nil, err
+	}
 	return toHits(mems), nil
 }
 
 func (s *Service) MemoryAdd(ctx context.Context, title, body string) (memoryapi.Hit, error) {
+	if memoryViewer(ctx) == "" {
+		return memoryapi.Hit{}, fmt.Errorf("memory viewer required")
+	}
 	title = strings.TrimSpace(title)
 	body = strings.TrimSpace(body)
 	if title == "" {
@@ -32,62 +37,108 @@ func (s *Service) MemoryAdd(ctx context.Context, title, body string) (memoryapi.
 	if body == "" {
 		return memoryapi.Hit{}, fmt.Errorf("empty memory")
 	}
-	m, err := s.addMemory(store.Memory{Domain: "knowledge", Kind: "episodic", Title: title, Body: body, Importance: 3, Visibility: "public", Source: "memoh_agent", EventTime: nowUTC()})
+	// The Memoh memory provider is one more writer, not a second memory
+	// system. It submits through the same command service, so an adapter write
+	// and a tool write of the same fact end up as one cognition.
+	receipt, err := s.SubmitMemory(ctx, MemoryCommand{
+		Intent: IntentImport, Title: title, Body: body,
+		Domain: "knowledge", Kind: "episodic", Assertion: "user_statement",
+		Importance: 3, Visibility: "relationship", VisibilityPeopleID: memoryViewer(ctx),
+		PeopleIDs: []string{memoryViewer(ctx)},
+		EventTime: nowUTC(), EventTimeKnown: true, TimePrecision: store.PrecisionMinute,
+		RequestKey: "memoh:add:" + memoryViewer(ctx) + ":" + body,
+		Origin: "memoh_agent",
+	})
 	if err != nil {
 		return memoryapi.Hit{}, err
 	}
-	return toHit(m), nil
+	if receipt.MemoryID == "" {
+		return memoryapi.Hit{}, fmt.Errorf("memory not stored: %s", receipt.ReasonCode)
+	}
+	for _, m := range s.st.Snapshot().Memories {
+		if m.ID == receipt.MemoryID {
+			return toHit(m), nil
+		}
+	}
+	return memoryapi.Hit{}, fmt.Errorf("memory not found after submit")
 }
 
 func (s *Service) MemoryUpdate(ctx context.Context, id, title, body string) (memoryapi.Hit, error) {
 	id = strings.TrimPrefix(id, "littly:")
 	var out store.Memory
-	err := s.st.Mutate(func(st *store.State) error {
-		for i := range st.Memories {
-			m := &st.Memories[i]
-			if m.ID != id {
-				continue
-			}
-			if strings.TrimSpace(title) != "" {
-				m.Title = title
-			}
-			if strings.TrimSpace(body) != "" {
-				m.Body = body
-			}
-			m.RecordTime = nowUTC()
-			out = *m
-			return nil
+	for _, m := range s.st.Snapshot().Memories {
+		if m.ID == id && memoryVisible(m, memoryViewer(ctx)) && memoryViewer(ctx) != "" {
+			out = m
+			break
 		}
-		return fmt.Errorf("memory not found")
+	}
+	if out.ID == "" {
+		return memoryapi.Hit{}, fmt.Errorf("memory not found")
+	}
+	original := out
+	if strings.TrimSpace(title) != "" {
+		out.Title = title
+	}
+	if strings.TrimSpace(body) != "" {
+		out.Body = body
+	}
+	// An update is a revision, not an in-place overwrite: the previous
+	// understanding stays readable and the correction carries the version it
+	// was based on, so a stale adapter write loses instead of overwriting a
+	// newer correction.
+	receipt, err := s.SubmitMemory(ctx, MemoryCommand{
+		Intent: IntentCorrect, Title: title, Body: body,
+		TargetMemoryID: id, ExpectedRevision: original.Version, ReviseInPlace: true,
+		RequestKey: "memoh:update:" + memoryViewer(ctx) + ":" + id + ":" + body,
+		Origin:     "memoh_agent",
 	})
 	if err != nil {
 		return memoryapi.Hit{}, err
 	}
-	_, _ = s.vault.WriteMemory(out)
-	return toHit(out), nil
+	if receipt.ResultKind == MemorySkipped || receipt.ResultKind == MemoryRejected {
+		return memoryapi.Hit{}, fmt.Errorf("%s", receipt.ReasonCode)
+	}
+	for _, m := range s.st.Snapshot().Memories {
+		if m.ID == receipt.MemoryID {
+			return toHit(m), nil
+		}
+	}
+	return memoryapi.Hit{}, fmt.Errorf("memory not found after submit")
 }
 
 func (s *Service) MemoryDelete(ctx context.Context, id string) error {
 	id = strings.TrimPrefix(id, "littly:")
-	var vaultPath string
-	err := s.st.Mutate(func(st *store.State) error {
-		for i := range st.Memories {
-			if st.Memories[i].ID == id {
-				vaultPath = st.Memories[i].VaultPath
+	var found store.Memory
+	for _, m := range s.st.Snapshot().Memories {
+		if m.ID == id && memoryVisible(m, memoryViewer(ctx)) && memoryViewer(ctx) != "" {
+			found = m
+			break
+		}
+	}
+	if found.ID == "" {
+		return fmt.Errorf("memory not found")
+	}
+	// An explicit erasure removes the record and its Markdown projection. This
+	// is the admin path only: the model has no delete tool, it can only retire,
+	// which stops recall but keeps the evidence and the history.
+	if err := s.st.Mutate(func(st *store.State) error {
+		s.st.AppendEvent(st, "memory_erased", "彻底删除了一条记忆", truncate(found.Title, 60), found.VisibilityPeopleID, "")
+		return nil
+	}); err != nil {
+		return err
+	}
+	return s.persistMemory(found, true, func(st *store.State) error {
+		for i, m := range st.Memories {
+			if m.ID == id {
+				if !reflect.DeepEqual(m, found) {
+					return fmt.Errorf("memory changed; retry required")
+				}
 				st.Memories = append(st.Memories[:i], st.Memories[i+1:]...)
-				s.st.AppendEvent(st, "memory", "忘记一条记忆", id, "", "")
 				return nil
 			}
 		}
 		return fmt.Errorf("memory not found")
 	})
-	if err != nil {
-		return err
-	}
-	if vaultPath != "" {
-		_ = os.Remove(filepath.Join(s.vault.Dir(), filepath.FromSlash(vaultPath)))
-	}
-	return nil
 }
 
 func (s *Service) MemoryList(ctx context.Context, limit int) ([]memoryapi.Hit, error) {
@@ -97,7 +148,7 @@ func (s *Service) MemoryList(ctx context.Context, limit int) ([]memoryapi.Hit, e
 	st := s.st.Snapshot()
 	out := make([]store.Memory, 0, len(st.Memories))
 	for _, m := range st.Memories {
-		if m.Visibility == "private" {
+		if !memoryVisible(m, memoryViewer(ctx)) {
 			continue
 		}
 		out = append(out, m)
@@ -140,4 +191,15 @@ func (b memoryBackend) Delete(ctx context.Context, id string) error {
 }
 func (b memoryBackend) List(ctx context.Context, limit int) ([]memoryapi.Hit, error) {
 	return b.s.MemoryList(ctx, limit)
+}
+
+type memoryViewerKey struct{}
+
+// WithMemoryViewer binds the authenticated conversation participant to bridge operations.
+func WithMemoryViewer(ctx context.Context, peopleID string) context.Context {
+	return context.WithValue(ctx, memoryViewerKey{}, peopleID)
+}
+func memoryViewer(ctx context.Context) string {
+	v, _ := ctx.Value(memoryViewerKey{}).(string)
+	return v
 }
