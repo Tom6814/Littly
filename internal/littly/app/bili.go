@@ -18,7 +18,10 @@ var bvIDRe = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
 var biliHTTP = &http.Client{Timeout: 15 * time.Second}
 
 func biliGet(ctx context.Context, path string) (map[string]any, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bilibili.com"+path, nil)
+	return biliGetFrom(ctx, "https://api.bilibili.com", path)
+}
+func biliGetFrom(ctx context.Context, base, path string) (map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +35,7 @@ func biliGet(ctx context.Context, path string) (map[string]any, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("bilibili HTTP request failed")
+		return nil, fmt.Errorf("bilibili HTTP request failed (status %d)", resp.StatusCode)
 	}
 	var out map[string]any
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, 4<<20))
@@ -42,13 +45,29 @@ func biliGet(ctx context.Context, path string) (map[string]any, error) {
 	}
 	code, ok := out["code"].(json.Number)
 	if !ok || code.String() != "0" {
-		return nil, fmt.Errorf("bilibili API rejected response")
+		message := "unspecified API error"
+		if raw, ok := out["message"].(string); ok && strings.TrimSpace(raw) != "" {
+			message = truncate(raw, 160)
+		}
+		return nil, fmt.Errorf("bilibili API rejected response (code %s: %s)", func() string {
+			if ok {
+				return code.String()
+			}
+			return "missing"
+		}(), message)
 	}
 	data, _ := out["data"].(map[string]any)
 	if data == nil {
 		return nil, fmt.Errorf("bilibili empty data")
 	}
 	return data, nil
+}
+
+func (s *Service) fetchBili(ctx context.Context, path string) (map[string]any, error) {
+	if s.biliAPI != nil {
+		return s.biliAPI(ctx, path)
+	}
+	return biliGet(ctx, path)
 }
 
 func cleanBiliTitle(s string) string {
@@ -71,7 +90,7 @@ func (s *Service) biliHot(ctx context.Context, limit int) (string, error) {
 	if limit <= 0 || limit > 30 {
 		limit = 10
 	}
-	data, err := biliGet(ctx, fmt.Sprintf("/x/web-interface/popular?ps=%d&pn=1", limit))
+	data, err := s.fetchBili(ctx, fmt.Sprintf("/x/web-interface/popular?ps=%d&pn=1", limit))
 	if err != nil {
 		return "", err
 	}
@@ -97,7 +116,7 @@ func (s *Service) biliSearch(ctx context.Context, keyword string, limit int) (st
 	if limit <= 0 || limit > 20 {
 		limit = 8
 	}
-	data, err := biliGet(ctx, "/x/web-interface/search/type?search_type=video&keyword="+url.QueryEscape(keyword))
+	data, err := s.fetchBili(ctx, "/x/web-interface/search/type?search_type=video&keyword="+url.QueryEscape(keyword))
 	if err != nil {
 		// Public API gets -412 without a browser cookie; fall back to her real
 		// browser for the search page (same as a human browsing Bilibili).
@@ -134,12 +153,31 @@ func (s *Service) biliVideo(ctx context.Context, bvid string) (string, error) {
 	if m := bvIDRe.FindString(bvid); m != "" {
 		bvid = m
 	}
-	if bvid == "" {
-		return "", fmt.Errorf("bvid or url required")
+	if !bvIDRe.MatchString(bvid) || len(bvid) != 12 {
+		return "", fmt.Errorf("invalid Bilibili video ID")
 	}
-	data, err := biliGet(ctx, "/x/web-interface/view?bvid="+url.QueryEscape(bvid))
+	data, err := s.fetchBili(ctx, "/x/web-interface/view?bvid="+url.QueryEscape(bvid))
 	if err != nil {
-		return "", err
+		// Public Bilibili APIs commonly reject server IPs (e.g. -412). Reuse
+		// Littly's guarded persistent workspace browser rather than inventing auth.
+		page, browserErr := s.Browse(ctx, "https://www.bilibili.com/video/"+bvid, false)
+		if browserErr != nil {
+			return "", fmt.Errorf("B站视频接口暂不可用（%v）；浏览器页面回退失败（%v）", err, browserErr)
+		}
+		title, _ := page["title"].(string)
+		text, _ := page["text"].(string)
+		title = cleanBiliTitle(strings.TrimSuffix(title, "_哔哩哔哩_bilibili"))
+		text = strings.TrimSpace(text)
+		if title == "" && text == "" {
+			return "", fmt.Errorf("B站接口拒绝请求，视频网页未提供可读正文")
+		}
+		if len([]rune(text)) > 8000 {
+			text = string([]rune(text)[:8000]) + "…"
+		}
+		if title == "" {
+			title = bvid
+		}
+		return fmt.Sprintf("视频：%s（%s）\n来源：B站网页公开内容\n%s\n链接：https://www.bilibili.com/video/%s", title, bvid, text, bvid), nil
 	}
 	stat, _ := data["stat"].(map[string]any)
 	owner, _ := data["owner"].(map[string]any)
@@ -164,7 +202,7 @@ func (s *Service) biliComments(ctx context.Context, bvid string, limit int) (str
 	if limit <= 0 || limit > 20 {
 		limit = 10
 	}
-	view, err := biliGet(ctx, "/x/web-interface/view?bvid="+url.QueryEscape(bvid))
+	view, err := s.fetchBili(ctx, "/x/web-interface/view?bvid="+url.QueryEscape(bvid))
 	if err != nil {
 		return "", err
 	}
@@ -172,7 +210,7 @@ func (s *Service) biliComments(ctx context.Context, bvid string, limit int) (str
 	if !ok || aid.String() == "0" {
 		return "", fmt.Errorf("cannot resolve aid")
 	}
-	data, err := biliGet(ctx, fmt.Sprintf("/x/v2/reply?type=1&oid=%s&sort=2&ps=%d&pn=1", url.QueryEscape(aid.String()), limit))
+	data, err := s.fetchBili(ctx, fmt.Sprintf("/x/v2/reply?type=1&oid=%s&sort=2&ps=%d&pn=1", url.QueryEscape(aid.String()), limit))
 	if err != nil {
 		return "", err
 	}

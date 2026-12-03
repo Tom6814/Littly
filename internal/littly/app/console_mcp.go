@@ -122,6 +122,10 @@ func consoleMCPTools(ctx context.Context, s consoleMCPServer) ([]map[string]any,
 	return tools, nil
 }
 func (h *Handler) consoleMCP(c echo.Context, path string) error {
+	if h.svc.hostTools != nil {
+		return c.JSON(409, map[string]any{"error": map[string]any{"code": "host_mcp_managed", "message": "此实例使用 Memoh 原生 MCP 连接。请在对话中让小璃使用 mcp_manage，并在工作台处理审批；本地 MCP 配置不会用于服务器执行。"}})
+	}
+
 	method := c.Request().Method
 	st := h.svc.st.Snapshot()
 	d, err := readConsole(&st)

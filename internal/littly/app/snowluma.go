@@ -400,7 +400,7 @@ func (s *Service) snowlumaSend(peopleID, content string) error {
 	c, cfg := s.snowluma, s.cfg.Channels.SnowLuma
 	s.mu.Unlock()
 	if c == nil || !cfg.Enabled {
-		return errors.New("snowluma disabled")
+		return deliveryUnavailable("snowluma disabled")
 	}
 	ext := ""
 	if peopleID == "owner" {
@@ -414,13 +414,13 @@ func (s *Service) snowlumaSend(peopleID, content string) error {
 	var gid, uid int64
 	if strings.HasPrefix(ext, "group:") {
 		if n, _ := fmt.Sscanf(ext, "group:%d:user:%d", &gid, &uid); n != 2 || gid <= 0 || uid <= 0 {
-			return errors.New("invalid QQ group target")
+			return deliveryUnavailable("invalid QQ group target")
 		}
 		return c.sendOneBotReply("group", uid, gid, content)
 	}
 	uid, err := strconv.ParseInt(ext, 10, 64)
 	if err != nil || uid <= 0 {
-		return errors.New("QQ recipient not found")
+		return deliveryUnavailable("QQ recipient not found")
 	}
 	return c.sendOneBotReply("private", uid, 0, content)
 }

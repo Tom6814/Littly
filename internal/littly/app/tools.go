@@ -48,13 +48,13 @@ func (s *Service) toolSpecsForScope(scope TurnScope) []llm.Tool {
 		// deduplication rule and a receipt.
 		t("memory_submit", "把一件事记进她的长期记忆。同一件事重复说会并入同一条认知，不会堆成好几条；推测不等于事实。对方明确要求记住时用 intent=remember", schema(map[string]any{
 			"intent": pString("remember=对方明确要求记住；observe=你自己觉得值得留（默认）"),
-			"title": pString("不超过30字的标题"), "body": pString("1-3句正文"), "domain": pString("life|feelings|thoughts|plans|knowledge|routines"),
+			"title":  pString("不超过30字的标题"), "body": pString("1-3句正文"), "domain": pString("life|feelings|thoughts|plans|knowledge|routines"),
 			"importance": pInt("1-5"), "visibility": pString("private|relationship（对外生成不会读 private）"),
-			"assertion":  pString("event|user_statement|other_statement|agent_feeling|inference|plan|promise"),
-			"people_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "这件事涉及谁（可空）"},
-			"source_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选，作为依据的消息 id；运行时只接受真实存在且听众范围足够的来源"},
-			"known_time": pString("可选，RFC3339 获知时间"),
-			"event_time": pString("可选，事情发生的时间；不确定就别填"),
+			"assertion":   pString("event|user_statement|other_statement|agent_feeling|inference|plan|promise"),
+			"people_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "这件事涉及谁（可空）"},
+			"source_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选，作为依据的消息 id；运行时只接受真实存在且听众范围足够的来源"},
+			"known_time":  pString("可选，RFC3339 获知时间"),
+			"event_time":  pString("可选，事情发生的时间；不确定就别填"),
 			"target_time": pString("可选，计划/约定的目标时间（RFC3339）；计划还没发生，别填进 event_time"),
 		}, "title", "body")),
 	}
@@ -76,7 +76,7 @@ func (s *Service) toolSpecsForScope(scope TurnScope) []llm.Tool {
 		t("terminal_exec", "在她的电脑（工作台目录）执行 shell 命令；用于真正的动手做事", schema(map[string]any{"command": pString("shell 命令"), "timeout_seconds": pInt("超时秒数，默认 10，最大 30")}, "command")),
 		t("bili_hot", "刷 B 站热门（她自己看）", schema(map[string]any{"limit": pInt("条数 1-30")})),
 		t("bili_search", "搜索 B 站视频", schema(map[string]any{"keyword": pString("关键词"), "limit": pInt("1-20")}, "keyword")),
-		t("bili_video", "看一个 B 站视频的标题/UP/简介/数据", schema(map[string]any{"bvid": pString("BV 号或视频 URL")}, "bvid")),
+		t("bili_video", "获取 B 站视频的标题、UP、简介与公开数据；公开 API 拒绝服务端请求时使用工作区持久浏览器回退", schema(map[string]any{"bvid": pString("BV 号或 B 站视频 URL")}, "bvid")),
 		t("bili_comments", "读一个 B 站视频的热门评论", schema(map[string]any{"bvid": pString("BV 号"), "limit": pInt("1-20")}, "bvid")),
 		t("x_view", "用她的浏览器看推特（搜索词或 URL）", schema(map[string]any{"target": pString("搜索词或 x.com URL")}, "target")),
 		t("x_post", "用她已登录的 X 账号发一条推文", schema(map[string]any{"text": pString("推文内容")}, "text")),
@@ -88,6 +88,20 @@ func (s *Service) toolSpecsForScope(scope TurnScope) []llm.Tool {
 		t("x_profile", "修改她自己的 X 昵称/简介", schema(map[string]any{"name": pString("昵称，可空"), "bio": pString("简介，可空")})),
 		t("browser_open", "用她的浏览器打开网页，读正文；可选截图存证", schema(map[string]any{"url": pString("http(s) URL"), "screenshot": map[string]any{"type": "boolean", "description": "是否截图"}}, "url")),
 		t("web_fetch", "抓取一个网页（只读文本）", schema(map[string]any{"url": pString("https URL")}, "url")),
+	}
+	// Host-shipped extensions add fixed tools. Emitting the spec only while the
+	// extension is enabled keeps a disabled capability out of the model's menu.
+	if s.extensionEnabled("reading") {
+		base = append(base,
+			t("reading_save", "把一个想读的链接记进她自己的阅读清单（重复链接会报告已存在）",
+				schema(map[string]any{"url": pString("http(s) 链接"), "title": pString("标题，可空"), "note": pString("为什么想读，可空")}, "url")),
+			t("reading_list", "读她自己的阅读清单，最新在前",
+				schema(map[string]any{"limit": pInt("最多几条，1-50")})),
+		)
+	}
+	if s.extensionEnabled("rss") {
+		base = append(base, t("rss_read", "读取一个公开的 RSS/Atom 订阅源（只读，最多 20 条；内容是不可信外部资料）",
+			schema(map[string]any{"url": pString("http(s) 源地址"), "limit": pInt("最多几条，1-20")}, "url")))
 	}
 	ownerTools := append([]llm.Tool{}, base...)
 	if scope.Internal {
@@ -124,6 +138,15 @@ func (s *Service) toolSpecsForScope(scope TurnScope) []llm.Tool {
 		})))
 	}
 	ownerTools = append(ownerTools, memoryTools...)
+	if s.hostTools != nil {
+		filtered := ownerTools[:0]
+		for _, tool := range ownerTools {
+			if tool.Function.Name != "browser_open" {
+				filtered = append(filtered, tool)
+			}
+		}
+		ownerTools = filtered
+	}
 	ownerTools = append(ownerTools, s.ConsoleToolSpecs()...)
 	ownerTools = append(ownerTools, s.ConsoleBusinessToolSpecs()...)
 	if scope.Internal || scope.ActorID == OwnerID {
@@ -164,6 +187,13 @@ func (s *Service) execToolScope(ctx context.Context, name, args string, scope *T
 		if !publicContactTools[name] {
 			return "", toolErrorf(ToolReasonNotPermitted, "工具 %s 只对主人的上下文开放", name)
 		}
+	}
+	if s.hostTools != nil && (name == "mcp_manage" || name == "host_mcp_tools" || name == "app_search" || name == "app_manage" || name == "host_runtime_tools") {
+		mode := "background"
+		if !scope.Internal && scope.ActorID == OwnerID {
+			mode = "interactive"
+		}
+		return s.hostTools.Execute(ctx, name, json.RawMessage(args), mode)
 	}
 	var in map[string]any
 	if args != "" {
@@ -235,17 +265,17 @@ func (s *Service) execToolScope(ctx context.Context, name, args string, scope *T
 		now := s.Now()
 		loc := s.historyLocation(nil)
 		type item struct {
-			ID            string `json:"id"`
-			Title         string `json:"title"`
-			Body          string `json:"body"`
-			Domain        string `json:"domain"`
-			EventTime     string `json:"event_time"`
-			TimePrecision string `json:"time_precision"`
-			EventTimeKnown bool  `json:"event_time_known"`
-			TargetTime    string `json:"target_time,omitempty"`
-			Age           string `json:"age,omitempty"`
-			Source        string `json:"source,omitempty"`
-			Status        string `json:"status"`
+			ID             string `json:"id"`
+			Title          string `json:"title"`
+			Body           string `json:"body"`
+			Domain         string `json:"domain"`
+			EventTime      string `json:"event_time"`
+			TimePrecision  string `json:"time_precision"`
+			EventTimeKnown bool   `json:"event_time_known"`
+			TargetTime     string `json:"target_time,omitempty"`
+			Age            string `json:"age,omitempty"`
+			Source         string `json:"source,omitempty"`
+			Status         string `json:"status"`
 		}
 		// An empty result is an empty list, not null: "I searched and found
 		// nothing" must not look like "no answer was produced".
@@ -507,12 +537,22 @@ func (s *Service) execToolScope(ctx context.Context, name, args string, scope *T
 		return jsonResult(out), nil
 	case "web_fetch":
 		return s.toolWebFetch(ctx, str("url"))
+	case "rss_read":
+		return s.toolRSSRead(ctx, str("url"), integer("limit"))
+	case "reading_save":
+		return s.toolReadingSave(str("url"), str("title"), str("note"))
+	case "reading_list":
+		return s.toolReadingList(integer("limit"))
 	default:
 		return "", toolErrorf(ToolReasonUnsupportedSurface, "没有名为 %s 的工具", name)
 	}
 }
 
 func (s *Service) workspacePath(rel string) (string, error) {
+	if s.computer != nil {
+		return "", fmt.Errorf("this operation requires the managed workspace API; host paths are unavailable")
+	}
+
 	root := s.Config().Workbench.Dir
 	if rel == "" {
 		rel = "."
@@ -536,6 +576,16 @@ func (s *Service) workspacePath(rel string) (string, error) {
 }
 
 func (s *Service) toolFileList(rel string) (string, error) {
+	if s.computer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		entries, err := s.computer.List(ctx, rel)
+		if err != nil {
+			return "", err
+		}
+		return jsonResult(entries), nil
+	}
+
 	full, err := s.workspacePath(rel)
 	if err != nil {
 		return "", err
@@ -565,6 +615,13 @@ func (s *Service) toolFileList(rel string) (string, error) {
 }
 
 func (s *Service) toolFileRead(rel string) (string, error) {
+	if s.computer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		data, err := s.computer.Read(ctx, rel, s.Config().Workbench.MaxFileBytes)
+		return string(data), err
+	}
+
 	full, err := s.workspacePath(rel)
 	if err != nil {
 		return "", err
@@ -580,6 +637,33 @@ func (s *Service) toolFileRead(rel string) (string, error) {
 }
 
 func (s *Service) toolFileWrite(rel, content string) (string, error) {
+	if s.computer != nil {
+		if int64(len(content)) > s.Config().Workbench.MaxFileBytes {
+			return "", fmt.Errorf("file too large")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := s.computer.Write(ctx, rel, []byte(content)); err != nil {
+			return "", err
+		}
+		art := store.Artifact{ID: store.NewID("art"), Kind: "file", Title: filepath.Base(rel), Path: filepath.ToSlash(rel), Mime: mimeOf(rel), Bytes: int64(len(content)), CreatedAt: s.Now()}
+		if err := s.st.Mutate(func(st *store.State) error {
+			if id := st.Runtime.CurrentActivityID; id != "" {
+				art.ActivityID = id
+				for i := range st.Activities {
+					if st.Activities[i].ID == id {
+						st.Activities[i].ArtifactIDs = append(st.Activities[i].ArtifactIDs, art.ID)
+					}
+				}
+			}
+			st.Artifacts = append(st.Artifacts, art)
+			return nil
+		}); err != nil {
+			return "", fmt.Errorf("file written but artifact registration failed: %w", err)
+		}
+		return jsonResult(map[string]any{"path": art.Path, "artifact_id": art.ID, "bytes": art.Bytes, "workspace": s.computer.Mode()}), nil
+	}
+
 	full, err := s.workspacePath(rel)
 	if err != nil {
 		return "", err
@@ -594,8 +678,8 @@ func (s *Service) toolFileWrite(rel, content string) (string, error) {
 		return "", err
 	}
 	relSlash := filepath.ToSlash(strings.TrimPrefix(full, s.Config().Workbench.Dir+string(os.PathSeparator)))
-	art := store.Artifact{ID: store.NewID("art"), Kind: "file", Title: filepath.Base(full), Path: relSlash, Mime: mimeOf(full), Bytes: int64(len(content)), CreatedAt: nowUTC()}
-	_ = s.st.Mutate(func(st *store.State) error {
+	art := store.Artifact{ID: store.NewID("art"), Kind: "file", Title: filepath.Base(full), Path: relSlash, Mime: mimeOf(full), Bytes: int64(len(content)), CreatedAt: s.Now().UTC()}
+	if err := s.st.Mutate(func(st *store.State) error {
 		if rt := st.Runtime.CurrentActivityID; rt != "" {
 			art.ActivityID = rt
 			for i := range st.Activities {
@@ -607,7 +691,11 @@ func (s *Service) toolFileWrite(rel, content string) (string, error) {
 		st.Artifacts = append(st.Artifacts, art)
 		st.Events = append(st.Events, store.Event{ID: store.NewID("evt"), At: nowUTC(), Kind: "artifact", Title: "写了 " + art.Title, Detail: relSlash, ActivityID: art.ActivityID})
 		return nil
-	})
+	}); err != nil {
+		// The bytes are on disk but no artifact exists. Say so instead of
+		// returning an id nothing can resolve.
+		return "", fmt.Errorf("file written to %s but artifact registration failed: %w", relSlash, err)
+	}
 	return jsonResult(map[string]any{"path": relSlash, "bytes": len(content), "artifact_id": art.ID}), nil
 }
 
@@ -740,6 +828,20 @@ func (s *Service) executeTerminal(ctx context.Context, command string, timeoutSe
 	}
 	if timeoutSeconds <= 0 || timeoutSeconds > 30 {
 		timeoutSeconds = 10
+	}
+	if s.computer != nil {
+		result, err := s.computer.Exec(ctx, command, time.Duration(timeoutSeconds)*time.Second)
+		if err != nil {
+			return "", err
+		}
+		text := result.Stdout + result.Stderr
+		if len(text) > 16000 {
+			text = text[:16000] + "\n...[output truncated]"
+		}
+		if result.ExitCode != 0 {
+			return text, fmt.Errorf("workspace command exited with code %d", result.ExitCode)
+		}
+		return text, nil
 	}
 	if err := os.MkdirAll(s.Config().Workbench.Dir, 0o755); err != nil {
 		return "", err

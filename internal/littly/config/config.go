@@ -10,17 +10,21 @@ import (
 )
 
 type Person struct {
-	Name       string         `json:"name"`
-	Nickname   string         `json:"nickname"`
-	Timezone   string         `json:"timezone"`
-	Birthday   string         `json:"birthday,omitempty"`
-	Gender     string         `json:"gender,omitempty"`
-	Appearance string         `json:"appearance,omitempty"`
-	Bio        string         `json:"bio,omitempty"`
-	Self       string         `json:"self,omitempty"`  // SELF.md seed
-	Style      string         `json:"style,omitempty"` // speaking style
-	Boundaries string         `json:"boundaries,omitempty"`
-	Traits     map[string]int `json:"traits"`
+	// Nil distinguishes legacy state from an explicitly cleared opening message.
+	FirstMessage *string `json:"first_message,omitempty"`
+	// Nil is legacy: the service adopts the old console toggle on opening data.
+	RulesEnabled *bool          `json:"rules_enabled,omitempty"`
+	Name         string         `json:"name"`
+	Nickname     string         `json:"nickname"`
+	Timezone     string         `json:"timezone"`
+	Birthday     string         `json:"birthday,omitempty"`
+	Gender       string         `json:"gender,omitempty"`
+	Appearance   string         `json:"appearance,omitempty"`
+	Bio          string         `json:"bio,omitempty"`
+	Self         string         `json:"self,omitempty"`  // SELF.md seed
+	Style        string         `json:"style,omitempty"` // speaking style
+	Boundaries   string         `json:"boundaries,omitempty"`
+	Traits       map[string]int `json:"traits"`
 }
 
 // Brain is the model connection. Format selects the wire protocol: the same
@@ -46,6 +50,8 @@ type Brain struct {
 }
 
 type Heartbeat struct {
+	// Nil preserves the legacy combined enable flag until first settings edit.
+	NotifyEnabled        *bool  `json:"notify_enabled,omitempty"`
 	Enabled              bool   `json:"enabled"`
 	FallbackDayMinutes   int    `json:"fallback_day_minutes"`
 	FallbackNightMinutes int    `json:"fallback_night_minutes"`
@@ -71,6 +77,7 @@ type Memory struct {
 	ImportanceW        float64 `json:"importance_weight"`
 	RecencyW           float64 `json:"recency_weight"`
 	RelevanceW         float64 `json:"relevance_weight"`
+	DreamPaused        bool    `json:"dream_paused"`
 	DreamHour          int     `json:"dream_hour"`
 	DreamMaxGroups     int     `json:"dream_max_groups"`
 	DreamMaxMessages   int     `json:"dream_max_messages"`

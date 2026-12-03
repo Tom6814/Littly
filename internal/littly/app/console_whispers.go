@@ -18,26 +18,11 @@ func (h *Handler) consoleWhispers(c echo.Context, path string) error {
 	if path == "whispers" && method == "GET" {
 		limit, _ := strconv.Atoi(c.QueryParam("limit"))
 		before, _ := strconv.Atoi(c.QueryParam("before"))
-		entries, more, err := h.svc.ListWhispers(limit, before, c.QueryParam("q"))
+		page, err := h.svc.whisperPage(limit, before, c.QueryParam("q"))
 		if err != nil {
 			return consoleInternal(err)
 		}
-		idx, _ := h.svc.whisperIndex()
-		warnings := []string{}
-		if idx.CorruptTail {
-			warnings = append(warnings, "日志尾部有一条未写完的记录，已忽略")
-		}
-		if len(idx.DuplicateIDs) > 0 {
-			warnings = append(warnings, "日志里有重复 id，已保留第一条")
-		}
-		nextBefore := 0
-		if len(entries) > 0 {
-			nextBefore = entries[len(entries)-1].Seq
-		}
-		return consoleOK(c, map[string]any{
-			"entries": entries, "hasMore": more, "nextBefore": nextBefore,
-			"warnings": warnings, "path": h.svc.vault.WhisperPath(),
-		})
+		return consoleOK(c, page)
 	}
 	if strings.HasPrefix(path, "whispers/") && method == "DELETE" {
 		id := strings.TrimPrefix(path, "whispers/")

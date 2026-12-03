@@ -1,14 +1,16 @@
-# 03 · 数据模型（实现基准）
+# 03 · 数据模型（历史实现兼容基线）
 
-> 这份 schema 是 v2 实现的**唯一数据基准**；其他文档引用这里，不另造字段。
+> 本文记录 v2 初代物理 schema，不是长期记忆的目标逻辑模型。旧表的外键和 JSON 字段只用于读旧数据及迁移；长期记忆的新事实、来源、事件和关系语义以 [17-LONG-LIFE-MEMORY-DESIGN.md](17-LONG-LIFE-MEMORY-DESIGN.md) 为准。此文件中的 `person_id` 指唯一 Littly 实例/记忆主体，不代表记忆按联系人分库；多人关系须通过 participant/entity links 表达。禁止基于本文件新建 per-person memory partition。
 > 约定：Postgres 18；表名/列名 snake_case；id 用文本 ULID；时间 `timestamptz`（UTC 存储，展示按 person 时区）。
-> **person_id = 单实例唯一**：沿用上游 `bots` 表的一行作为 person 载体（只允许一行 active，启动检查），新表用 `person_id` 外键引用它。产品/UI 不暴露 "bot" 概念。
+> 这里的 `person_id` 是旧 schema 的 Littly 实例/自我身份，不是聊天联系人，也不构成按联系人隔离的记忆租户。多人/群组事件与关系须以参与者、实体和受众关联表达；新目标模型见 `17-LONG-LIFE-MEMORY-DESIGN.md`。
 
-## 1. 单实例约束
+## 1. 旧 schema 的单实例约束
+
+> 以下 SQL 仅描述兼容存量 schema，不限制 17 中的人物、群组、参与者及跨人物关系模型。
 
 - 启动时检查 `bots` 中 active 行数 = 1；否则报错/进入初始化。
 - 迁移后禁止通过 API 创建第二个 "person"。
-- 所有新表 `person_id` 指向该行；无跨 person 查询。
+- 本节所列旧 schema 表的 `person_id` 指向 Littly 实例行；不得将其解释为联系人记忆分区。目标模型新增实体、参与者和关系关联见 17。
 
 ## 2. 新表（`littly_` 前缀）
 

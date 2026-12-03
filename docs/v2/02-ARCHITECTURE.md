@@ -30,7 +30,7 @@
 │                                ├─► pgvector (记忆向量, 可合并)              │
 │                                ├─► workspace runtime (docker backend)      │
 │                                │      └─ 她的电脑容器（文件/终端/浏览器）    │
-│                                └─► vault 目录（Markdown 真相，bind mount）  │
+│                                └─► Memory Library（Markdown 投影/导出）     │
 │                                                                            │
 │  channel worker (Go) ◄──► server（内部 RPC）                                │
 │    ├─ SnowLuma OneBot WS ──► littly-snowluma 容器（QQ 客户端 + noVNC）      │
@@ -67,7 +67,7 @@ littly-v2/
     person/               # 单 person、初始化、身份
     persona/              # traits/SELF/人物卡/提示词组装
     life/                 # 生活引擎（clock/state/interests/planner/activity/sleep/social）
-    memoryvault/          # 自传式 vault（Markdown 真相 + PG 索引 + 检索 + Dream）
+    memoryvault/          # 长期记忆服务（PG 事件/记忆权威 + Markdown Library 投影）
     attention/            # 注意力/打断/回复决策
     reply/                # 回复策略（可并入 attention）
     social/               # 发帖/互动节律

@@ -54,6 +54,19 @@ func (h *Handler) adminToken() (string, error) {
 func secureEqual(a, b string) bool {
 	return a != "" && b != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
+
+// requestIsHTTPS reports whether this request reached the app over TLS, either
+// directly or through a reverse proxy that set X-Forwarded-Proto. The session
+// cookie must be marked Secure only when the browser is actually on HTTPS: a
+// Secure cookie is dropped over plain HTTP, which silently breaks login on a
+// direct-IP deployment.
+func requestIsHTTPS(c echo.Context) bool {
+	if c.Request().TLS != nil {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(c.Request().Header.Get("X-Forwarded-Proto")), "https")
+}
+
 func sessionMAC(secret, body string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(body))
@@ -136,7 +149,7 @@ func (h *Handler) authenticate(next echo.HandlerFunc) echo.HandlerFunc {
 		if !strings.HasPrefix(path, "/littly/api/") {
 			return next(c)
 		}
-		if path == "/littly/api/auth/login" || path == "/littly/api/auth/status" || path == "/littly/api/auth/session" || path == "/littly/api/auth/logout" {
+		if path == "/littly/api/auth/login" || path == "/littly/api/auth/status" || path == "/littly/api/auth/session" || path == "/littly/api/auth/logout" || path == "/littly/api/ready" {
 			return next(c)
 		}
 		if path == "/littly/api/channel/inbound" || path == "/littly/api/channel/bind-owner" || path == "/littly/api/call/turn" || path == "/littly/api/call/config" || path == "/littly/api/call/ended" {
@@ -192,7 +205,7 @@ func (h *Handler) authLogin(c echo.Context) error {
 	}
 	expiry := time.Now().Add(24 * time.Hour)
 	encoded := strconv.FormatInt(expiry.Unix(), 10)
-	c.SetCookie(&http.Cookie{Name: sessionCookie, Value: encoded + "." + sessionMAC(h.sessionSecret(token), encoded), Path: "/", Expires: expiry, HttpOnly: true, Secure: strings.HasPrefix(h.publicOrigin(c), "https://"), SameSite: http.SameSiteStrictMode})
+	c.SetCookie(&http.Cookie{Name: sessionCookie, Value: encoded + "." + sessionMAC(h.sessionSecret(token), encoded), Path: "/", Expires: expiry, HttpOnly: true, Secure: requestIsHTTPS(c), SameSite: http.SameSiteStrictMode})
 	return h.authSessionResponse(c)
 }
 func (h *Handler) authSessionResponse(c echo.Context) error {

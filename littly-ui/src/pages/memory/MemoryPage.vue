@@ -48,7 +48,7 @@ import { ChevronLeft, RefreshCw, Search, Sparkles, WandSparkles } from 'lucide-v
 import { fmtAgo, fmtDateTime } from '@/pages/her/shared/format'
 import MarkdownView from './MarkdownView.vue'
 import { contactsApi, type Contact } from '@/pages/contacts/api'
-import { memoriesApi, type Memory } from './api'
+import { memoriesApi } from './api'
 import { useAuthStore } from '@/stores/auth'
 import { useBots } from '@/stores/bots'
 import {
@@ -165,7 +165,6 @@ const staging = ref<MemoryVaultStagingItem[]>([])
 const stagingLoading = ref(false)
 const stagingError = ref('')
 const consolidating = ref(false)
-const migrating = ref(false)
 const dream = ref<MemoryDreamStatus | null>(null)
 
 const searchQuery = ref('')
@@ -173,7 +172,7 @@ const searchHits = ref<MemoryVaultHit[]>([])
 const searching = ref(false)
 const searchDone = ref(false)
 
-const forgotten = ref<Memory[]>([])
+const forgotten = ref<Array<{ id: string; content: string; category: string; deletedAt: string; deletedReason: string; restorable: boolean }>>([])
 const forgottenLoading = ref(false)
 const forgottenError = ref('')
 
@@ -293,7 +292,7 @@ async function rebuildProfile(): Promise<void> {
   rebuilding.value = true
   try {
     profile.value = await memoryVaultApi.rebuildProfile(botId.value, contactId.value)
-    toast.success('档案已按索引重建')
+    toast.success('可见记忆摘要已刷新')
     await loadDomains()
   } catch (e) {
     toast.error(e instanceof Error ? e.message : '重建失败')
@@ -387,7 +386,7 @@ async function loadTombs(): Promise<void> {
       botId: botId.value,
       contactId: contactId.value,
       domain: 'history',
-      limit: 100,
+      limit: 1000,
     })
     if (!out.available) {
       vaultAvailable.value = false
@@ -433,11 +432,9 @@ async function loadStaging(): Promise<void> {
   stagingError.value = ''
   try {
     const out = await memoryVaultApi.staging(botId.value, contactId.value)
-    if (!out.available) {
-      vaultAvailable.value = false
-      return
-    }
-    staging.value = out.items
+    // No independent staging queue is a supported archive mode, not a
+    // failure of the memory backend as a whole.
+    staging.value = out.available ? out.items : []
   } catch (e) {
     stagingError.value = e instanceof Error ? e.message : '读取暂存区失败'
   } finally {
@@ -464,7 +461,7 @@ async function consolidate(): Promise<void> {
     const r = out.report
     toast.success(
       r === null
-        ? '已触发整理'
+        ? '整理请求已接受；请查看整理状态和报告'
         : `整理完成：新增 ${r.added}、合并 ${r.merged}、失效 ${r.invalidated}、归档 ${r.archived}`,
     )
     await Promise.all([loadStaging(), loadDream(), loadProfile(), loadDomains()])
@@ -475,18 +472,7 @@ async function consolidate(): Promise<void> {
   }
 }
 
-async function migrateOld(): Promise<void> {
-  migrating.value = true
-  try {
-    await memoryVaultApi.migrate(botId.value, contactId.value)
-    toast.success('已提交迁移；旧 memories 表保留只读过渡')
-    await Promise.all([loadProfile(), loadDomains(), loadDream()])
-  } catch (e) {
-    toast.error(e instanceof Error ? e.message : '迁移失败')
-  } finally {
-    migrating.value = false
-  }
-}
+
 
 /* ---------------- 条目详情 ---------------- */
 async function openEntry(entryId: string): Promise<void> {
@@ -572,13 +558,27 @@ async function refreshAfterMutation(): Promise<void> {
   if (activeTab.value === 'tombs') await loadTombs()
 }
 
-/* ---------------- 淡忘池（旧表） ---------------- */
+/* ---------------- 淡忘池：只投影可恢复的墓碑 ---------------- */
 async function loadForgotten(): Promise<void> {
   forgottenLoading.value = true
   forgottenError.value = ''
   try {
-    const all = await memoriesApi.list(botId.value, { sender: contactId.value, includeDeleted: true })
-    forgotten.value = all.filter((memory) => memory.deleted)
+    const page = await memoryVaultApi.entries({ botId: botId.value, contactId: contactId.value, domain: 'history', limit: 100 })
+    if (!page.available) {
+      vaultAvailable.value = false
+      return
+    }
+    const records = await Promise.all(page.entries.map((entry) => memoryVaultApi.entry(entry.entryId, botId.value, contactId.value)))
+    forgotten.value = records
+      .filter((entry) => entry?.tombstone === true && ['manual_delete', 'Manually invalidated', 'Manually forgotten'].includes(entry.tombstoneReason))
+      .map((entry) => ({
+        id: entry!.entryId,
+        content: entry!.body,
+        category: entry!.originalDomain,
+        deletedAt: entry!.deletedAt || entry!.recordTime,
+        deletedReason: entry!.tombstoneReason,
+        restorable: true,
+      }))
   } catch (e) {
     forgottenError.value = e instanceof Error ? e.message : '读取淡忘池失败'
   } finally {
@@ -586,11 +586,11 @@ async function loadForgotten(): Promise<void> {
   }
 }
 
-async function restoreForgotten(memory: Memory): Promise<void> {
+async function restoreForgotten(memory: { id: string }): Promise<void> {
   try {
     await memoriesApi.restore(memory.id)
-    toast.success('已从淡忘池恢复')
-    await loadForgotten()
+    toast.success('已从墓碑恢复')
+    await Promise.all([loadForgotten(), loadTombs(), loadDomains()])
   } catch (e) {
     toast.error(e instanceof Error ? e.message : '恢复失败')
   }
@@ -645,7 +645,7 @@ const dreamStatusLabel = computed(() => {
 <template>
   <PageShell
     title="记忆"
-    description="每个角色 × 每个人一个 vault：Markdown 是真相，索引可重建，整理不阻塞聊天。"
+    description="按联系人查看当前可见的记忆、历史与整理状态。联系人筛选不会扩大记忆的可见范围。"
   >
     <div class="space-y-8">
       <!-- 顶部：角色 + 联系人 + 整理状态 -->
@@ -712,13 +712,13 @@ const dreamStatusLabel = computed(() => {
 
         <!-- ================= 档案 ================= -->
         <TabsContent value="profile" class="space-y-4">
-          <SettingsSection title="档案 PROFILE.md">
+          <SettingsSection title="可见记忆摘要">
             <template #actions>
               <div class="flex items-center gap-2">
                 <Badge v-if="profile?.autoGenerated" variant="secondary" size="sm">自动生成</Badge>
                 <Button variant="outline" size="sm" :loading="rebuilding" :disabled="!isAdmin" @click="rebuildProfile">
                   <WandSparkles />
-                  重建
+                  刷新摘要
                 </Button>
               </div>
             </template>
@@ -736,23 +736,23 @@ const dreamStatusLabel = computed(() => {
                 tone="warning"
                 size="sm"
                 title="档案超出预算被截断"
-                description="PROFILE.md 有 2000 字硬预算：超预算部分显式标注截断，完整信息请到「域」里查看。"
+                description="摘要最多展示 8000 字。完整可见条目可到「域」中查看。"
               />
               <div class="p-4">
-                <MarkdownView :source="profile.content" empty-text="档案还没有生成：点右上「重建」。" />
+                <MarkdownView :source="profile.content" empty-text="当前联系人没有可显示的记忆摘要。" />
               </div>
             </template>
             <div v-else class="px-4 py-6">
               <Empty>
                 <EmptyHeader>
                   <EmptyTitle>还没有档案</EmptyTitle>
-                  <EmptyDescription>聊几句后，后台整理会生成 PROFILE.md；也可以立即点「重建」。</EmptyDescription>
+                  <EmptyDescription>当前联系人还没有可见的记忆条目；可在对话或整理后刷新。</EmptyDescription>
                 </EmptyHeader>
               </Empty>
             </div>
             <template #footer>
               <p class="text-caption text-muted-foreground">
-                Markdown 是唯一真相；档案由后台整理生成，可在自动生成区间外人工修改（重建不会覆盖区间外内容）。
+                此处是可见条目的即时摘要，刷新不会修改记忆文件；修改请使用具体条目的编辑操作。
               </p>
             </template>
           </SettingsSection>
@@ -762,7 +762,7 @@ const dreamStatusLabel = computed(() => {
         <TabsContent value="domains" class="space-y-4">
           <template v-if="activeDomain === ''">
             <div class="flex flex-wrap items-center justify-between gap-2 px-2">
-              <h2 class="text-label font-medium text-muted-foreground">9 个记忆域（{{ domainCountTotal() }} 条）</h2>
+              <h2 class="text-label font-medium text-muted-foreground">当前记忆域（{{ domainCountTotal() }} 条）</h2>
               <div class="flex items-center gap-2">
                 <Input
                   v-model="searchQuery"
@@ -883,16 +883,16 @@ const dreamStatusLabel = computed(() => {
         <!-- ================= 暂存 ================= -->
         <TabsContent value="staging" class="space-y-4">
           <SettingsSection title="整理状态">
-            <SettingsRow label="状态" description="暂存区累计 ≥25 条且距上次 ≥30min 会自动整理；也可立即整理">
+            <SettingsRow label="状态" description="Dream 按配置的时间从归档增量整理，也可手动提交一次整理请求。">
               <div class="flex items-center gap-2">
                 <StatusDot :status="dream?.running ? 'warning' : 'success'" />
                 <span class="text-control text-foreground">{{ dreamStatusLabel }}</span>
               </div>
             </SettingsRow>
-            <SettingsRow label="上次整理" description="通过 Dream 流程写入条目、重建 PROFILE 与索引">
+            <SettingsRow label="上次整理" description="查看最近一次归档增量整理的时间与报告">
               <span class="text-control text-foreground">{{ dream?.lastRunAt ? fmtAgo(dream.lastRunAt) : '—' }}</span>
             </SettingsRow>
-            <SettingsRow label="下次整理" description="定时任务（每天 03:00）或达到阈值触发">
+            <SettingsRow label="下次整理" description="按她的时区和 Dream 配置计算；自动整理停用时不安排。">
               <span class="text-control text-foreground">{{ dream?.nextRunAt ? fmtDateTime(dream.nextRunAt) : '—' }}</span>
             </SettingsRow>
             <div v-if="dream?.lastError" class="mx-4 border-b border-border py-3 text-caption text-destructive">
@@ -903,21 +903,20 @@ const dreamStatusLabel = computed(() => {
                 <Sparkles />
                 立即整理
               </Button>
-              <Button variant="outline" :disabled="!isAdmin" :loading="migrating" @click="migrateOld">
-                迁移旧记忆
-              </Button>
+
             </template>
           </SettingsSection>
 
           <SettingsSection title="最近一次整理报告">
             <template v-if="dream?.lastReport">
-              <SettingsRow label="新增 / 合并">
-                <span class="text-control text-foreground">{{ dream.lastReport.added }} / {{ dream.lastReport.merged }}</span>
+              <SettingsRow label="报告" :description="dream.lastReport.summary || '没有报告摘要'">
+                <span>{{ dream.lastReport.status || '状态未记录' }}</span>
               </SettingsRow>
-              <SettingsRow label="失效 / 归档">
-                <span class="text-control text-foreground">
-                  {{ dream.lastReport.invalidated }} / {{ dream.lastReport.archived }}
-                </span>
+              <SettingsRow label="新增 / 重复">
+                <span>{{ dream.lastReport.extracted ?? '未记录' }} / {{ dream.lastReport.duplicates ?? '未记录' }}</span>
+              </SettingsRow>
+              <SettingsRow label="处理消息数">
+                <span>{{ dream.lastReport.messagesUsed ?? '未记录' }}</span>
               </SettingsRow>
               <SettingsRow label="耗时" :description="dream.lastReport.at ? fmtDateTime(dream.lastReport.at) : ''">
                 <span class="text-control text-foreground">
@@ -937,7 +936,7 @@ const dreamStatusLabel = computed(() => {
 
           <SettingsSection title="暂存区 _staging">
             <template #actions>
-              <Badge variant="outline" size="sm">{{ staging.length }} 条候选</Badge>
+              <Badge variant="outline" size="sm">归档增量模式</Badge>
             </template>
             <div v-if="stagingLoading" class="flex items-center gap-2 px-4 py-6 text-label text-muted-foreground">
               <Spinner class="size-4" />
@@ -955,7 +954,7 @@ const dreamStatusLabel = computed(() => {
             <SettingsRow v-if="!stagingLoading && staging.length === 0">
               <template #content>
                 <p class="text-control text-muted-foreground">
-                  暂存区是空的。聊天里她先写候选到这里，再由后台整理成正式条目。
+                  当前实例没有独立的逐联系人暂存区。Dream 直接从归档增量整理，这里不代表还有零条待处理。
                 </p>
               </template>
             </SettingsRow>
@@ -967,14 +966,14 @@ const dreamStatusLabel = computed(() => {
         <TabsContent value="tombs" class="space-y-4">
           <SettingsSection title="墓碑 _history">
             <template #actions>
-              <Badge variant="outline" size="sm">{{ tombstones.length }} 条</Badge>
+              <Badge variant="outline" size="sm">{{ tombstones.length }} 条 · 最多加载 1000 条</Badge>
             </template>
             <p class="mx-4 py-2 text-caption text-muted-foreground">
-              被取代或过期的条目保留「曾经是真的」，不物理删除；正文与取代链可点开查看。
+              墓碑是墓志铭，不是刽子手。这里展示 1000 条内已归档的取代、过期与手动删除记录；手动删除且仍可恢复的条目见「淡忘池」。
             </p>
             <div v-if="tombsLoading" class="flex items-center gap-2 px-4 py-6 text-label text-muted-foreground">
               <Spinner class="size-4" />
-              正在读取墓碑…
+              正在读取墓碑（最多 1000 条）…
             </div>
             <SettingsRow v-for="entry in tombstones" v-else :key="entry.entryId">
               <template #content>
@@ -1057,7 +1056,7 @@ const dreamStatusLabel = computed(() => {
 
         <!-- ================= 淡忘池（旧表） ================= -->
         <TabsContent value="forgotten" class="space-y-4">
-          <SettingsSection title="淡忘池（旧 memories 表）">
+          <SettingsSection title="淡忘池（可恢复的手动删除项）">
             <template #actions>
               <Button variant="ghost" size="sm" :loading="forgottenLoading" @click="loadForgotten">
                 <RefreshCw />
@@ -1065,7 +1064,7 @@ const dreamStatusLabel = computed(() => {
               </Button>
             </template>
             <p class="mx-4 py-2 text-caption text-muted-foreground">
-              淡忘是软删：记忆永不物理删除；迁移到 vault 后，这里保留旧表的可恢复视图。
+              软删记忆已迁入历史墓碑。此处只列出可恢复的手动删除项；被合并或取代的旧版本请在「墓碑」中查看。
             </p>
             <div v-if="forgottenLoading" class="flex items-center gap-2 px-4 py-6 text-label text-muted-foreground">
               <Spinner class="size-4" />
@@ -1083,7 +1082,7 @@ const dreamStatusLabel = computed(() => {
             </SettingsRow>
             <SettingsRow v-if="!forgottenLoading && forgotten.length === 0">
               <template #content>
-                <p class="text-control text-muted-foreground">淡忘池是空的。</p>
+                <p class="text-control text-muted-foreground">该实例没有可恢复的手动删除项。被合并或取代的旧记录请在「墓碑」标签中查看。</p>
               </template>
             </SettingsRow>
             <CalloutBanner v-if="forgottenError" tone="destructive" size="sm" :description="forgottenError" />

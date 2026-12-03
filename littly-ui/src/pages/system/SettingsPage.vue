@@ -304,8 +304,12 @@ function changeTheme(value: unknown): void {
 }
 
 async function rerunOnboarding(): Promise<void> {
-  onboarding.reset()
-  await router.replace('/onboarding')
+  try {
+    await onboarding.reset()
+    await router.replace('/onboarding')
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '引导重置未保存')
+  }
 }
 </script>
 

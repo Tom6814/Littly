@@ -65,6 +65,7 @@ func readConsole(st *store.State) (consoleState, error) {
 	}
 	return d, nil
 }
+
 // writeConsole stores the console state.
 //
 // It overlays the struct onto the existing map instead of replacing it. Replacing
@@ -130,6 +131,8 @@ func (h *Handler) consoleRoute(c echo.Context) error {
 			return h.consoleAIProviderWrite(c)
 		}
 		return h.consoleAIProviders(c)
+	case path == "memory/entries" || path == "memory/search" || path == "memory/domains" || path == "memories":
+		return h.consoleData(c, path)
 	case strings.HasSuffix(path, "/history") && strings.HasPrefix(path, "memory/entries/"):
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "memory/entries/"), "/history")
 		return h.consoleMemoryVersions(c, id)
@@ -144,7 +147,14 @@ func (h *Handler) consoleRoute(c echo.Context) error {
 	case path == "memory/staging/consolidate":
 		return h.consoleMemoryConsolidate(c)
 	case path == "memory/migrate":
-		return consoleOK(c, map[string]any{"ok": true, "already_migrated": true})
+		// There is no in-app migration for legacy memories. Reporting success
+		// would tell the operator their old data was handled when nothing ran.
+		return c.JSON(http.StatusNotImplemented, map[string]any{
+			"code":   "memory.migration_unavailable",
+			"detail": "这个版本没有内置的旧记忆迁移；请使用备份/导出，并在单独的数据迁移步骤中处理。",
+		})
+	case path == "today":
+		return consoleOK(c, h.todayPayload())
 	case path == "stats/activity":
 		return h.consoleActivityStats(c)
 	case strings.HasPrefix(path, "bind/"):
@@ -162,7 +172,12 @@ func (h *Handler) consoleRoute(c echo.Context) error {
 	case strings.HasPrefix(path, "debug/"):
 		return h.consoleDebug(c, path)
 	case path == "plugins" && c.Request().Method == "GET":
-		return consoleOK(c, map[string]any{"installed": []any{}, "bundles": []any{}, "mcp": []any{}, "tools": []any{}, "skills": []any{}, "dsh": []any{}})
+		// There is no extension runtime yet. A fixed empty list would look like
+		// "nothing installed" while the capability does not exist at all.
+		return c.JSON(http.StatusNotImplemented, map[string]any{
+			"code":   "plugins.unavailable",
+			"detail": "这个版本还没有扩展机制；插件页不提供安装或启用。",
+		})
 	case path == "channels" && c.Request().Method == "GET":
 		return h.consoleChannels(c)
 	case strings.HasPrefix(path, "mail/attachment/"):

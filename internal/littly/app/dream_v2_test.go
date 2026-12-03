@@ -129,7 +129,13 @@ func TestDreamCheckpointSkipsUnchangedAndRetriesEditedSource(t *testing.T) {
 	if first != 1 {
 		t.Fatalf("unchanged source was sent again: %d", first)
 	}
+	// The archive's edit contract is "dependents must be re-derived": the
+	// product's edit route calls invalidateMessages, which also rewinds the
+	// incremental scan cursor so an old source is reachable again.
 	if _, err := s.st.Archive().UpdateEvent(t.Context(), "m1", "edited fact"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.invalidateMessages([]string{"m1"}, "message_revised"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.RunDream(context.Background()); err != nil {

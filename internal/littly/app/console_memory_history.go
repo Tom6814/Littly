@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -57,18 +58,85 @@ func consoleMemoryView(m store.Memory, st *store.State, deleted *consoleMemoryHi
 	return out
 }
 func (h *Handler) consoleMemoryVersions(c echo.Context, id string) error {
+	return h.memoryVersionsHTTP(c, id, true)
+}
+func (h *Handler) memoryVersionsHTTP(c echo.Context, id string, compat bool) error {
+	if c.Request().Method != "GET" {
+		return consoleError(405)
+	}
+	contact, err := memoryContactFilter(c)
+	if err != nil {
+		return err
+	}
+	st := h.svc.st.Snapshot()
+	visible := false
+	for _, m := range st.Memories {
+		if m.ID == id && memoryVisible(m, OwnerID) && memoryMatchesContact(m, contact) {
+			visible = true
+			break
+		}
+	}
+	history, _, err := consoleMemoryRecords(&st)
+	if err != nil {
+		return consoleInternal(err)
+	}
+	if tomb, ok := history[id]; ok && memoryVisibleInHistory(tomb.Memory, OwnerID) && memoryMatchesContact(tomb.Memory, contact) {
+		visible = true
+	}
+	if !visible {
+		return consoleError(404)
+	}
 	versions, err := h.svc.MemoryVersions(id)
 	if err != nil {
 		return consoleInternal(err)
 	}
-	return consoleOK(c, map[string]any{"versions": versions})
+	filtered := []MemoryVersion{}
+	for _, version := range versions {
+		raw, err := os.ReadFile(version.Path)
+		if err != nil {
+			return consoleInternal(err)
+		}
+		parts := strings.SplitN(string(raw), "---\n", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		var archived store.Memory
+		if err := jsonUnmarshal([]byte(parts[1]), &archived); err != nil {
+			continue
+		}
+		if !memoryVisibleInHistory(archived, OwnerID) || !memoryMatchesContact(archived, contact) {
+			continue
+		}
+		filtered = append(filtered, version)
+	}
+	if compat {
+		return consoleOK(c, map[string]any{"versions": filtered})
+	}
+	return c.JSON(200, map[string]any{"versions": filtered})
 }
 
 func (h *Handler) consoleMemoryMutation(c echo.Context, path string) error {
+	return h.memoryMutationHTTP(c, path, true)
+}
+
+func (h *Handler) memoryMutationHTTP(c echo.Context, path string, compat bool) error {
+	respond := func(value any) error {
+		if compat {
+			return consoleOK(c, value)
+		}
+		return c.JSON(200, value)
+	}
 	rest := strings.TrimPrefix(strings.TrimPrefix(path, "memory/entries/"), "memories/")
 	parts := strings.Split(rest, "/")
+	if len(parts) > 2 || (len(parts) == 2 && parts[1] != "restore" && parts[1] != "forget" && parts[1] != "explain") {
+		return consoleError(404)
+	}
 	id := parts[0]
 	method := c.Request().Method
+	contact, filterErr := memoryContactFilter(c)
+	if filterErr != nil {
+		return filterErr
+	}
 	st := h.svc.st.Snapshot()
 	history, metadata, err := consoleMemoryRecords(&st)
 	if err != nil {
@@ -76,14 +144,14 @@ func (h *Handler) consoleMemoryMutation(c echo.Context, path string) error {
 	}
 	var current *store.Memory
 	for _, m := range st.Memories {
-		if m.ID == id && memoryVisible(m, "owner") {
+		if m.ID == id && memoryVisible(m, "owner") && memoryMatchesContact(m, contact) {
 			copy := m
 			current = &copy
 			break
 		}
 	}
 	tomb, hasTomb := history[id]
-	hasTomb = hasTomb && memoryVisible(tomb.Memory, "owner")
+	hasTomb = hasTomb && memoryVisibleInHistory(tomb.Memory, "owner") && memoryMatchesContact(tomb.Memory, contact)
 	if current == nil && !hasTomb {
 		return consoleError(404)
 	}
@@ -92,10 +160,10 @@ func (h *Handler) consoleMemoryMutation(c echo.Context, path string) error {
 			return consoleError(404)
 		}
 		if current != nil {
-			return consoleOK(c, map[string]any{"available": true, "entry": consoleMemoryView(*current, &st, nil), "memory": consoleMemoryView(*current, &st, nil)})
+			return respond(map[string]any{"available": true, "entry": consoleMemoryView(*current, &st, nil), "memory": consoleMemoryView(*current, &st, nil)})
 		}
 		view := consoleMemoryView(tomb.Memory, &st, &tomb)
-		return consoleOK(c, map[string]any{"available": true, "entry": view, "memory": view, "tombstone": map[string]any{"deleted": true, "reason": tomb.Reason, "deletedAt": tomb.DeletedAt}})
+		return respond(map[string]any{"available": true, "entry": view, "memory": view, "tombstone": map[string]any{"deleted": true, "reason": tomb.Reason, "deletedAt": tomb.DeletedAt}})
 	}
 	if len(parts) == 2 && parts[1] == "restore" && method == "POST" {
 		if !hasTomb || current != nil {
@@ -103,6 +171,8 @@ func (h *Handler) consoleMemoryMutation(c echo.Context, path string) error {
 		}
 		restored := tomb.Memory
 		restored.RecordTime = nowUTC()
+		restored.Status = "active"
+		restored.SupersededBy = ""
 		err = h.svc.persistMemory(restored, false, func(st *store.State) error {
 			records, meta, err := consoleMemoryRecords(st)
 			if err != nil {
@@ -128,7 +198,7 @@ func (h *Handler) consoleMemoryMutation(c echo.Context, path string) error {
 		if err != nil {
 			return consoleInternal(err)
 		}
-		return consoleOK(c, map[string]any{"ok": true, "memory": consoleMemoryView(restored, &st, nil)})
+		return respond(map[string]any{"ok": true, "memory": consoleMemoryView(restored, &st, nil)})
 	}
 	if current == nil {
 		return consoleError(409)
@@ -234,7 +304,7 @@ func (h *Handler) consoleMemoryMutation(c echo.Context, path string) error {
 	}
 	if deleting {
 		record := records[id]
-		return consoleOK(c, map[string]any{"ok": true, "entry": consoleMemoryView(original, &fresh, &record)})
+		return respond(map[string]any{"ok": true, "entry": consoleMemoryView(original, &fresh, &record)})
 	}
-	return consoleOK(c, map[string]any{"ok": true, "entry": consoleMemoryView(updated, &fresh, nil)})
+	return respond(map[string]any{"ok": true, "entry": consoleMemoryView(updated, &fresh, nil)})
 }

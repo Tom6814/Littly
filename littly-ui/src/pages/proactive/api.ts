@@ -6,7 +6,6 @@
  * 写走 PATCH /api/bots/:id 的嵌套组，后端逐字段 merge）。
  */
 import { asNum, asStr, http, isRecord, pickArray } from '@/api/client'
-import { botsApi } from '@/api/endpoints'
 
 export interface ScheduledMessage {
   id: string
@@ -56,7 +55,7 @@ function toScheduled(v: unknown): ScheduledMessage | undefined {
 
 export const scheduledApi = {
   async list(botId: string): Promise<ScheduledMessage[]> {
-    const out = await http.get<unknown>('/api/scheduled-messages', { botId })
+    const out = await http.get<unknown>('/littly/api/scheduled-messages', { botId })
     const rec = isRecord(out) ? out : {}
     return pickArray(rec, 'scheduledMessages')
       .map(toScheduled)
@@ -64,10 +63,10 @@ export const scheduledApi = {
       .sort((a, b) => a.fireAt.localeCompare(b.fireAt))
   },
   async create(input: ScheduledInput): Promise<void> {
-    await http.post('/api/scheduled-messages', input)
+    await http.post('/littly/api/scheduled-messages', input)
   },
   async cancel(id: string): Promise<void> {
-    await http.del(`/api/scheduled-messages/${encodeURIComponent(id)}`)
+    await http.del(`/littly/api/scheduled-messages/${encodeURIComponent(id)}`)
   },
 }
 
@@ -107,11 +106,11 @@ function toProactive(settings: Record<string, unknown> | undefined): ProactiveSe
 
 export const proactiveSettingsApi = {
   async get(botId: string): Promise<ProactiveSettings> {
-    const bot = await botsApi.get(botId)
-    return toProactive(bot?.settings)
+    const settings = await http.get<Record<string, unknown>>('/littly/api/settings/proactive')
+    return toProactive({ proactive: settings })
   },
   /** 只提交要改的字段（后端按 `f.key in rec` 逐字段写，不会把其它字段清掉）。 */
   async save(botId: string, patch: Partial<ProactiveSettings>): Promise<void> {
-    await botsApi.patch(botId, { proactive: patch })
+    await http.patch('/littly/api/settings/proactive', patch)
   },
 }

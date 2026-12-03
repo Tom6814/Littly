@@ -420,6 +420,13 @@ func TestAPIEndToEnd(t *testing.T) {
 	want(200, do("GET", "/littly/api/health", ""), "health")
 	want(200, do("POST", "/littly/api/chat", `{"content":"你好"}`), "chat")
 	want(200, do("GET", "/littly/api/today", ""), "today")
+	// The console contract answers the same question from the same payload; a
+	// page that reads it cannot drift from the native view of her day.
+	consoleToday := do("GET", "/littly/api/console/today", "")
+	want(200, consoleToday, "console today")
+	if !strings.Contains(consoleToday.Body.String(), `"activities"`) {
+		t.Fatalf("console today lost the activity list: %s", consoleToday.Body.String())
+	}
 	want(200, do("PUT", "/littly/api/config", `{"allow_shell":true,"name":"小璃"}`), "config")
 	want(200, do("POST", "/littly/api/terminal", `{"command":"echo e2e-terminal"}`), "terminal")
 	want(200, do("POST", "/littly/api/test-model", ""), "test-model")

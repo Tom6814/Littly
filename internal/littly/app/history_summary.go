@@ -93,7 +93,7 @@ func (s *Service) historyMessages(personID, conversationID, excludeID string) []
 	msgs := s.archiveMessages(store.ArchiveQuery{ConversationID: conversationID, Roles: []string{"user", "assistant"}, Ascending: true})
 	out := make([]store.Message, 0, len(msgs))
 	for _, m := range msgs {
-		if console.DeletedMessages[m.ID] {
+		if console.DeletedMessages[m.ID] || isScheduledControlText(m.Content) {
 			continue
 		}
 		// The message being answered right now is the live turn, not history.

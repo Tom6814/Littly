@@ -106,7 +106,7 @@ function toBot(v: unknown): Bot | undefined {
 export const authApi = {
   /** GET /api/auth/session → 当前用户；未登录 401。 */
   async session(): Promise<User | null> {
-    const out = await http.get<unknown>('/api/auth/session', undefined, {
+    const out = await http.get<unknown>('/littly/api/auth/session', undefined, {
       silentUnauthorized: true,
       allowAnyStatus: true,
     })
@@ -117,7 +117,7 @@ export const authApi = {
     return toUser(rec.user ?? out) ?? null
   },
   async login(username: string, password: string): Promise<User> {
-    const out = await http.post<unknown>('/api/auth/login', { username, password })
+    const out = await http.post<unknown>('/littly/api/auth/login', { username, password })
     const user = toUser(isRecord(out) ? (out.user ?? out) : out)
     if (!user) throw new ApiError(500, 'bad_response', '登录响应格式异常')
     return user
@@ -129,7 +129,7 @@ export const authApi = {
     return user
   },
   async logout(): Promise<void> {
-    await http.post('/api/auth/logout')
+    await http.post('/littly/api/auth/logout')
   },
 }
 
@@ -138,7 +138,7 @@ export const authApi = {
 export const onboardingApi = {
   /** GET /api/onboarding → {completed, steps:{model,persona,wechat}}。 */
   async get(): Promise<OnboardingState> {
-    const out = await http.get<unknown>('/api/onboarding', undefined, {
+    const out = await http.get<unknown>('/littly/api/onboarding', undefined, {
       silentUnauthorized: true,
       allowAnyStatus: true,
     })
@@ -159,10 +159,11 @@ export const onboardingApi = {
   },
   /** POST /api/onboarding/test-model → {ok, latencyMs, error?}。 */
   async testModel(input: { baseUrl: string; apiKey: string; model: string }): Promise<TestModelResult> {
-    const out = await http.post<unknown>('/api/onboarding/test-model', input, {
+    const out = await http.post<unknown>('/littly/api/onboarding/test-model', input, {
       allowAnyStatus: true,
     })
-    const rec = isRecord(out) ? (pickRecord(out.__body, 'data') ?? out) : {}
+    const payload = isRecord(out) && '__body' in out ? out.__body : out
+    const rec = pickRecord(payload, 'data') ?? (isRecord(payload) ? payload : {})
     return {
       ok: asBool(rec.ok) ?? asBool(pickRecord(rec, 'data')?.ok) ?? false,
       latencyMs: asNum(rec.latencyMs ?? pickRecord(rec, 'data')?.latencyMs),
@@ -172,7 +173,10 @@ export const onboardingApi = {
   },
   /** POST /api/onboarding/complete → 写 global_settings.onboarding。 */
   async complete(): Promise<void> {
-    await http.post('/api/onboarding/complete')
+    await http.post('/littly/api/onboarding/complete')
+  },
+  async reset(): Promise<void> {
+    await http.post('/littly/api/onboarding/reset')
   },
 }
 
@@ -1265,6 +1269,8 @@ export interface MemoryVaultEntry {
 
 export interface MemoryVaultEntryDetail extends MemoryVaultEntry {
   body: string
+  originalDomain: string
+  deletedAt: string
   eventRaw: string
   supersedes: string[]
   sources: string[]
@@ -1292,6 +1298,11 @@ export interface MemoryVaultStagingItem {
 }
 
 export interface MemoryDreamReport {
+  summary?: string
+  status?: string
+  extracted?: number
+  duplicates?: number
+  messagesUsed?: number
   added: number
   merged: number
   invalidated: number
@@ -1369,6 +1380,8 @@ function toVaultEntryDetail(v: unknown): MemoryVaultEntryDetail | undefined {
   return {
     ...base,
     body: asStr(inner.content) ?? asStr(inner.body) ?? asStr(inner.markdown) ?? '',
+    originalDomain: asStr(inner.originalDomain) ?? base.domain,
+    deletedAt: asIsoTimeLoose(history.deletedAt ?? inner.deletedAt),
     eventRaw: asStr(inner.eventRaw) ?? asStr(inner.event_raw) ?? '',
     supersedes: stringList(inner.supersedes),
     sources: stringList(inner.sources ?? inner.sourceMessages ?? inner.source_messages).concat(
@@ -1397,13 +1410,21 @@ function toDomain(v: unknown): MemoryVaultDomain {
 
 function toDreamReport(v: unknown): MemoryDreamReport | null {
   if (!isRecord(v)) return null
+  const stats = pickRecord(v, 'stats') ?? {}
+  const started = Date.parse(asStr(v.startedAt) ?? '')
+  const ended = Date.parse(asStr(v.endedAt) ?? '')
   return {
+    summary: asStr(v.summary),
+    status: asStr(v.status),
+    extracted: asNum(stats.extracted),
+    duplicates: asNum(stats.duplicates),
+    messagesUsed: asNum(stats.messages_used),
     added: asNum(v.added) ?? 0,
     merged: asNum(v.merged) ?? 0,
     invalidated: asNum(v.invalidated) ?? 0,
     archived: asNum(v.archived) ?? 0,
-    durationMs: asNum(v.durationMs) ?? asNum(v.duration_ms) ?? 0,
-    at: asIsoTimeLoose(v.at ?? v.finishedAt ?? v.created_at),
+    durationMs: asNum(v.durationMs) ?? asNum(v.duration_ms) ?? (Number.isFinite(started) && Number.isFinite(ended) ? Math.max(0, ended - started) : 0),
+    at: asIsoTimeLoose(v.at ?? v.endedAt ?? v.finishedAt ?? v.created_at),
     error: asStr(v.error) ?? '',
   }
 }
@@ -1413,7 +1434,7 @@ function toDreamStatus(v: unknown): MemoryDreamStatus {
     return { available: false, running: false, lastRunAt: '', nextRunAt: '', lastReport: null, lastError: '' }
   }
   const rec = isRecord(v) ? v : {}
-  const report = pickRecord(rec, 'lastReport', 'report', 'last_report') ?? constNull()
+  const report = [rec.lastReport, rec.report, rec.last_report].find(isRecord) ?? null
   return {
     available: true,
     running: asBool(rec.running) ?? asBool(rec.isRunning) ?? false,
@@ -1441,9 +1462,9 @@ export interface MemoryVaultStaging {
 }
 
 export const memoryVaultApi = {
-  /** GET /api/memory/profile?botId&contactId → 档案（Markdown）+ 更新时间 + 截断标记。 */
+  /** GET /littly/api/memory/profile?botId&contactId → 档案（Markdown）+ 更新时间 + 截断标记。 */
   async profile(botId: string, contactId: string): Promise<MemoryVaultProfile> {
-    const out = await http.get<unknown>('/api/memory/profile', { botId, contactId }, { allowAnyStatus: true })
+    const out = await http.get<unknown>('/littly/api/memory/profile', { botId, contactId }, { allowAnyStatus: true })
     if (isRecord(out) && typeof out.__status === 'number') {
       return { available: false, content: '', updatedAt: '', truncated: false, autoGenerated: false, entryCount: 0 }
     }
@@ -1461,10 +1482,10 @@ export const memoryVaultApi = {
       entryCount: asNum(rec.entryCount) ?? asNum(rec.entry_count) ?? 0,
     }
   },
-  /** GET /api/memory/profile?...&rebuild=1 → 触发重建后返回新档案。 */
+  /** GET /littly/api/memory/profile?...&rebuild=1 → 触发重建后返回新档案。 */
   async rebuildProfile(botId: string, contactId: string): Promise<MemoryVaultProfile> {
     const out = await http.get<unknown>(
-      '/api/memory/profile',
+      '/littly/api/memory/profile',
       { botId, contactId, rebuild: 'true' },
       { allowAnyStatus: true },
     )
@@ -1485,14 +1506,14 @@ export const memoryVaultApi = {
       entryCount: asNum(rec.entryCount) ?? asNum(rec.entry_count) ?? 0,
     }
   },
-  /** GET /api/memory/domains?botId&contactId → 9 域统计。 */
+  /** GET /littly/api/memory/domains?botId&contactId → 9 域统计。 */
   async domains(botId: string, contactId: string): Promise<{ available: boolean; domains: MemoryVaultDomain[] }> {
-    const out = await http.get<unknown>('/api/memory/domains', { botId, contactId }, { allowAnyStatus: true })
+    const out = await http.get<unknown>('/littly/api/memory/domains', { botId, contactId }, { allowAnyStatus: true })
     if (isRecord(out) && typeof out.__status === 'number') return { available: false, domains: [] }
     const rec = isRecord(out) ? out : {}
     return { available: true, domains: pickArray(rec, 'domains').map(toDomain) }
   },
-  /** GET /api/memory/entries?botId&contactId&domain&limit&offset → 条目列表（含 timeLabel）。 */
+  /** GET /littly/api/memory/entries?botId&contactId&domain&limit&offset → 条目列表（含 timeLabel）。 */
   async entries(input: {
     botId: string
     contactId: string
@@ -1502,7 +1523,7 @@ export const memoryVaultApi = {
     timeline?: boolean
   }): Promise<MemoryVaultList> {
     const out = await http.get<unknown>(
-      '/api/memory/entries',
+      '/littly/api/memory/entries',
       {
         botId: input.botId,
         contactId: input.contactId,
@@ -1520,23 +1541,23 @@ export const memoryVaultApi = {
       .filter((e): e is MemoryVaultEntry => e !== undefined)
     return { available: true, entries, total: asNum(rec.total) ?? entries.length }
   },
-  /** GET /api/memory/entries/:entryId?botId&contactId → 详情（正文/时间/取代链/来源/墓碑）。 */
+  /** GET /littly/api/memory/entries/:entryId?botId&contactId → 详情（正文/时间/取代链/来源/墓碑）。 */
   async entry(entryId: string, botId: string, contactId: string): Promise<MemoryVaultEntryDetail | null> {
     const out = await http.get<unknown>(
-      `/api/memory/entries/${encodeURIComponent(entryId)}`,
+      `/littly/api/memory/entries/${encodeURIComponent(entryId)}`,
       { botId, contactId },
       { allowAnyStatus: true },
     )
     return toVaultEntryDetail(out) ?? null
   },
-  /** PUT /api/memory/entries/:entryId（admin）→ 人工编辑正文/标签/重要度。 */
+  /** PUT /littly/api/memory/entries/:entryId（admin）→ 人工编辑正文/标签/重要度。 */
   async update(
     entryId: string,
     patch: { content?: string; tags?: string[]; importance?: number; eventTime?: string },
     botId: string,
     contactId: string,
   ): Promise<void> {
-    await http.put(`/api/memory/entries/${encodeURIComponent(entryId)}`, patch, {
+    await http.put(`/littly/api/memory/entries/${encodeURIComponent(entryId)}`, patch, {
       query: { botId, contactId },
     })
   },
@@ -1546,12 +1567,12 @@ export const memoryVaultApi = {
    */
   async invalidate(entryId: string, botId: string, contactId: string): Promise<void> {
     await http.put(
-      `/api/memory/entries/${encodeURIComponent(entryId)}`,
+      `/littly/api/memory/entries/${encodeURIComponent(entryId)}`,
       { invalid: true, validUntil: new Date().toISOString() },
       { query: { botId, contactId } },
     )
   },
-  /** GET /api/memory/search?botId&contactId&q&domain&limit → 跨域检索命中。 */
+  /** GET /littly/api/memory/search?botId&contactId&q&domain&limit → 跨域检索命中。 */
   async search(input: {
     botId: string
     contactId: string
@@ -1560,7 +1581,7 @@ export const memoryVaultApi = {
     limit?: number
   }): Promise<{ available: boolean; hits: MemoryVaultHit[] }> {
     const out = await http.get<unknown>(
-      '/api/memory/search',
+      '/littly/api/memory/search',
       { botId: input.botId, contactId: input.contactId, q: input.q, domain: input.domain, limit: input.limit },
       { allowAnyStatus: true },
     )
@@ -1584,9 +1605,9 @@ export const memoryVaultApi = {
       }),
     }
   },
-  /** GET /api/memory/staging?botId&contactId → 暂存区候选列表。 */
+  /** GET /littly/api/memory/staging?botId&contactId → 暂存区候选列表。 */
   async staging(botId: string, contactId: string): Promise<MemoryVaultStaging> {
-    const out = await http.get<unknown>('/api/memory/staging', { botId, contactId }, { allowAnyStatus: true })
+    const out = await http.get<unknown>('/littly/api/memory/staging', { botId, contactId }, { allowAnyStatus: true })
     if (isRecord(out) && typeof out.__status === 'number') return { available: false, items: [], total: 0 }
     const rec = isRecord(out) ? out : {}
     const items = pickArray(rec, 'items', 'staging', 'entries')
@@ -1599,22 +1620,21 @@ export const memoryVaultApi = {
         status: asStr(v.status) ?? '',
       }))
       .filter((v) => v.id !== '')
-    return { available: true, items, total: asNum(rec.total) ?? items.length }
+    return { available: asBool(rec.available) ?? true, items, total: asNum(rec.total) ?? items.length }
   },
-  /** POST /api/memory/staging/consolidate（admin）→ 立即整理。 */
+  /** POST /littly/api/memory/staging/consolidate（admin）→ 立即整理。 */
   async consolidate(botId: string, contactId: string): Promise<{ ok: boolean; report: MemoryDreamReport | null }> {
     const out = await http.post<unknown>(
-      '/api/memory/staging/consolidate',
+      '/littly/api/memory/staging/consolidate',
       { botId, contactId },
-      { allowAnyStatus: true },
     )
     if (isRecord(out) && typeof out.__status === 'number') return { ok: false, report: null }
     const rec = isRecord(out) ? out : {}
-    return { ok: asBool(rec.ok) ?? true, report: toDreamReport(rec.report ?? rec) }
+    return { ok: asBool(rec.ok) ?? true, report: toDreamReport(rec.report) }
   },
-  /** GET /api/memory/dream/status?botId&contactId → 运行中/上次/下次/最近报告。 */
+  /** GET /littly/api/memory/dream/status?botId&contactId → 运行中/上次/下次/最近报告。 */
   async dreamStatus(botId: string, contactId: string): Promise<MemoryDreamStatus> {
-    const out = await http.get<unknown>('/api/memory/dream/status', { botId, contactId }, { allowAnyStatus: true })
+    const out = await http.get<unknown>('/littly/api/memory/dream/status', { botId, contactId }, { allowAnyStatus: true })
     return toDreamStatus(out)
   },
   /** POST /api/memory/migrate（admin，一次性）→ 迁移旧 memories 表。 */
@@ -1628,12 +1648,12 @@ export const memoryVaultApi = {
 export const settingsApi = {
   /** 出参：{baseURL, apiKey(打码), apiKeySet, chatModel, growthModel, webSearch, embedding, image} */
   async getAi(): Promise<AiSettings> {
-    const out = await http.get<unknown>('/api/settings/ai')
+    const out = await http.get<unknown>('/littly/api/settings/ai')
     return (pickRecord(out, 'settings', 'ai') ?? (isRecord(out) ? out : {})) as AiSettings
   },
   /** 入参用后端字段名；打码的 apiKey 传回不会覆盖原值。 */
   async saveAi(settings: AiSettings): Promise<void> {
-    await http.put('/api/settings/ai', settings)
+    await http.put('/littly/api/settings/ai', settings)
   },
   async getPlatform(): Promise<PlatformSettings> {
     const out = await http.get<unknown>('/api/settings/platform')
@@ -1648,7 +1668,7 @@ export const settingsApi = {
 
 export const charactersApi = {
   async list(): Promise<Character[]> {
-    const out = await http.get<unknown>('/api/characters')
+    const out = await http.get<unknown>('/littly/api/characters')
     const rec = isRecord(out) ? out : {}
     return pickArray(rec, 'characters').filter(isRecord).map((c) => ({
       id: asStr(c.id) ?? '',
@@ -1662,22 +1682,22 @@ export const charactersApi = {
     }))
   },
   async create(payload: Record<string, unknown>): Promise<Character | undefined> {
-    const out = await http.post<unknown>('/api/characters', payload)
+    const out = await http.post<unknown>('/littly/api/characters', payload)
     const rec = isRecord(out) ? out : {}
     const c = pickRecord(rec, 'character') ?? rec
     return isRecord(c) ? ({ ...c, id: asStr(c.id) ?? '', name: asStr(c.name) ?? '' } as Character) : undefined
   },
   async update(id: string, payload: Record<string, unknown>): Promise<void> {
-    await http.patch(`/api/characters/${encodeURIComponent(id)}`, payload)
+    await http.patch(`/littly/api/characters/${encodeURIComponent(id)}`, payload)
   },
   async remove(id: string): Promise<void> {
-    await http.del(`/api/characters/${encodeURIComponent(id)}`)
+    await http.del(`/littly/api/characters/${encodeURIComponent(id)}`)
   },
   /** 导入角色卡 PNG（admin；字段名 file）。 */
   async importPng(file: File): Promise<Character | undefined> {
     const fd = new FormData()
     fd.append('file', file)
-    const out = await http.upload<unknown>('/api/characters/import-png', fd)
+    const out = await http.upload<unknown>('/littly/api/characters/import-png', fd)
     const rec = pickRecord(out, 'character') ?? (isRecord(out) ? out : {})
     return isRecord(rec) ? ({ ...rec, id: asStr(rec.id) ?? '', name: asStr(rec.name) ?? '' } as Character) : undefined
   },
@@ -1685,16 +1705,16 @@ export const charactersApi = {
   async uploadAvatar(id: string, file: File): Promise<string> {
     const fd = new FormData()
     fd.append('file', file)
-    const out = await http.upload<unknown>(`/api/characters/${encodeURIComponent(id)}/avatar`, fd)
+    const out = await http.upload<unknown>(`/littly/api/characters/${encodeURIComponent(id)}/avatar`, fd)
     const rec = isRecord(out) ? out : {}
     return asStr(rec.avatarUrl) ?? asStr(rec.url) ?? ''
   },
   /** 导出角色卡 PNG 的直链（同源 Cookie 下载）。 */
   exportUrl(id: string): string {
-    return `/api/characters/${encodeURIComponent(id)}/export-png`
+    return `/littly/api/characters/${encodeURIComponent(id)}/export-png`
   },
   async presets(): Promise<Record<string, unknown>[]> {
-    const out = await http.get<unknown>('/api/characters/presets')
+    const out = await http.get<unknown>('/littly/api/characters/presets')
     return pickArray(out, 'presets', 'characters').filter(isRecord)
   },
 }
@@ -1703,7 +1723,7 @@ export const charactersApi = {
 
 export const personaApi = {
   async get(botId?: string): Promise<{ content: string; enabled: boolean }> {
-    const out = await http.get<unknown>('/api/persona-rules', botId ? { botId } : undefined)
+    const out = await http.get<unknown>('/littly/api/persona-rules', botId ? { botId } : undefined)
     const rec = isRecord(out) ? out : {}
     return {
       content: asStr(rec.content) ?? asStr(rec.rules) ?? '',
@@ -1726,7 +1746,7 @@ export const systemApi = {
     await http.post('/api/plugins/enable', input)
   },
   async activity(botId?: string): Promise<ActivityStats> {
-    const out = await http.get<unknown>('/api/stats/activity', botId ? { botId } : undefined)
+    const out = await http.get<unknown>('/littly/api/stats/activity', botId ? { botId } : undefined)
     const rec = isRecord(out) ? out : {}
     const toolCalls = pickArray(rec, 'toolCalls')
       .filter(isRecord)
@@ -1739,6 +1759,8 @@ export const systemApi = {
         .filter(isRecord)
         .map((d) => ({ date: asStr(d.date) ?? '', messages: asNum(d.messages) ?? 0 })),
       totals: pickRecord(rec, 'totals') ?? {},
+      health: pickRecord(rec, 'health'),
+      timezone: asStr(rec.timezone),
       toolCalls,
     }
   },

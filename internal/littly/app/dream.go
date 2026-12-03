@@ -74,28 +74,28 @@ type dreamExtraction struct {
 // asking her to remember something.
 func dreamCommand(mem store.Memory, requestKey string) MemoryCommand {
 	return MemoryCommand{
-		Intent:      IntentReflect,
-		Title:       mem.Title,
-		Body:        mem.Body,
-		Domain:      mem.Domain,
-		Kind:        mem.Kind,
-		Assertion:   mem.Assertion,
-		Confidence:  mem.Confidence,
-		Importance:  mem.Importance,
-		Visibility:  mem.Visibility,
+		Intent:             IntentReflect,
+		Title:              mem.Title,
+		Body:               mem.Body,
+		Domain:             mem.Domain,
+		Kind:               mem.Kind,
+		Assertion:          mem.Assertion,
+		Confidence:         mem.Confidence,
+		Importance:         mem.Importance,
+		Visibility:         mem.Visibility,
 		VisibilityPeopleID: mem.VisibilityPeopleID,
-		PeopleIDs:   mem.PeopleIDs,
-		SourceIDs:   mem.SourceIDs,
-		DerivedFrom: mem.DerivedFrom,
-		EventTime:   mem.EventTime,
-		EventTimeKnown: mem.EventTimeKnown,
-		TimePrecision:  mem.TimePrecision,
-		KnownTime:   mem.KnownTime,
-		TargetTime:  mem.TargetTime,
-		ValidFrom:   mem.ValidFrom,
-		ValidUntil:  mem.ValidUntil,
-		RequestKey:  requestKey,
-		Origin:      mem.Source,
+		PeopleIDs:          mem.PeopleIDs,
+		SourceIDs:          mem.SourceIDs,
+		DerivedFrom:        mem.DerivedFrom,
+		EventTime:          mem.EventTime,
+		EventTimeKnown:     mem.EventTimeKnown,
+		TimePrecision:      mem.TimePrecision,
+		KnownTime:          mem.KnownTime,
+		TargetTime:         mem.TargetTime,
+		ValidFrom:          mem.ValidFrom,
+		ValidUntil:         mem.ValidUntil,
+		RequestKey:         requestKey,
+		Origin:             mem.Source,
 	}
 }
 
@@ -119,6 +119,22 @@ func dreamSourceMap(st *store.State) map[string]any {
 		out = map[string]any{}
 	}
 	return out
+}
+
+const dreamScanPageSize = 2000
+
+// dreamScanSeq reads the incremental scan cursor. Missing or malformed values
+// mean "scan from the start", which is slower but never skips a source.
+func dreamScanSeq(st *store.State) int64 {
+	switch v := st.Meta["dream_scan_seq"].(type) {
+	case float64:
+		return int64(v)
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	}
+	return 0
 }
 
 func dreamProcessedSet(st *store.State) map[string]bool {
@@ -192,36 +208,71 @@ func (s *Service) RunDream(ctx context.Context) (d store.Dream, runErr error) {
 	cfg := s.Config().Memory
 
 	groups := map[string]*dreamGroup{}
-	// The Dream pass reads the source archive, oldest first, and skips what a
-	// previous run already consumed. The scan is bounded so a lifetime of
-	// conversation cannot turn one background pass into an unbounded read.
-	for _, m := range s.archiveMessages(store.ArchiveQuery{Roles: []string{"user", "assistant"}, Limit: 20000, Ascending: true}) {
-		if m.ID == "" || console.DeletedMessages[m.ID] {
-			continue
+	// The Dream pass reads the source archive in bounded pages, oldest first,
+	// starting after the last consumed source. A lifetime of conversation can
+	// no longer hide new messages behind an arbitrary row cap: the cursor
+	// advances only past sources this pass actually consumed.
+	scanFrom := dreamScanSeq(&st)
+	pageSize := s.dreamPageSize
+	if pageSize <= 0 {
+		pageSize = dreamScanPageSize
+	}
+	const maxScanPerPass = 4000
+	scanCursor := scanFrom
+	lastScanned := scanFrom
+	var deferredFrom int64
+	considered := 0
+scanLoop:
+	for {
+		page := s.archiveMessages(store.ArchiveQuery{
+			Roles: []string{"user", "assistant"}, Ascending: true,
+			AfterSeq: scanCursor, Limit: pageSize,
+		})
+		if len(page) == 0 {
+			break
 		}
-		hash := dreamSourceHash(m)
-		if prior, ok := sources[m.ID].(string); ok {
-			if prior == hash {
+		for _, m := range page {
+			if m.Seq > scanCursor {
+				scanCursor = m.Seq
+			}
+			lastScanned = scanCursor
+			if considered >= maxScanPerPass {
+				// Leave this source for the next pass; the cursor is pinned just
+				// before it, so it cannot be skipped.
+				deferredFrom = m.Seq
+				break scanLoop
+			}
+			considered++
+			if m.ID == "" || console.DeletedMessages[m.ID] || isScheduledControlText(m.Content) {
 				continue
 			}
-			// Changed source: derive-and-invalidate before re-extracting.
-			if err := s.invalidateMessages([]string{m.ID}, "message_revised"); err != nil {
-				return d, err
+			hash := dreamSourceHash(m)
+			if prior, ok := sources[m.ID].(string); ok {
+				if prior == hash {
+					continue
+				}
+				// Changed source: derive-and-invalidate before re-extracting.
+				if err := s.invalidateMessages([]string{m.ID}, "message_revised"); err != nil {
+					return d, err
+				}
+			} else if processed[m.ID] {
+				// Legacy checkpoint without a hash. Treat it as consumed but do
+				// not pretend an edit can be detected; the next edit invalidates it.
+				continue
 			}
-		} else if processed[m.ID] {
-			// Legacy checkpoint without a hash. Treat it as consumed but do not
-			// pretend an edit can be detected; the next edit invalidates it.
-			continue
+			key := m.PeopleID + "\x00" + m.Channel + "\x00" + m.ConversationID
+			g := groups[key]
+			if g == nil {
+				g = &dreamGroup{Key: key, PeopleID: m.PeopleID, Channel: m.Channel, ConversationID: m.ConversationID}
+				groups[key] = g
+			}
+			g.Messages = append(g.Messages, m)
+			if m.At.After(g.NewestAt) {
+				g.NewestAt = m.At
+			}
 		}
-		key := m.PeopleID + "\x00" + m.Channel + "\x00" + m.ConversationID
-		g := groups[key]
-		if g == nil {
-			g = &dreamGroup{Key: key, PeopleID: m.PeopleID, Channel: m.Channel, ConversationID: m.ConversationID}
-			groups[key] = g
-		}
-		g.Messages = append(g.Messages, m)
-		if m.At.After(g.NewestAt) {
-			g.NewestAt = m.At
+		if len(page) < pageSize {
+			break
 		}
 	}
 	keys := make([]string, 0, len(groups))
@@ -407,7 +458,7 @@ func (s *Service) RunDream(ctx context.Context) (d store.Dream, runErr error) {
 			// The request key is the input snapshot, not a per-run ordinal: a
 			// retry of the same batch must not write twice, while a batch whose
 			// source changed must not be mistaken for the earlier one.
-			receipt, err := s.SubmitMemory(ctx, dreamCommand(mem, "dream:"+key+":"+mem.SourceVersion))
+			receipt, err := s.SubmitMemory(ctx, dreamCommand(mem, "dream:"+key+":"+mem.SourceVersion+":"+mem.ID))
 			if err != nil {
 				return d, err
 			}
@@ -446,7 +497,7 @@ func (s *Service) RunDream(ctx context.Context) (d store.Dream, runErr error) {
 				duplicates++
 				continue
 			}
-			receipt, err := s.SubmitMemory(ctx, dreamCommand(mem, "dream-reflection:"+key+":"+mem.SourceVersion))
+			receipt, err := s.SubmitMemory(ctx, dreamCommand(mem, "dream-reflection:"+key+":"+mem.SourceVersion+":"+mem.ID))
 			if err != nil {
 				return d, err
 			}
@@ -527,6 +578,36 @@ func (s *Service) RunDream(ctx context.Context) (d store.Dream, runErr error) {
 		}
 	}
 	stats["steps"] = map[string]any{"collect": "ok", "extract": "ok", "reflect": map[bool]string{true: "ok", false: "skipped"}[reflections > 0], "people": "ok", "self": selfStep, "report": "ok"}
+	// Advance the scan cursor only up to the first source this pass left
+	// unprocessed. A deferred group, a rejected batch or a failed group keeps
+	// its sources visible to the next run instead of being skipped forever.
+	if err := s.st.Mutate(func(current *store.State) error {
+		if current.Meta == nil {
+			current.Meta = map[string]any{}
+		}
+		done := dreamProcessedSet(current)
+		watermark := lastScanned
+		if deferredFrom > 0 {
+			watermark = deferredFrom - 1
+		}
+		for _, g := range groups {
+			for _, m := range g.Messages {
+				if done[m.ID] {
+					continue
+				}
+				if m.Seq-1 < watermark {
+					watermark = m.Seq - 1
+				}
+			}
+		}
+		if watermark < scanFrom {
+			watermark = scanFrom
+		}
+		current.Meta["dream_scan_seq"] = watermark
+		return nil
+	}); err != nil {
+		return d, err
+	}
 	d.Stats = stats
 	d.Summary = fmt.Sprintf("整理了 %d 组，记住 %d 条，反思 %d 条", len(selectedGroups), extracted, reflections)
 	return d, nil

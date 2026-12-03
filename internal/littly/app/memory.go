@@ -568,6 +568,66 @@ func (s *Service) persistMemory(m store.Memory, remove bool, mutate func(*store.
 	return nil
 }
 
+// persistMemoryPair writes the new revision and the superseded record, then
+// commits both state changes at once. A failure restores both files, so the
+// pair can never disagree with the state: no correction pointing at nothing and
+// no superseded record without its replacement.
+func (s *Service) persistMemoryPair(created, superseded store.Memory, mutate func(*store.State) error) error {
+	s.vault.mu.Lock()
+	defer s.vault.mu.Unlock()
+	createdRel := s.vault.MemoryPath(created)
+	oldRel := s.vault.MemoryPath(superseded)
+	createdPath, err := s.vault.safePath(createdRel)
+	if err != nil {
+		return err
+	}
+	oldPath, err := s.vault.safePath(oldRel)
+	if err != nil {
+		return err
+	}
+	createdBefore, createdErr := os.ReadFile(createdPath)
+	if createdErr != nil && !os.IsNotExist(createdErr) {
+		return createdErr
+	}
+	oldBefore, oldErr := os.ReadFile(oldPath)
+	if oldErr != nil && !os.IsNotExist(oldErr) {
+		return oldErr
+	}
+	if len(oldBefore) > 0 {
+		if err := s.vault.archiveMemoryVersion(superseded.ID, oldBefore); err != nil {
+			return err
+		}
+	}
+	restore := func() error {
+		var out error
+		if os.IsNotExist(createdErr) {
+			if err := os.Remove(createdPath); err != nil && !os.IsNotExist(err) {
+				out = errors.Join(out, err)
+			}
+		} else if _, err := s.vault.write(createdRel, string(createdBefore)); err != nil {
+			out = errors.Join(out, err)
+		}
+		if os.IsNotExist(oldErr) {
+			if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+				out = errors.Join(out, err)
+			}
+		} else if _, err := s.vault.write(oldRel, string(oldBefore)); err != nil {
+			out = errors.Join(out, err)
+		}
+		return out
+	}
+	if _, err := s.vault.WriteMemory(created); err != nil {
+		return err
+	}
+	if _, err := s.vault.WriteMemory(superseded); err != nil {
+		return errors.Join(err, restore())
+	}
+	if err := s.st.Mutate(mutate); err != nil {
+		return errors.Join(err, restore())
+	}
+	return nil
+}
+
 func (v *Vault) archiveMemoryVersion(id string, raw []byte) error {
 	if id == "" || len(raw) == 0 {
 		return nil

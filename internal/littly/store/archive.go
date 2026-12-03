@@ -104,15 +104,15 @@ const (
 	FailureModel       = "model_error"
 	FailureTool        = "tool_error"
 	FailurePersistence = "persistence_error"
-	FailureContext    = "context_error"
+	FailureContext     = "context_error"
 	FailureCancelled   = "cancelled"
 	FailureUnknown     = "unknown_error"
 )
 
 // SourceEvent is one immutable observation with its provenance.
 type SourceEvent struct {
-	ID        string `json:"id"`
-	PersonID  string `json:"person_id"`
+	ID       string `json:"id"`
+	PersonID string `json:"person_id"`
 	// ConversationID groups events that belong to one conversation.
 	ConversationID string `json:"conversation_id"`
 	// ConversationType is private|group|thread|web|internal.
@@ -210,6 +210,9 @@ type ArchiveQuery struct {
 	Kinds            []string
 	Since            time.Time
 	Until            time.Time
+	// AfterSeq returns only events written after this archive sequence. It is
+	// the incremental cursor for background passes; zero means from the start.
+	AfterSeq int64
 	// Limit caps the number of returned rows. Zero means no cap.
 	Limit int
 	// Ascending returns the oldest rows first.
@@ -333,6 +336,7 @@ func (ev SourceEvent) AsMessage() Message {
 	}
 	return Message{
 		ID:               ev.ID,
+		Seq:              ev.Seq,
 		ConversationID:   ev.ConversationID,
 		ConversationType: ev.ConversationType,
 		Channel:          ev.Channel,
@@ -703,6 +707,9 @@ func matchEvent(ev SourceEvent, q ArchiveQuery) bool {
 	if len(q.Kinds) > 0 && !containsString(q.Kinds, ev.Kind) {
 		return false
 	}
+	if q.AfterSeq > 0 && ev.Seq <= q.AfterSeq {
+		return false
+	}
 	if !q.Since.IsZero() && ev.RecordedAt.Before(q.Since) {
 		return false
 	}
@@ -767,6 +774,10 @@ func (a *FileArchive) ConversationType(ctx context.Context, personID, conversati
 }
 
 // UpdateEvent rewrites the content of one source event.
+//
+// Callers must re-derive dependents: the event's source version changes but its
+// archive position does not, so background passes that scan incrementally will
+// only see the edit after the derivation state is invalidated.
 func (a *FileArchive) UpdateEvent(ctx context.Context, id, content string) (SourceEvent, error) {
 	if err := ctx.Err(); err != nil {
 		return SourceEvent{}, err

@@ -8,7 +8,37 @@ import (
 	"github.com/felinics/memoh/internal/littly/store"
 )
 
+// addMemory writes one memory. addMemoryHooked additionally runs a hook inside
+// the same state mutation, so a caller can record its idempotency entry and the
+// memory in one commit (or neither).
 func (s *Service) addMemory(m store.Memory) (store.Memory, error) {
+	return s.addMemoryHooked(m, nil)
+}
+
+func (s *Service) addMemoryHooked(m store.Memory, hook func(*store.State) error) (store.Memory, error) {
+	m, err := s.prepareMemory(m)
+	if err != nil {
+		return m, err
+	}
+	err = s.persistMemory(m, false, func(st *store.State) error {
+		for _, existing := range st.Memories {
+			if existing.ID == m.ID {
+				return fmt.Errorf("memory already exists")
+			}
+		}
+		st.Memories = append(st.Memories, m)
+		s.st.AppendEvent(st, "memory", "记住："+m.Title, "", "", "")
+		if hook != nil {
+			return hook(st)
+		}
+		return nil
+	})
+	return m, err
+}
+
+// prepareMemory fills the defaults every writer shares. It does not write
+// anything, so a caller that has to write two files can prepare both first.
+func (s *Service) prepareMemory(m store.Memory) (store.Memory, error) {
 	now := s.Now()
 	if m.ID == "" {
 		m.ID = store.NewID("mem")
@@ -74,17 +104,7 @@ func (s *Service) addMemory(m store.Memory) (store.Memory, error) {
 			m.ConflictWith = appendUnique(m.ConflictWith, existing.ID)
 		}
 	}
-	err = s.persistMemory(m, false, func(st *store.State) error {
-		for _, existing := range st.Memories {
-			if existing.ID == m.ID {
-				return fmt.Errorf("memory already exists")
-			}
-		}
-		st.Memories = append(st.Memories, m)
-		s.st.AppendEvent(st, "memory", "记住："+m.Title, "", "", "")
-		return nil
-	})
-	return m, err
+	return m, nil
 }
 
 func (s *Service) addDiary(content, mood, summary string) (store.Diary, error) {

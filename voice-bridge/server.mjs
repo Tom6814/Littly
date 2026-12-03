@@ -1,19 +1,21 @@
-// Littly voice call bridge — original pipeline:
+// Littly voice call bridge:
 // browser PCM16/16k -> Deepgram streaming STT -> her chat -> Fish streaming TTS.
 // Ported from harness/packages/littly/voice-call/{deepgram,call-server}.ts.
 import http from 'node:http'
+import { loadVoiceConfig } from './config.mjs'
+import { DeepgramSTT } from './stt.mjs'
+import { CallSession } from './session.mjs'
 import crypto from 'node:crypto'
 import { WebSocket, WebSocketServer } from 'ws'
 
 const PORT = Number(process.env.PORT || 3300)
+const BRIDGE_TOKEN = process.env.LITTLY_BRIDGE_TOKEN || ''
 const CORE = process.env.LITTLY_CORE_URL || 'http://memoh-server:8080'
 const DG_KEY = process.env.DEEPGRAM_API_KEY || ''
 const FISH_KEY = process.env.FISH_AUDIO_API_KEY || ''
 const FISH_MODEL = process.env.FISH_AUDIO_MODEL || 's2.1-pro-free'
 const FISH_REFERENCE = process.env.FISH_AUDIO_REFERENCE_ID || ''
 const SECRET = process.env.VOICE_TOKEN_SECRET || ''
-const DG_URL = 'wss://api.deepgram.com/v1/listen'
-const SILENCE_MS = 800
 
 function verifyToken(token) {
   if (!SECRET || !token) return null
@@ -25,82 +27,22 @@ function verifyToken(token) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null
   try {
     const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'))
-    if (!p?.botId || !p?.sender || typeof p.exp !== 'number' || p.exp < Date.now()) return null
+    if (!p?.botId || !p?.sender || typeof p.exp !== 'number' || !Number.isFinite(p.exp) || p.exp <= Date.now()) return null
     return p
   } catch { return null }
 }
 
 function send(ws, obj) { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)) }
 
-class DeepgramSTT {
-  constructor(key, handlers) {
-    this.key = key; this.handlers = handlers; this.ws = null
-    this.buf = []; this.interim = ''; this.silence = null
-    this.closed = false; this.reconnect = null; this.count = 0; this.keep = null
-  }
-  connect() {
-    const u = new URL(DG_URL)
-    u.searchParams.set('model', 'nova-2')
-    u.searchParams.set('language', 'zh')
-    u.searchParams.set('smart_format', 'true'); u.searchParams.set('punctuate', 'true')
-    u.searchParams.set('interim_results', 'true'); u.searchParams.set('utterances', 'true')
-    u.searchParams.set('endpointing', '500'); u.searchParams.set('encoding', 'linear16')
-    u.searchParams.set('sample_rate', '16000'); u.searchParams.set('channels', '1')
-    this.ws = new WebSocket(u.toString(), { headers: { Authorization: `Token ${this.key}` } })
-    this.ws.on('open', () => {
-      this.count = 0; this.buf = []; this.interim = ''
-      this.stopKeep(); this.keep = setInterval(() => {
-        if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'KeepAlive' }))
-      }, 5000)
-    })
-    this.ws.on('message', (d) => this.onMessage(String(d)))
-    this.ws.on('error', (e) => { console.warn('[deepgram]', e?.message || e); this.schedule() })
-    this.ws.on('close', () => { this.stopKeep(); if (!this.closed) this.schedule(); this.handlers.onClose?.() })
-  }
-  sendPCM(buf) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(buf) }
-  stopKeep() { if (this.keep) { clearInterval(this.keep); this.keep = null } }
-  close() {
-    this.closed = true; this.stopKeep()
-    if (this.reconnect) clearTimeout(this.reconnect)
-    if (this.silence) clearTimeout(this.silence)
-    try { if (this.ws?.readyState === WebSocket.OPEN) { this.ws.send(JSON.stringify({ type: 'CloseStream' })); this.ws.close() } } catch {}
-  }
-  schedule() {
-    if (this.closed || this.reconnect) return
-    if (this.count >= 5) { this.handlers.onError?.(new Error('识别服务连接失败，已放弃重连')); return }
-    const delay = Math.min(1000 * 2 ** this.count, 16000); this.count++
-    console.warn(`[deepgram] reconnect in ${delay}ms`)
-    this.reconnect = setTimeout(() => { this.reconnect = null; this.connect() }, delay)
-  }
-  shown() { return (this.interim ? `${this.buf.join(' ')} ${this.interim}` : this.buf.join(' ')).trim() }
-  flush() {
-    if (this.silence) { clearTimeout(this.silence); this.silence = null }
-    const text = this.shown(); this.buf = []; this.interim = ''
-    if (text) this.handlers.onSentence?.(text)
-  }
-  arm() {
-    if (this.silence) clearTimeout(this.silence)
-    this.silence = setTimeout(() => this.flush(), SILENCE_MS)
-  }
-  onMessage(raw) {
-    let m; try { m = JSON.parse(raw) } catch { return }
-    if (m.type === 'Results') {
-      const t = (m.channel?.alternatives?.[0]?.transcript || '').trim()
-      if (m.is_final) { if (t) { this.buf.push(t); this.interim = '' } }
-      else if (t) this.interim = t
-      this.handlers.onInterim?.(this.shown()); this.arm()
-    } else if (m.type === 'UtteranceEnd') this.flush()
-  }
-}
 
-async function fishStream(text, onChunk, signal) {
-  const body = { text, temperature: 0.7, top_p: 0.7, normalize: true, format: 'mp3', sample_rate: 44100,
+async function fishStream(config, text, onChunk, signal) {
+  const body = { text, temperature: config.temperature, top_p: 0.7, normalize: true, format: 'mp3', sample_rate: 44100,
     mp3_bitrate: 128, chunk_length: 300, min_chunk_length: 50, condition_on_previous_chunks: true,
-    latency: 'balanced', prosody: { speed: 1 } }
-  if (FISH_REFERENCE) body.reference_id = FISH_REFERENCE
+    latency: 'balanced', prosody: { speed: config.speed } }
+  if (config.reference_id) body.reference_id = config.reference_id
   const res = await fetch('https://api.fish.audio/v1/tts', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${FISH_KEY}`, 'Content-Type': 'application/json', model: FISH_MODEL },
+    method: 'POST', redirect: 'error',
+    headers: { Authorization: `Bearer ${config.fish_api_key}`, 'Content-Type': 'application/json', model: config.model },
     body: JSON.stringify(body), signal,
   })
   if (!res.ok) throw new Error(`Fish TTS 失败 (${res.status}): ${(await res.text()).slice(0, 200)}`)
@@ -118,59 +60,54 @@ server.on('upgrade', (req, socket, head) => {
   if (u.pathname !== '/call') { socket.destroy(); return }
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
 })
-wss.on('connection', (ws, req) => {
+wss.on('connection', async (ws, req) => {
   const u = new URL(req.url || '/', 'http://x')
   const payload = verifyToken(u.searchParams.get('token') || '')
   if (!payload) { send(ws, { type: 'error', message: '通话鉴权失败：令牌缺失或已过期' }); ws.close(4401); return }
-  if (!DG_KEY) { send(ws, { type: 'error', message: 'Deepgram API Key 未配置（DEEPGRAM_API_KEY）' }); ws.close(); return }
-  let busy = false, ended = false, ttsAbort = null
-  const started = Date.now(), lines = []
-  const stt = new DeepgramSTT(DG_KEY, {
-    onInterim: (t) => send(ws, { type: 'stt_interim', text: t }),
-    onSentence: (t) => { if (!ended && !busy) reply(t) },
-    onError: (e) => send(ws, { type: 'stt_error', message: e.message }),
+  if (payload.botId !== 'owner' || payload.sender !== 'owner') { ws.close(4403); return }
+  const handshake = new AbortController()
+  const cancelHandshake = () => handshake.abort()
+  ws.once('close', cancelHandshake)
+  const stopHandshake = data => { try { if (JSON.parse(String(data)).type === 'stop') { handshake.abort(); ws.close() } } catch {} }
+  ws.on('message', stopHandshake)
+  let config
+  try { config = await loadVoiceConfig(CORE, BRIDGE_TOKEN, AbortSignal.any([handshake.signal, AbortSignal.timeout(10000)])) }
+  catch { if (ws.readyState === WebSocket.OPEN) { send(ws, { type: 'error', code: 'voice_config_unavailable' }); ws.close() }; return }
+  finally { ws.off('message', stopHandshake); ws.off('close', cancelHandshake) }
+  if (ws.readyState !== WebSocket.OPEN || handshake.signal.aborted) return
+  if (!config.deepgram_api_key) { send(ws, { type: 'error', code: 'stt_not_configured' }); ws.close(); return }
+  const callId = payload.callId || crypto.randomUUID()
+  let openingSent = false
+  const corePost = async (path, body, signal) => {
+    const res = await fetch(CORE + path, { method: 'POST', redirect: 'error', signal,
+      headers: { 'Content-Type': 'application/json', 'X-Littly-Bridge-Token': BRIDGE_TOKEN }, body: JSON.stringify(body) })
+    const data = await res.json()
+    if (!res.ok) throw new Error('core_call_failed')
+    return data
+  }
+  let stt
+  const session = new CallSession({ callId, sender: payload.sender, send: obj => send(ws, obj),
+    turn: (body, signal) => corePost('/littly/api/call/turn', body, signal),
+    speak: config.fish_api_key ? (text, onChunk, signal) => fishStream(config, text, onChunk, signal) : null,
+    finish: async body => {
+      stt.close()
+      try { await corePost('/littly/api/call/ended', body, AbortSignal.timeout(15000)) } finally { ws.close() }
+    },
   })
+  stt = new DeepgramSTT(config.deepgram_api_key, {
+    onReady: () => { if (!session.ended) { send(ws, { type: 'ready' }); if (!openingSent && payload.opening) { openingSent = true; session.enqueue(payload.opening, true) } } },
+    onInterim: text => { if (!session.ended) send(ws, { type: 'stt_interim', text }) },
+    onSentence: text => session.enqueue(text),
+    onError: () => send(ws, { type: 'stt_error', code: 'stt_unavailable' }),
+    onClose: () => { if (!session.ended) send(ws, { type: 'stt_reconnecting' }) },
+  }, WebSocket)
   stt.connect()
-  send(ws, { type: 'ready' })
-
-  async function reply(text) {
-    busy = true
-    try {
-      lines.push(`对方: ${text}`)
-      send(ws, { type: 'stt_final', text })
-      send(ws, { type: 'ai_thinking' })
-      const r = await fetch(CORE + '/littly/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: text }) })
-      const d = await r.json().catch(() => ({}))
-      if (!r.ok) throw new Error(d.detail || d.error || 'chat failed')
-      const answer = d.replied && d.reply ? d.reply : '……'
-      lines.push(`我: ${answer}`)
-      send(ws, { type: 'ai_text', text: answer })
-      if (!FISH_KEY) { send(ws, { type: 'tts_text', text: answer }); return }
-      send(ws, { type: 'tts_start' })
-      const ac = new AbortController(); ttsAbort = ac
-      try {
-        await fishStream(answer, (buf) => send(ws, { type: 'tts_chunk', audio: buf.toString('base64'), text: answer }), ac.signal)
-      } catch (e) { console.warn('[fish]', e?.message || e) }
-      finally { if (ttsAbort === ac) ttsAbort = null }
-      send(ws, { type: 'tts_chunk_end', text: answer })
-    } catch (e) {
-      console.error('[voice] reply', e?.message || e); send(ws, { type: 'ai_text', text: '……' })
-    } finally { busy = false }
-  }
-
-  async function end() {
-    if (ended) return; ended = true
-    stt.close(); ttsAbort?.abort()
-    send(ws, { type: 'call_end', transcript: lines })
-    const dur = Math.max(0, Math.round((Date.now() - started) / 1000))
-    fetch(CORE + '/littly/api/call/ended', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ duration_sec: dur, transcript: lines }) }).catch(() => {})
-    setTimeout(() => { try { ws.close() } catch {} }, 200)
-  }
   ws.on('message', (data, isBinary) => {
-    if (ended) return
-    if (isBinary) { stt.sendPCM(Buffer.isBuffer(data) ? data : Buffer.from(data)); return }
-    try { const o = JSON.parse(String(data)); if (o.type === 'stop') end(); else if (o.type === 'interrupt') { ttsAbort?.abort(); ttsAbort = null } } catch {}
+    if (session.ended) return
+    if (isBinary) { stt.sendPCM(Buffer.from(data)); return }
+    try { const o = JSON.parse(String(data)); if (o.type === 'stop') { stt.close(); void session.end() } else if (o.type === 'interrupt') session.interrupt() } catch {}
   })
+  const end = () => { stt.close(); void session.end() }
   ws.on('close', end); ws.on('error', end)
 })
 server.listen(PORT, '0.0.0.0', () => console.log(`littly-voice-bridge listening on ${PORT} deepgram=${!!DG_KEY} fish=${!!FISH_KEY}`))

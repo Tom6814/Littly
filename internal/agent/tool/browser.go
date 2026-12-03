@@ -773,7 +773,8 @@ sleep 1
 for pid in $BROWSER_PIDS; do
   kill -9 "$pid" 2>/dev/null || true
 done
-rm -f /tmp/memoh-display-browser/SingletonLock /tmp/memoh-display-browser/SingletonSocket /tmp/memoh-display-browser/SingletonCookie
+mkdir -p /data/.memoh/browser-profile
+rm -f /data/.memoh/browser-profile/SingletonLock /data/.memoh/browser-profile/SingletonSocket /data/.memoh/browser-profile/SingletonCookie
 nohup "$BROWSER" \
   --no-sandbox \
   --disable-dev-shm-usage \
@@ -783,7 +784,7 @@ nohup "$BROWSER" \
   --remote-debugging-address=127.0.0.1 \
   --remote-debugging-port=9222 \
   --remote-allow-origins='*' \
-  --user-data-dir=/tmp/memoh-display-browser \
+  --user-data-dir=/data/.memoh/browser-profile \
   about:blank >/tmp/memoh-browser.log 2>&1 &
 `
 	result, err := client.Exec(ctx, script, "/", 20)

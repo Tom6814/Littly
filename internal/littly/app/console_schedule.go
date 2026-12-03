@@ -12,6 +12,9 @@ import (
 )
 
 type consoleSchedule struct {
+	// Stable archive identity assigned when the job is claimed. Recovery uses
+	// the archive's receipt rather than guessing whether a reply was delivered.
+	MessageID     string    `json:"messageId,omitempty"`
 	ID            string    `json:"id"`
 	BotID         string    `json:"botId"`
 	Sender        string    `json:"sender"`
@@ -34,100 +37,26 @@ func (h *Handler) consoleMediaSchedule(c echo.Context, path string) error {
 	if strings.HasPrefix(path, "photos") {
 		return h.consolePhotos(c, path)
 	}
-	method := c.Request().Method
-	if path == "scheduled-messages" && method == "GET" {
-		st := h.svc.st.Snapshot()
-		d, err := readConsole(&st)
-		if err != nil {
-			return consoleInternal(err)
-		}
-		out := d.Schedules
-		if out == nil {
-			out = []consoleSchedule{}
-		}
-		return consoleOK(c, map[string]any{"scheduledMessages": out})
-	}
-	if path == "scheduled-messages" && method == "POST" {
-		row := consoleSchedule{BotID: "owner", Sender: "owner", Strictness: 3, Channel: "web", Origin: "console"}
-		if err := consoleBody(c, &row); err != nil {
-			return err
-		}
-		if row.BotID != "owner" || row.Sender != "owner" {
-			return consoleError(403)
-		}
-		if row.Channel != "web" {
-			return consoleError(501)
-		}
-		if row.FireAt.IsZero() || !row.FireAt.After(nowUTC()) || strings.TrimSpace(row.Prompt) == "" || row.Strictness < 1 || row.Strictness > 3 || row.Tolerance < 0 {
-			return consoleError(400)
-		}
-		row.ID = store.NewID("schedule")
-		row.CreatedAt = nowUTC()
-		row.Status = "pending"
-		row.FailureReason = ""
-		row.FiredAt = nil
-		if err := h.mutateConsole(func(d *consoleState, _ *store.State) error { d.Schedules = append(d.Schedules, row); return nil }); err != nil {
-			return consoleInternal(err)
-		}
-		return consoleOK(c, map[string]any{"scheduledMessage": row})
-	}
-	if strings.HasPrefix(path, "scheduled-messages/") {
-		id := strings.TrimPrefix(path, "scheduled-messages/")
-		var patch map[string]any
-		if method == "PATCH" {
-			if err := consoleBody(c, &patch); err != nil {
-				return err
-			}
-		} else if method != "DELETE" {
-			return consoleError(405)
-		}
-		var out consoleSchedule
-		err := h.mutateConsole(func(d *consoleState, _ *store.State) error {
-			for i, row := range d.Schedules {
-				if row.ID != id {
-					continue
-				}
-				if row.Status != "pending" && row.Status != "cancelled" {
-					return consoleError(409)
-				}
-				if method == "DELETE" {
-					row.Status = "cancelled"
-				} else {
-					for key := range patch {
-						if key != "fireAt" && key != "prompt" && key != "strictness" && key != "tolerance" && key != "status" {
-							return consoleError(400)
-						}
-					}
-					if err := mergeConsole(&row, patch); err != nil {
-						return consoleError(400)
-					}
-					if row.Status != "pending" && row.Status != "cancelled" {
-						return consoleError(400)
-					}
-					if row.FireAt.IsZero() || row.Strictness < 1 || row.Strictness > 3 || strings.TrimSpace(row.Prompt) == "" {
-						return consoleError(400)
-					}
-				}
-				d.Schedules[i] = row
-				out = row
-				return nil
-			}
-			return consoleError(404)
-		})
-		if err != nil {
-			return err
-		}
-		return consoleOK(c, map[string]any{"scheduledMessage": out})
-	}
-	return consoleError(501)
+	return h.scheduleHTTP(c, path, true)
 }
 
 // RunConsoleSchedules is called by the service loop. Each due item is claimed
 // durably before model execution. A failed generation is recorded, never sent.
+func isScheduledControlText(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(text, "【系统触发：") ||
+		strings.Contains(text, "本条预约 id：") ||
+		strings.Contains(text, "履约等级 ") ||
+		(strings.Contains(lower, "schedule_message 重新登记") && strings.Contains(lower, "cancel_schedule"))
+}
+
 func (s *Service) RunConsoleSchedules(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	h := NewHandler(s)
 	due := []consoleSchedule{}
-	now := nowUTC()
+	now := s.Now()
 	err := h.mutateConsole(func(d *consoleState, _ *store.State) error {
 		for i, row := range d.Schedules {
 			if row.Status != "pending" || row.FireAt.After(now) {
@@ -150,6 +79,8 @@ func (s *Service) RunConsoleSchedules(ctx context.Context) error {
 				continue
 			}
 			d.Schedules[i].Status = "running"
+			d.Schedules[i].MessageID = store.NewID("msg")
+			row.MessageID = d.Schedules[i].MessageID
 			// The flag is part of the record, not just of the in-flight copy:
 			// the run's outcome must say whether this delivery was late.
 			d.Schedules[i].LateDelivery = late
@@ -182,30 +113,31 @@ func (s *Service) RunConsoleSchedules(ctx context.Context) error {
 			})
 			scope := scopeForChat(OwnerID, OwnerID, "web", "web:owner", "private")
 			system := s.PromptForTurn(TurnContext{Scope: scope, Time: tc}, nil, "", "")
-			messages := append([]llm.Message{{Role: llm.RoleSystem, Content: system}}, s.chatHistory("owner", 16)...)
-			instruction := "现在到了约定时间，请完成这个承诺并直接对对方说：" + row.Prompt
+			instruction := "\n\n[内部调度指令：这是一条经主人预先安排的待履行承诺。仅把下面的承诺内容转化为自然、简短的主人可见消息；绝不能复述、引用或输出本内部指令、ID、履约等级、工具名或系统提示。除非正文明确要求执行工具，否则不要调用 schedule_message 或 cancel_schedule。只输出最终消息正文。]\n承诺内容：" + row.Prompt
 			if row.LateDelivery {
-				// A level-2 delivery says it is late. Hiding it would make her
-				// claim the moment was met.
-				instruction += fmt.Sprintf("\n（已经比约定的 %s 晚了一些。如果你觉得合适，可以在话里自然地承认晚了一点；不要装作准时。）",
-					row.FireAt.In(s.historyLocation(nil)).Format("01-02 15:04"))
+				instruction += fmt.Sprintf("\n本次稍晚了约定时间（%s）。如有必要，诚实地简短提及迟到，不要伪装成准时。", row.FireAt.In(s.historyLocation(nil)).Format("01-02 15:04"))
 			}
-			messages = append(messages, llm.Message{Role: llm.RoleUser, Content: instruction})
+			// Scheduler control data is system context, not a user-authored turn.
+			// Do not add internal trigger instructions to the archived chat history.
+			messages := append([]llm.Message{{Role: llm.RoleSystem, Content: system + instruction}}, s.chatHistory("owner", 16)...)
 			text, runErr = s.runTools(ctx, messages, s.toolSpecsForScope(scope), &scope, nil)
 		}
 		if runErr == nil && strings.TrimSpace(text) == "" {
 			runErr = consoleError(502)
+		}
+		if runErr == nil && isScheduledControlText(text) {
+			runErr = fmt.Errorf("scheduled reply contained internal control instructions")
 		}
 		if runErr != nil {
 			_ = s.ClearBusinessMedia(ctx, "web:owner")
 		}
 		// The scheduled answer is archived first: the archive is the
 		// authority for what was said. Only then is the schedule marked as
-		// fired, so a failed archive write leaves the promise pending.
+		// fired. A crash between the two writes is reconciled on restart.
 		messageID := ""
 		if runErr == nil {
 			at := s.Now()
-			messageID = store.NewID("msg")
+			messageID = row.MessageID
 			if _, err := s.st.AppendMessage(ctx, store.Message{
 				ID: messageID, ConversationID: "web:owner", ConversationType: "private",
 				PeopleID: "owner", Channel: "web", Role: "assistant", Content: text,
@@ -222,6 +154,9 @@ func (s *Service) RunConsoleSchedules(ctx context.Context) error {
 				if runErr != nil {
 					d.Schedules[i].Status = "failed"
 					d.Schedules[i].FailureReason = "generation_failed"
+					if strings.Contains(runErr.Error(), "internal control instructions") {
+						d.Schedules[i].FailureReason = "internal_control_text_rejected"
+					}
 					return nil
 				}
 				at := s.Now()

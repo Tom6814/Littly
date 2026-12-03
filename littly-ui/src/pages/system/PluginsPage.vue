@@ -1,117 +1,93 @@
 <script setup lang="ts">
 /**
- * 插件 —— 已安装插件 / MCP / 工具 / 技能 的清单与启停。
- * GET /api/plugins；启停 POST /api/plugins/enable（admin；bundle 需重启 harness）。
+ * 扩展 —— 宿主自带的能力，可自行开启或停用。
+ *
+ * 这里没有第三方代码加载器：能装什么由程序决定，开关只决定「她用不用」。
+ * 数据来自正式接口 `GET /littly/api/extensions`，不经过全局 shim。
  */
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import {
+  Badge,
+  Button,
+  Input,
   CalloutBanner,
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
+  InlineLoadingRow,
   PageShell,
   SettingsRow,
   SettingsSection,
-  Spinner,
-  StatusDot,
   Switch,
   toast,
 } from '@felinic/ui'
-import { systemApi } from '@/api/endpoints'
-import { ApiError } from '@/api/client'
-import { useAuthStore } from '@/stores/auth'
+import { ApiError, request } from '@/api/client'
 
-interface PluginRow {
-  id?: string
-  name: string
-  title: string
-  description: string
-  enabled: boolean
-}
-interface McpRow {
-  name: string
-  transport: string
-  status: string
-  tools: number
-  enabled: boolean
-  error?: string
-}
-interface ToolRow {
-  name: string
+interface Extension {
+  id: string
+  version?: string
+  title?: string
   description?: string
+  capabilities?: string[]
+  enabled?: boolean
+  config?: { max_items?: number }
+  failure?: string
 }
 
-const auth = useAuthStore()
 const loading = ref(true)
 const error = ref('')
-const installed = ref<PluginRow[]>([])
-const bundles = ref<Array<Record<string, unknown>>>([])
-const mcp = ref<McpRow[]>([])
-const tools = ref<ToolRow[]>([])
-const skills = ref<Array<{ name: string; description?: string; source?: string }>>([])
+const extensions = ref<Extension[]>([])
+const networkAllowed = ref(true)
 const busy = ref('')
+const rssMaxItems = ref('20')
 
-const isAdmin = computed(() => auth.state.user?.role === 'admin')
-
-onMounted(async () => {
-  await load()
-})
-
-function toBool(v: unknown): boolean {
-  return v === true
-}
+onMounted(load)
 
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const data = await systemApi.plugins()
-    installed.value = (data.installed ?? []).map((p) => ({
-      id: typeof p.id === 'string' ? p.id : undefined,
-      name: String(p.name ?? ''),
-      title: String(p.title ?? p.name ?? ''),
-      description: String(p.description ?? ''),
-      enabled: toBool(p.enabled),
-    }))
-    bundles.value = data.bundles ?? []
-    mcp.value = (data.mcp ?? []).map((m) => ({
-      name: String(m.name ?? ''),
-      transport: String(m.transport ?? ''),
-      status: String(m.status ?? ''),
-      tools: Number(m.tools ?? 0),
-      enabled: toBool(m.enabled),
-      error: typeof m.error === 'string' ? m.error : undefined,
-    }))
-    tools.value = (data.tools ?? []).map((t) => ({
-      name: String(t.name ?? ''),
-      description: typeof t.description === 'string' ? t.description : undefined,
-    }))
-    skills.value = (data.skills ?? []).map((sk) => ({
-      name: String(sk.name ?? ''),
-      description: typeof sk.description === 'string' ? sk.description : undefined,
-      source: typeof sk.source === 'string' ? sk.source : undefined,
-    }))
+    const data = await request<{ extensions?: Extension[]; network_allowed?: boolean }>('/littly/api/extensions')
+    extensions.value = data.extensions ?? []
+    rssMaxItems.value = String(extensions.value.find((e) => e.id === 'rss')?.config?.max_items ?? 20)
+    networkAllowed.value = data.network_allowed !== false
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载插件列表失败'
+    error.value = e instanceof ApiError ? e.message : String(e)
   } finally {
     loading.value = false
   }
 }
 
-async function togglePlugin(plugin: PluginRow, enabled: boolean): Promise<void> {
-  if (!plugin.id) {
-    toast.error('该条目没有可操作的插件 id')
-    return
-  }
-  busy.value = plugin.id
+async function toggle(ext: Extension, enabled: boolean): Promise<void> {
+  busy.value = ext.id
   try {
-    await systemApi.setPluginEnabled({ id: plugin.id, enabled })
-    plugin.enabled = enabled
-    toast.success(enabled ? '已启用（部分插件需重启 harness 生效）' : '已停用（部分插件需重启 harness 生效）')
+    await request(`/littly/api/extensions/${encodeURIComponent(ext.id)}`, {
+      method: 'POST',
+      body: { enabled },
+    })
+    toast(enabled ? `已启用 ${ext.title ?? ext.id}` : `已停用 ${ext.title ?? ext.id}`)
     await load()
   } catch (e) {
-    toast.error(e instanceof ApiError ? e.message : '操作失败')
+    error.value = e instanceof ApiError ? e.message : String(e)
+  } finally {
+    busy.value = ''
+  }
+}
+async function saveRSSConfig(): Promise<void> {
+  const maxItems = Number(rssMaxItems.value)
+  if (!Number.isInteger(maxItems) || maxItems < 1 || maxItems > 20) {
+    error.value = '每次返回条数必须是 1 到 20 的整数'
+    return
+  }
+  busy.value = 'rss-config'
+  error.value = ''
+  try {
+    await request('/littly/api/extensions/rss/config', { method: 'PUT', body: { max_items: maxItems } })
+    toast('RSS 配置已保存')
+    await load()
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : String(e)
   } finally {
     busy.value = ''
   }
@@ -119,62 +95,74 @@ async function togglePlugin(plugin: PluginRow, enabled: boolean): Promise<void> 
 </script>
 
 <template>
-  <PageShell title="插件" description="已安装的能力、MCP 服务与工具清单。">
-    <div class="space-y-8">
-      <CalloutBanner v-if="error" tone="destructive" :description="error" size="sm" />
-      <div v-if="loading" class="flex items-center gap-2 py-8 text-label text-muted-foreground">
-        <Spinner class="size-4" />
-        正在载入插件…
+  <PageShell
+    title="扩展"
+    description="程序自带的能力，可以自行开启或停用。这里不加载第三方代码，也没有插件市场。"
+  >
+    <CalloutBanner
+      v-if="error"
+      tone="destructive"
+      :description="`扩展操作未完成：${error}`"
+      size="sm"
+    />
+    <CalloutBanner
+      v-else-if="!networkAllowed"
+      tone="warning"
+      description="网络访问已关闭。RSS 扩展仍可开启，但抓取会失败——先在设置里打开网络访问。"
+      size="sm"
+    />
+
+    <InlineLoadingRow v-if="loading" surface="tab" size="md">正在读取扩展…</InlineLoadingRow>
+
+    <SettingsSection v-else title="已安装">
+      <div v-if="extensions.length === 0">
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>没有可用的扩展</EmptyTitle>
+            <EmptyDescription>这个构建没有随程序交付任何扩展。</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       </div>
-
-      <template v-else>
-        <SettingsSection title="已安装插件">
-          <div v-if="installed.length === 0">
-            <Empty>
-              <EmptyHeader>
-                <EmptyTitle>没有已安装的插件</EmptyTitle>
-                <EmptyDescription>插件在 profile 装配时加载，安装后需要重启 harness。</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          </div>
-          <SettingsRow
-            v-for="plugin in installed"
-            :key="plugin.id ?? plugin.name"
-            :label="plugin.title || plugin.name"
-            :description="plugin.description || plugin.name"
-            align="start"
-          >
+      <SettingsRow
+        v-for="ext in extensions"
+        :key="ext.id"
+        :label="ext.title || ext.id"
+        :description="ext.description || ext.id"
+        align="start"
+      >
+        <div class="flex flex-col items-end gap-2">
+          <div class="flex items-center gap-2">
+            <Badge variant="outline" size="sm">v{{ ext.version || '1' }}</Badge>
+            <Badge :variant="ext.enabled ? 'secondary' : 'outline'" size="sm">
+              {{ ext.enabled ? '已启用' : '已停用' }}
+            </Badge>
             <Switch
-              :model-value="plugin.enabled"
-              :disabled="!isAdmin || busy === plugin.id"
-              :aria-label="`启用 ${plugin.title || plugin.name}`"
-              @update:model-value="(v: boolean) => togglePlugin(plugin, v)"
+              :model-value="ext.enabled ?? false"
+              :disabled="Boolean(busy)"
+              :aria-label="`启用 ${ext.title || ext.id}`"
+              @update:model-value="(v: boolean) => toggle(ext, v)"
             />
-          </SettingsRow>
-        </SettingsSection>
+          </div>
+          <p v-if="ext.capabilities?.length" class="text-caption text-muted-foreground">
+            会获得：{{ ext.capabilities.join('、') }}
+          </p>
+          <p v-if="ext.failure" class="text-caption text-destructive">上次失败：{{ ext.failure }}</p>
+        </div>
+      </SettingsRow>
+    </SettingsSection>
 
-        <SettingsSection v-if="mcp.length > 0" title="MCP 服务">
-          <SettingsRow
-            v-for="server in mcp"
-            :key="server.name"
-            :label="server.name"
-            :description="`${server.transport} · ${server.tools} 个工具`"
-          >
-            <div class="flex items-center gap-2 text-control text-foreground">
-              <StatusDot :status="server.status === 'connected' ? 'success' : server.error ? 'error' : 'idle'" />
-              {{ server.enabled ? server.status : '已停用' }}
-            </div>
-          </SettingsRow>
-        </SettingsSection>
+    <SettingsSection v-if="!loading && extensions.some((e) => e.id === 'rss')" title="RSS 设置" description="保存配置不会启用扩展；开启后，下次读取开始使用新上限。">
+      <SettingsRow label="每次最多返回条数" description="1 到 20 条；工具请求更多时，也只返回这里设置的数量。" stack="sm">
+        <Input v-model="rssMaxItems" type="number" min="1" max="20" step="1" aria-label="RSS 每次最多返回条数" :disabled="Boolean(busy)" />
+      </SettingsRow>
+      <SettingsRow label="保存 RSS 设置">
+        <Button variant="outline" :loading="busy === 'rss-config'" :disabled="Boolean(busy)" @click="saveRSSConfig">保存 RSS 配置</Button>
+      </SettingsRow>
+    </SettingsSection>
 
-        <SettingsSection v-if="skills.length > 0" title="技能">
-          <SettingsRow v-for="skill in skills" :key="skill.name" :label="skill.name" :description="skill.description || skill.source || ''" />
-        </SettingsSection>
-
-        <SettingsSection v-if="tools.length > 0" title="工具">
-          <SettingsRow v-for="tool in tools" :key="tool.name" :label="tool.name" :description="tool.description || ''" />
-        </SettingsSection>
-      </template>
-    </div>
+    <p class="text-caption text-muted-foreground">
+      扩展只能使用预先声明的能力（例如只读抓取 RSS），不会拿到管理接口、数据库、原始私聊或任意进程权限。
+      第三方扩展的加载与权限隔离还没有实现，所以这里不提供安装入口。
+    </p>
   </PageShell>
 </template>

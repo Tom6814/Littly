@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 系统概览 —— 只回答「她是否在正常运转、最近用了多少」。
- * 数据：GET /api/stats/activity（14 天消息量 + 工具调用 Top + 总量）。
+ * 数据：GET /littly/api/stats/activity（14 天消息量 + 工具调用 Top + 总量）。
  * 自刷新（20s，页面可见时）—— 状态面板不设置「刷新」按钮。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -15,6 +15,7 @@ import {
   StatusDot,
 } from '@felinic/ui'
 import { systemApi } from '@/api/endpoints'
+import { isRecord } from '@/api/client'
 import { useBots } from '@/stores/bots'
 
 const bots = useBots()
@@ -23,6 +24,8 @@ const error = ref('')
 const daily = ref<Array<{ date: string; messages: number }>>([])
 const toolCalls = ref<Array<{ name: string; count: number }>>([])
 const totals = ref<Record<string, number>>({})
+const health = ref<Record<string, unknown> | null>(null)
+const statusText = computed(() => error.value ? '状态读取失败' : loading.value ? '正在读取' : health.value?.status === 'ok' ? '服务可用' : health.value?.status === 'degraded' ? '部分能力未就绪' : '状态未知')
 
 let timer: ReturnType<typeof setInterval> | null = null
 
@@ -37,6 +40,7 @@ async function load(): Promise<void> {
     daily.value = (stats.daily ?? []) as Array<{ date: string; messages: number }>
     toolCalls.value = (stats.toolCalls ?? []) as Array<{ name: string; count: number }>
     totals.value = (stats.totals ?? {}) as Record<string, number>
+    health.value = isRecord(stats.health) ? stats.health : null
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载概览失败'
   } finally {
@@ -68,8 +72,8 @@ onBeforeUnmount(() => {
         <SettingsSection>
           <SettingsRow label="当前她" :description="`记忆与对话归属：${botName}`">
             <div class="flex items-center gap-2 text-control text-foreground">
-              <StatusDot status="success" />
-              运行中
+              <StatusDot :status="error ? 'error' : health?.status === 'ok' ? 'success' : 'idle'" />
+              {{ statusText }}
             </div>
           </SettingsRow>
           <SettingsRow label="近 14 天消息" :description="`共 ${recent14d} 条`">
@@ -85,7 +89,7 @@ onBeforeUnmount(() => {
           <MetricReadout label="消息" :value="String(totals.messages ?? '—')" />
           <MetricReadout label="记忆" :value="String(totals.memories ?? '—')" />
           <MetricReadout label="联系人" :value="String(totals.contacts ?? '—')" />
-          <MetricReadout label="工具调用" :value="String(toolCalls.reduce((s, t) => s + t.count, 0) || '—')" />
+          <MetricReadout label="工具调用" :value="String(totals.toolCalls ?? '—')" />
         </div>
       </section>
 

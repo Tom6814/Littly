@@ -9,6 +9,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -23,41 +24,54 @@ import (
 	"github.com/felinics/memoh/internal/littly/llm"
 	"github.com/felinics/memoh/internal/littly/memoryapi"
 	"github.com/felinics/memoh/internal/littly/store"
+	"github.com/felinics/memoh/internal/littly/workbench"
 )
 
 type Service struct {
-	log     *slog.Logger
-	cfg     config.Config
-	cfgPath string
-	dataDir string
-	st      *store.Store
-	vault   *Vault
-	llm     llm.Client
+	biliAPI func(context.Context,string)(map[string]any,error)
+
+	hostTools workbench.HostTools
+	computer  workbench.Backend
+	log       *slog.Logger
+	cfg       config.Config
+	cfgPath   string
+	dataDir   string
+	st        *store.Store
+	vault     *Vault
+	llm       llm.Client
 	// pool is the Memoh database handle, present only when this service runs
 	// inside the server. It is used to read the provider records the operator
 	// already configured, so the model connection does not have to be retyped.
 	pool *pgxpool.Pool
 
-	mu              sync.Mutex
-	chatMu          sync.Mutex // serializes complete turns across the single persona
-	channelMu       sync.Mutex // serializes channel lifecycle without holding configuration lock
-	fallbackAt      time.Time
-	paused          bool
-	running         bool
-	stop            chan struct{}
-	wg              sync.WaitGroup
-	lastErr         string
-	lastBeatAt      time.Time
-	activityID      string
-	usingPG         bool
-	heartRunning    bool
-	scheduleRunning bool
-	snowluma        *SnowLumaClient
-	channels        map[string]*channelRuntime
-	worldRoll       func() float64
-	embedText       func(context.Context, string) ([]float64, error)
-	embedRunning    bool
-	lastEmbedAt     time.Time
+	mu         sync.Mutex
+	chatMu     sync.Mutex // serializes complete turns across the single persona
+	channelMu  sync.Mutex // serializes channel lifecycle without holding configuration lock
+	fallbackAt time.Time
+	paused     bool
+	running    bool
+	stop       chan struct{}
+	wg         sync.WaitGroup
+	lastErr    string
+	lastBeatAt time.Time
+	activityID string
+	usingPG    bool
+	// dreamPageSize bounds one archive page read by the Dream scan. Zero uses
+	// the default; tests lower it to exercise multi-page scans.
+	dreamPageSize      int
+	manualDreamPending bool
+	heartRunning       bool
+	scheduleRunning    bool
+	snowluma           *SnowLumaClient
+	channels           map[string]*channelRuntime
+	worldRoll          func() float64
+	embedText          func(context.Context, string) ([]float64, error)
+	embedRunning       bool
+	lastEmbedAt        time.Time
+
+	extensionMu sync.Mutex
+	rssCalls    map[uint64]context.CancelFunc
+	rssCallID   uint64
 
 	clockMu sync.RWMutex
 	// clock is the injectable wall-clock source. It is nil until the
@@ -73,8 +87,10 @@ func DataDir() string {
 }
 
 type options struct {
-	pool     *pgxpool.Pool
-	personID string
+	hostTools workbench.HostTools
+	computer  workbench.Backend
+	pool      *pgxpool.Pool
+	personID  string
 }
 
 // Option customizes the Littly service (tests omit it; the server injects the
@@ -83,6 +99,12 @@ type Option func(*options)
 
 func WithPool(pool *pgxpool.Pool) Option {
 	return func(o *options) { o.pool = pool }
+}
+
+func WithHostTools(tools workbench.HostTools) Option { return func(o *options) { o.hostTools = tools } }
+
+func WithWorkbench(backend workbench.Backend) Option {
+	return func(o *options) { o.computer = backend }
 }
 
 func New(log *slog.Logger, opts ...Option) (*Service, error) {
@@ -143,12 +165,18 @@ func New(log *slog.Logger, opts ...Option) (*Service, error) {
 	for _, sub := range []string{"home/notes", "home/docs", "home/projects", "home/reading", "home/drafts", "home/assets", "home/inbox", "home/journal", "skills", "scripts"} {
 		_ = os.MkdirAll(filepath.Join(cfg.Workbench.Dir, sub), 0o755)
 	}
-	s := &Service{log: log, cfg: cfg, cfgPath: cfgPath, dataDir: dataDir, st: st, vault: vault, pool: o.pool, stop: make(chan struct{}), usingPG: o.pool != nil, channels: map[string]*channelRuntime{}, clock: SystemClock{}}
+	s := &Service{hostTools: o.hostTools, computer: o.computer, log: log, cfg: cfg, cfgPath: cfgPath, dataDir: dataDir, st: st, vault: vault, pool: o.pool, stop: make(chan struct{}), usingPG: o.pool != nil, channels: map[string]*channelRuntime{}, clock: SystemClock{}}
 	if c, err := llm.New(cfg.Brain); err != nil {
 		s.lastErr = err.Error()
 		s.log.Warn("littly: LLM not configured; running degraded", "err", err)
 	} else {
 		s.llm = c
+	}
+	if err := s.adoptLegacyFirstMessage(); err != nil {
+		return nil, fmt.Errorf("adopt opening message: %w", err)
+	}
+	if err := s.adoptLegacyRules(); err != nil {
+		return nil, fmt.Errorf("adopt persona rules: %w", err)
 	}
 	// The caption connection moved onto the model. Adopt before anything reads
 	// the capability flag, otherwise a working old setup would look unconfigured.
@@ -161,8 +189,36 @@ func New(log *slog.Logger, opts ...Option) (*Service, error) {
 	if err := s.RebuildMemoryIndex(); err != nil {
 		return nil, fmt.Errorf("rebuild memory index: %w", err)
 	}
+	if err := s.recoverSchedules(context.Background()); err != nil {
+		return nil, fmt.Errorf("recover schedules: %w", err)
+	}
+	if err := s.recoverApprovals(); err != nil {
+		return nil, fmt.Errorf("recover approvals: %w", err)
+	}
+	s.recordBuildProvenance()
 	s.fallbackAt = time.Now()
 	return s, nil
+}
+
+// recordBuildProvenance stores which build last opened this data. It is written
+// once per different stamp, so an operator can tell which binary produced the
+// state they are looking at.
+func (s *Service) recordBuildProvenance() {
+	stamp := BuildStamp()
+	if current, _ := s.st.Snapshot().Meta["littly.built_by"].(string); current == stamp {
+		return
+	}
+	err := s.st.Mutate(func(st *store.State) error {
+		if st.Meta == nil {
+			st.Meta = map[string]any{}
+		}
+		st.Meta["littly.built_by"] = stamp
+		st.Meta["littly.built_at"] = nowUTC()
+		return nil
+	})
+	if err != nil {
+		s.log.Warn("littly: record build provenance", "err", err)
+	}
 }
 
 func (s *Service) Start() {
@@ -202,6 +258,9 @@ func (s *Service) Config() config.Config {
 	raw, _ := json.Marshal(s.cfg)
 	var copy config.Config
 	_ = json.Unmarshal(raw, &copy)
+	if copy.Channels.Connections == nil {
+		copy.Channels.Connections = map[string]config.ChannelConnection{}
+	}
 	return copy
 }
 
@@ -244,6 +303,11 @@ func (s *Service) UpdateConfig(fn func(*config.Config)) error {
 	var next config.Config
 	if err := json.Unmarshal(encoded, &next); err != nil {
 		return err
+	}
+	// JSON omitempty drops an empty map; preserve the same initialized-map
+	// invariant as config.Resolve before callers edit the cloned configuration.
+	if next.Channels.Connections == nil {
+		next.Channels.Connections = map[string]config.ChannelConnection{}
 	}
 	fn(&next)
 	next.Server.DataDir = s.dataDir
@@ -354,6 +418,13 @@ func (s *Service) PingModel(ctx context.Context) (map[string]any, error) {
 	return map[string]any{"ok": true, "model": s.LLM().Model(), "reply": reply, "latency_ms": time.Since(start).Milliseconds()}, nil
 }
 
+func (s *Service) WorkbenchMode() string {
+	if s.computer != nil {
+		return s.computer.Mode()
+	}
+	return "local-development"
+}
+
 func (s *Service) Health() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -369,7 +440,7 @@ func (s *Service) Health() map[string]any {
 	vaultOK := os.WriteFile(vaultTest, []byte("ok"), 0o644) == nil
 	_ = os.Remove(vaultTest)
 	return map[string]any{
-		"status": status, "model": model, "last_error": s.lastErr,
+		"status": status, "model": model, "last_error": s.lastErr, "workspace_mode": s.WorkbenchMode(),
 		"storage":           map[string]any{"postgres": s.usingPG, "vault": s.cfg.Memory.VaultDir, "vault_ok": vaultOK},
 		"heartbeat_running": s.running, "heartbeat_paused": s.paused,
 		"last_heartbeat": s.lastBeatAt, "fallback_at": s.fallbackAt,
@@ -476,8 +547,38 @@ func (s *Service) earliestSelfHeartbeatLocked(now time.Time) *store.Heartbeat {
 	return out
 }
 
+// outboxSendLease bounds how long one delivery claim may stay in flight. A
+// claim older than this belonged to a process that stopped before recording
+// the result; it is not retried blindly.
+const outboxSendLease = 10 * time.Minute
+
+// Only a message that provably never left ("unavailable") is retried, and only
+// when it does not belong to a turn: a delayed reply that waits minutes is a
+// different product decision from a proactive note that missed its window.
+const outboxMaxAttempts = 3
+
+func shouldRetryOutbox(o store.Outbox, err error) bool {
+	if err == nil || !errors.Is(err, errDeliveryTransient) {
+		return false
+	}
+	if o.Kind == "reply" || (o.RefType == "turn" && o.RefID != "") {
+		return false
+	}
+	// o.Attempts is read before the claim increment: this failed attempt is
+	// o.Attempts+1. Retry only while another attempt is still allowed.
+	return o.Attempts+1 < outboxMaxAttempts
+}
+
+func outboxRetryDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	return time.Duration(attempt) * 2 * time.Minute
+}
+
 func (s *Service) tickOutbox() {
 	now := time.Now()
+	s.recoverStuckOutbox(now)
 	var due []store.Outbox
 	_ = s.st.View(func(st *store.State) error {
 		for _, o := range st.Outbox {
@@ -493,6 +594,7 @@ func (s *Service) tickOutbox() {
 }
 
 func (s *Service) sendOutbox(o store.Outbox) {
+	notifyAllowed := proactiveNotificationsEnabled(s.Config())
 	claimed := false
 	now := nowUTC()
 	err := s.st.Mutate(func(st *store.State) error {
@@ -510,6 +612,12 @@ func (s *Service) sendOutbox(o store.Outbox) {
 				item.LastError = "recipient unavailable"
 				return nil
 			}
+			if item.Kind == "proactive" && !notifyAllowed {
+				item.Status = "cancelled"
+				item.LastError = "proactive notifications disabled"
+				item.UpdatedAt = now
+				return nil
+			}
 			item.Status = "sending"
 			item.Attempts++
 			item.UpdatedAt = now
@@ -523,7 +631,17 @@ func (s *Service) sendOutbox(o store.Outbox) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	err = s.deliverChannel(ctx, o.Channel, o.PeopleID, o.ConversationRef, o.Payload)
 	cancel()
-	if err == nil {
+	retry := shouldRetryOutbox(o, err)
+	if retry {
+		// Nothing was sent. The item goes back to the queue; the turn path is
+		// excluded above, so no open turn is left behind by this choice.
+		s.log.Warn("littly: outbox retry scheduled", "id", o.ID, "attempt", o.Attempts+1, "err", err)
+	} else if o.RefType == "turn" && o.RefID != "" {
+		// A delayed answer belongs to the turn that produced it. Closing that
+		// turn here records the answer and its delivery state together, so a
+		// delivered message never leaves its request "processing" forever.
+		s.settleTurnForOutbox(o, err)
+	} else if err == nil {
 		// The platform accepted the answer. The archive records what was
 		// said; the runtime state only tracks the delivery bookkeeping.
 		sent := nowUTC()
@@ -544,7 +662,12 @@ func (s *Service) sendOutbox(o store.Outbox) {
 			item.UpdatedAt = nowUTC()
 			if err != nil {
 				item.LastError = err.Error()
-				item.Status = "failed"
+				if retry {
+					item.Status = "queued"
+					item.DueAt = nowUTC().Add(outboxRetryDelay(o.Attempts))
+					return nil
+				}
+				item.Status = outboxFailureStatus(err)
 				return nil
 			}
 			sent := nowUTC()
@@ -557,6 +680,79 @@ func (s *Service) sendOutbox(o store.Outbox) {
 	})
 	if updateErr != nil {
 		s.log.Error("outbox persist delivery status", "err", updateErr)
+	}
+}
+
+// outboxFailureStatus and turnDeliveryState keep "definitely not sent" apart
+// from "we tried and cannot know". A missing channel is a failure; a send call
+// that errored may still have reached the platform.
+// neverSent reports whether the failure happened before the platform could have
+// received anything. Both a missing channel and a channel that is configured but
+// not connected qualify; a send call that errored does not.
+func neverSent(err error) bool {
+	return errors.Is(err, errDeliveryUnavailable) || errors.Is(err, errDeliveryTransient)
+}
+
+func outboxFailureStatus(err error) string {
+	if neverSent(err) {
+		return "failed"
+	}
+	return "unknown"
+}
+
+func turnDeliveryState(err error) string {
+	if neverSent(err) {
+		return store.DeliveryFailed
+	}
+	return store.DeliveryUnknown
+}
+
+// settleTurnForOutbox closes the turn a delayed answer came from. A failed
+// platform send keeps the answer and records the failure; the turn is not left
+// open and the text is not silently dropped.
+func (s *Service) settleTurnForOutbox(o store.Outbox, cause error) {
+	reply := TurnReply{Content: o.Payload, OccurredAt: nowUTC(), DeliveryState: store.DeliverySent}
+	if cause != nil {
+		reply.DeliveryState = turnDeliveryState(cause)
+		reply.DeliveryError = cause.Error()
+	}
+	if err := s.CompleteTurn(context.Background(), TurnHandle{TurnID: o.RefID}, reply); err != nil {
+		s.log.Error("outbox settle turn", "turn", o.RefID, "err", err)
+	}
+}
+
+// recoverStuckOutbox settles claims whose process stopped mid-send. The
+// platform may already have the message, so the result is "unknown" rather than
+// a retry that could send it twice.
+func (s *Service) recoverStuckOutbox(now time.Time) {
+	var stuck []store.Outbox
+	_ = s.st.View(func(st *store.State) error {
+		for _, o := range st.Outbox {
+			if o.Status == "sending" && now.Sub(o.UpdatedAt) > outboxSendLease {
+				stuck = append(stuck, o)
+			}
+		}
+		return nil
+	})
+	for _, o := range stuck {
+		if o.RefType == "turn" && o.RefID != "" {
+			_ = s.CompleteTurn(context.Background(), TurnHandle{TurnID: o.RefID}, TurnReply{
+				Content: o.Payload, OccurredAt: nowUTC(), DeliveryState: store.DeliveryUnknown,
+				DeliveryError: "process stopped while sending; platform acceptance unknown",
+			})
+		}
+		_ = s.st.Mutate(func(st *store.State) error {
+			for i := range st.Outbox {
+				item := &st.Outbox[i]
+				if item.ID != o.ID || item.Status != "sending" {
+					continue
+				}
+				item.Status = "unknown"
+				item.LastError = "process stopped while sending; platform acceptance unknown"
+				item.UpdatedAt = nowUTC()
+			}
+			return nil
+		})
 	}
 }
 
@@ -592,8 +788,9 @@ func truncate(s string, n int) string {
 func (s *Service) promptContext() string {
 	p := s.Person()
 	cfg := s.Config()
-	boundaries := cfg.Person.Boundaries
-	if !s.ConsoleRulesEnabled() {
+	rules := s.personaRules()
+	boundaries := rules.Content
+	if !rules.Enabled {
 		boundaries = ""
 	}
 	if self, err := s.vault.ReadSelf(); err == nil && strings.TrimSpace(self) != "" {

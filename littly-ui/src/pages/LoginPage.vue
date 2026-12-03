@@ -28,7 +28,7 @@ async function submit(): Promise<void> {
   }
   try {
     await auth.login(username.value.trim(), password.value)
-    const next = typeof route.query.next === 'string' ? route.query.next : '/chat'
+    const next = typeof route.query.next === 'string' ? route.query.next : '/today'
     await router.replace(next)
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : '登录失败，请稍后再试'

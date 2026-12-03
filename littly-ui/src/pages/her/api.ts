@@ -102,7 +102,7 @@ export interface WorldEntryInput {
 
 export const worldbookApi = {
   async list(botId: string): Promise<WorldbookListResult> {
-    const out = await http.get<unknown>('/littly/api/console/world-entries', { botId })
+    const out = await http.get<unknown>('/littly/api/world-entries', { botId })
     const rec = isRecord(out) ? out : {}
     const rawLast = pickRecord(rec, 'lastInjection')
     const lastInjection: WorldInjectionObservation | null = rawLast
@@ -135,17 +135,17 @@ export const worldbookApi = {
     }
   },
   async create(input: WorldEntryInput): Promise<void> {
-    await http.post('/littly/api/console/world-entries', input)
+    await http.post('/littly/api/world-entries', input)
   },
   async update(id: string, input: WorldEntryInput): Promise<void> {
-    await http.patch(`/littly/api/console/world-entries/${encodeURIComponent(id)}`, input)
+    await http.patch(`/littly/api/world-entries/${encodeURIComponent(id)}`, input)
   },
   async remove(id: string): Promise<void> {
-    await http.del(`/littly/api/console/world-entries/${encodeURIComponent(id)}`)
+    await http.del(`/littly/api/world-entries/${encodeURIComponent(id)}`)
   },
   /** 命中测试：返回关键词命中、概率抽样与预算跳过的完整决策。 */
   async test(botId: string, input: { current: string; recent?: string; focus?: string }): Promise<WorldTestResult> {
-    const out = await http.post<unknown>('/littly/api/console/world-entries/test', {
+    const out = await http.post<unknown>('/littly/api/world-entries/test', {
       botId,
       text: input.current,
       current: input.current,
@@ -217,7 +217,7 @@ function toWhisper(v: unknown): WhisperEntry | undefined {
 
 export const whisperApi = {
   async list(opts: { limit?: number; before?: number; q?: string } = {}): Promise<WhisperPageResult> {
-    const out = await http.get<unknown>('/littly/api/console/whispers', {
+    const out = await http.get<unknown>('/littly/api/whispers', {
       limit: opts.limit ?? 30,
       before: opts.before,
       q: opts.q,
@@ -234,7 +234,7 @@ export const whisperApi = {
     }
   },
   async remove(id: string): Promise<void> {
-    await http.del(`/littly/api/console/whispers/${encodeURIComponent(id)}`)
+    await http.del(`/littly/api/whispers/${encodeURIComponent(id)}`)
   },
 }
 
@@ -248,7 +248,7 @@ export interface PersonaRules {
 
 export const rulesApi = {
   async get(botId: string): Promise<PersonaRules> {
-    const out = await http.get<unknown>('/api/persona-rules', { botId })
+    const out = await http.get<unknown>('/littly/api/persona-rules')
     const rec = isRecord(out) ? out : {}
     return {
       content: asStr(rec.content) ?? '',
@@ -257,7 +257,7 @@ export const rulesApi = {
     }
   },
   async put(botId: string, input: { content: string; enabled: boolean }): Promise<void> {
-    await http.put('/api/persona-rules', input, { query: { botId } })
+    await http.put('/littly/api/persona-rules', input)
   },
 }
 
@@ -516,7 +516,7 @@ function toDiary(v: unknown): Diary | undefined {
 
 export const diaryApi = {
   async list(botId: string): Promise<Diary[]> {
-    const out = await http.get<unknown>('/api/diaries', { botId })
+    const out = await http.get<unknown>('/littly/api/diaries')
     const rec = isRecord(out) ? out : {}
     return pickArray(rec, 'diaries')
       .map(toDiary)
@@ -524,17 +524,17 @@ export const diaryApi = {
       .sort((a, b) => b.date.localeCompare(a.date))
   },
   async get(id: string): Promise<Diary | undefined> {
-    const out = await http.get<unknown>(`/api/diaries/${encodeURIComponent(id)}`)
+    const out = await http.get<unknown>(`/littly/api/diaries/${encodeURIComponent(id)}`)
     const rec = isRecord(out) ? out : {}
     return toDiary(rec.diary ?? out)
   },
   async write(botId: string): Promise<{ alreadyWritten: boolean }> {
-    const out = await http.post<unknown>('/api/diaries/write', { botId })
+    const out = await http.post<unknown>('/littly/api/diaries/write')
     const rec = isRecord(out) ? out : {}
     return { alreadyWritten: asBool(rec.alreadyWritten) ?? false }
   },
   async remove(id: string): Promise<void> {
-    await http.del(`/api/diaries/${encodeURIComponent(id)}`)
+    await http.del(`/littly/api/diaries/${encodeURIComponent(id)}`)
   },
 }
 

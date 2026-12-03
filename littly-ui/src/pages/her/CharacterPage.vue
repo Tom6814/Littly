@@ -1,15 +1,13 @@
 <script setup lang="ts">
 /**
- * 角色卡 —— 列表 / 新建 / 编辑 / 导入 PNG / 导出 / 删除。
- * GET/POST /api/characters、PATCH/DELETE /api/characters/:id
- * POST /api/characters/import-png、GET /api/characters/:id/export-png
+ * 单实例角色卡：读取、编辑、PNG 导入/导出。
+ * 正式接口 /littly/api/characters，创建/删除不是单实例能力。
  * 写操作要求 admin（后端策略），非管理员只读。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import {
   Button,
   CalloutBanner,
-  ConfirmPopover,
   Empty,
   EmptyDescription,
   EmptyHeader,
@@ -21,7 +19,7 @@ import {
   Spinner,
   toast,
 } from '@felinic/ui'
-import { Download, FileUp, Pencil, Plus, Trash2 } from 'lucide-vue-next'
+import { Download, FileUp, Pencil } from 'lucide-vue-next'
 import { charactersApi } from '@/api/endpoints'
 import { ApiError } from '@/api/client'
 import { emptyCharacterForm, type CharacterFormState } from '@/components/character-form'
@@ -36,9 +34,7 @@ const loading = ref(true)
 const error = ref('')
 const characters = ref<Character[]>([])
 
-const createForm = reactive<CharacterFormState>(emptyCharacterForm())
 const editForm = reactive<CharacterFormState>(emptyCharacterForm())
-const createOpen = ref(false)
 const editOpen = ref(false)
 const editingId = ref('')
 const saving = ref(false)
@@ -85,25 +81,6 @@ function toCard(form: CharacterFormState): Record<string, unknown> {
   }
 }
 
-async function create(): Promise<void> {
-  if (createForm.name.trim() === '') {
-    toast.error('角色名不能为空')
-    return
-  }
-  saving.value = true
-  try {
-    await charactersApi.create({ name: createForm.name.trim(), card: toCard(createForm) })
-    toast.success('角色卡已创建')
-    createOpen.value = false
-    Object.assign(createForm, emptyCharacterForm())
-    await load()
-  } catch (e) {
-    toast.error(e instanceof ApiError ? e.message : '创建失败')
-  } finally {
-    saving.value = false
-  }
-}
-
 /** 打开编辑（Dialog 的 open 变化时同步表单）。 */
 function onEditOpenChange(character: Character, open: boolean): void {
   if (!open) {
@@ -131,16 +108,6 @@ async function saveEdit(): Promise<void> {
     toast.error(e instanceof ApiError ? e.message : '保存失败')
   } finally {
     saving.value = false
-  }
-}
-
-async function remove(character: Character): Promise<void> {
-  try {
-    await charactersApi.remove(character.id)
-    toast.success('角色卡已删除')
-    await load()
-  } catch (e) {
-    toast.error(e instanceof ApiError ? e.message : '删除失败')
   }
 }
 
@@ -172,32 +139,13 @@ function descriptionOf(character: Character): string {
 </script>
 
 <template>
-  <PageShell title="角色卡" description="她的身份、性格与开场白；也是导入/导出角色卡的入口。">
+  <PageShell title="角色卡" description="她的身份、性格与开场白。每个实例只有一张角色卡，导入 PNG 会更新她。">
     <template #actions>
-      <Button variant="outline" :disabled="importing" @click="triggerImport">
+      <Button variant="outline" :disabled="importing || !isAdmin" @click="triggerImport">
         <Spinner v-if="importing" class="size-4" />
         <FileUp v-else />
         导入 PNG
       </Button>
-      <FormDialogShell
-        v-model:open="createOpen"
-        title="新建角色卡"
-        cancel-text="取消"
-        submit-text="创建"
-        :loading="saving"
-        :submit-disabled="createForm.name.trim() === ''"
-        @submit="create"
-      >
-        <template #trigger>
-          <Button>
-            <Plus />
-            新建角色
-          </Button>
-        </template>
-        <template #body>
-          <CharacterFormFields :form="createForm" />
-        </template>
-      </FormDialogShell>
       <input ref="fileInput" type="file" accept="image/png" class="hidden" @change="onFilePicked" />
     </template>
 
@@ -207,7 +155,7 @@ function descriptionOf(character: Character): string {
         v-if="!isAdmin"
         tone="neutral"
         title="只读模式"
-        description="新建、编辑、导入与删除需要管理员账号；当前账号可以查看角色卡。"
+        description="编辑与导入需要管理员账号；当前账号可以查看角色卡。"
       />
 
       <div v-if="loading" class="flex items-center gap-2 py-8 text-label text-muted-foreground">
@@ -215,12 +163,12 @@ function descriptionOf(character: Character): string {
         正在载入角色卡…
       </div>
 
-      <SettingsSection v-else title="全部角色">
+      <SettingsSection v-else title="这个实例的角色卡">
         <div v-if="characters.length === 0">
           <Empty>
             <EmptyHeader>
               <EmptyTitle>还没有角色卡</EmptyTitle>
-              <EmptyDescription>新建一张角色卡，或导入 PNG 角色卡文件。</EmptyDescription>
+              <EmptyDescription>角色信息没有读出，请刷新重试；导入 PNG 会更新这个实例的她。</EmptyDescription>
             </EmptyHeader>
           </Empty>
         </div>
@@ -251,20 +199,7 @@ function descriptionOf(character: Character): string {
             >
               <Pencil />
             </Button>
-            <ConfirmPopover
-              title="删除这张角色卡？"
-              message="删除后不可恢复；对应的对话记录会保留。"
-              confirm-text="删除"
-              cancel-text="取消"
-              variant="destructive"
-              @confirm="remove(character)"
-            >
-              <template #trigger>
-                <Button variant="ghost" size="icon-sm" aria-label="删除角色卡" :disabled="!isAdmin">
-                  <Trash2 />
-                </Button>
-              </template>
-            </ConfirmPopover>
+
           </div>
         </SettingsRow>
       </SettingsSection>

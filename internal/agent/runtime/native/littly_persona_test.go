@@ -7,7 +7,11 @@ import (
 	"testing"
 )
 
-func TestSystemSectionsIncludeLittlyPersona(t *testing.T) {
+// The fork-wide persona may be injected into a native prompt. Per-contact
+// memory may not: this path has no viewer, audience or memory status, so any
+// "recent memories" block would have to ignore disclosure rules and could send
+// one contact's private material into another session.
+func TestSystemSectionsIncludeLittlyPersonaButNoMemory(t *testing.T) {
 	dir := t.TempDir()
 	cfg := `{"person":{"name":"小璃","self":"我是小璃。","style":"简短","boundaries":"不编造"}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfg), 0o600); err != nil {
@@ -19,7 +23,7 @@ func TestSystemSectionsIncludeLittlyPersona(t *testing.T) {
 	}
 	t.Setenv("LITTLY_DATA_DIR", dir)
 	sections := GenerateSystemSections(SystemPromptParams{})
-	foundPersona, foundMemory := false, false
+	foundPersona := false
 	for _, s := range sections {
 		if s.ID == "system.littly_persona" {
 			foundPersona = true
@@ -28,13 +32,13 @@ func TestSystemSectionsIncludeLittlyPersona(t *testing.T) {
 			}
 		}
 		if s.ID == "system.littly_memory" {
-			foundMemory = true
-			if !strings.Contains(s.Text, "桥接测试记忆") {
-				t.Fatalf("memory section missing memory: %q", s.Text)
-			}
+			t.Fatalf("unaudienced memory section still injected: %q", s.Text)
+		}
+		if strings.Contains(s.Text, "桥接测试记忆") {
+			t.Fatalf("memory leaked into a section without a viewer: %q", s.Text)
 		}
 	}
-	if !foundPersona || !foundMemory {
-		t.Fatalf("persona=%v memory=%v", foundPersona, foundMemory)
+	if !foundPersona {
+		t.Fatal("persona section missing")
 	}
 }

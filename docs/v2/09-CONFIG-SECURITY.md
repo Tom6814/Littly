@@ -264,7 +264,7 @@ logging: { level: info, format: json, file: "data/logs/littly.log", retention_da
 | 内容 | 来源 | 必需 | 说明 |
 |---|---|---|---|
 | 主库 | `pg_dump -Fc` | 是 | 含全部 `littly_*`、会话、审批、config |
-| vault | `data/vault/` | 是 | Markdown 真相 + `_history` |
+| vault | `data/vault/` | 是 | PostgreSQL 为在线记忆权威；Markdown Library 为可读投影/导出，包含派生历史版本 |
 | 配置 | `conf/`（不含密钥） | 是 | 全是 `_ref`，可安全打包 |
 | workspace / SnowLuma | `data/workspace/`、`data/snowluma/` | 否 | workspace 体积大，至少备份 artifacts 索引；SnowLuma 含登录凭据必须加密，丢了三方重扫 |
 | 密钥 | 不备份 | — | 恢复后重新注入；单独密封备份需另一把密钥，默认不做 |

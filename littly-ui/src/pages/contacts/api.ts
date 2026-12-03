@@ -56,19 +56,19 @@ function parseProfile(raw: string): Record<string, unknown> | null {
 
 export const contactsApi = {
   async list(botId: string): Promise<Contact[]> {
-    const out = await http.get<unknown>('/api/contacts', { botId })
+    const out = await http.get<unknown>('/littly/api/contacts', { botId })
     const rec = isRecord(out) ? out : {}
     return pickArray(rec, 'contacts')
       .map(toContact)
       .filter((c): c is Contact => c !== undefined)
   },
   async get(sender: string, botId: string): Promise<Contact | undefined> {
-    const out = await http.get<unknown>(`/api/contacts/${encodeURIComponent(sender)}`, { botId })
+    const out = await http.get<unknown>(`/littly/api/contacts/${encodeURIComponent(sender)}`, { botId })
     const rec = isRecord(out) ? out : {}
     return toContact(rec.contact ?? out)
   },
   async update(sender: string, botId: string, patch: { name?: string; brief?: string; profile?: unknown; blocked?: boolean }): Promise<void> {
-    await http.patch(`/api/contacts/${encodeURIComponent(sender)}`, patch, { query: { botId } })
+    await http.patch(`/littly/api/contacts/${encodeURIComponent(sender)}`, patch, { query: { botId } })
   },
 }
 
@@ -104,7 +104,7 @@ function toRelation(v: unknown): Relation | undefined {
 
 export const relationsApi = {
   async list(botId: string): Promise<Relation[]> {
-    const out = await http.get<unknown>('/api/relations', { botId })
+    const out = await http.get<unknown>('/littly/api/relations', { botId })
     const rec = isRecord(out) ? out : {}
     return pickArray(rec, 'relations')
       .map(toRelation)
@@ -112,7 +112,7 @@ export const relationsApi = {
   },
   /** 后端按 (from,to) upsert；from/to 都用 contact 的 sender 标识。 */
   async create(botId: string, input: { fromContactId: string; toContactId: string; type: string; description: string }): Promise<void> {
-    await http.post('/api/relations', { botId, ...input })
+    await http.post('/littly/api/relations', { botId, ...input })
   },
 }
 
@@ -129,7 +129,7 @@ export interface MemoryPreview {
 
 export const memoryPreviewApi = {
   async list(botId: string, sender?: string): Promise<MemoryPreview[]> {
-    const out = await http.get<unknown>('/api/memories', { botId, sender })
+    const out = await http.get<unknown>('/littly/api/memory/records', { botId, sender })
     const rec = isRecord(out) ? out : {}
     return pickArray(rec, 'memories')
       .filter(isRecord)
@@ -196,7 +196,7 @@ export function profileSourceLabel(value: string): string {
 
 export const profileApi = {
   async list(personId: string): Promise<ProfileItem[]> {
-    const out = await http.get<unknown>('/littly/api/console/relations/profile', { personId })
+    const out = await http.get<unknown>('/littly/api/relations/profile', { personId })
     const rec = isRecord(out) ? out : {}
     const rows = pickArray(rec, 'items')
     return rows.map((raw) => {
@@ -218,11 +218,11 @@ export const profileApi = {
   },
   /** 记录一条新认识；attribute 用后端约定的键（nickname/likes/food/...）。 */
   async add(personId: string, attribute: string, value: string): Promise<void> {
-    await http.post('/littly/api/console/relations/profile', { personId, attribute, value, source: 'user_profile' })
+    await http.post('/littly/api/relations/profile', { personId, attribute, value, source: 'user_profile' })
   },
   /** correct 改值并转为确定；out_of_date 保留历史但不再使用；not_about_me 标记否认。 */
   async feedback(itemId: string, feedback: 'correct' | 'out_of_date' | 'not_about_me', value?: string): Promise<void> {
-    await http.post('/littly/api/console/relations/profile', { itemId, feedback, ...(value ? { value } : {}) })
+    await http.post('/littly/api/relations/profile', { itemId, feedback, ...(value ? { value } : {}) })
   },
 }
 
@@ -262,7 +262,7 @@ const toFocusPosition = (raw: unknown): FocusPosition => {
 
 export const focusApi = {
   async get(): Promise<FocusView> {
-    const out = await http.get<unknown>('/littly/api/console/relations/focus')
+    const out = await http.get<unknown>('/littly/api/relations/focus')
     const rec = isRecord(out) ? out : {}
     const primaryRaw = isRecord(rec.primary) ? rec.primary : {}
     return {
@@ -275,7 +275,7 @@ export const focusApi = {
     }
   },
   async act(personId: string, action: 'place' | 'release' | 'lock' | 'unlock', reason = ''): Promise<void> {
-    await http.post('/littly/api/console/relations/focus', { personId, action, reason })
+    await http.post('/littly/api/relations/focus', { personId, action, reason })
   },
 }
 
@@ -289,7 +289,7 @@ export interface HeartTrace {
 
 export const heartTraceApi = {
   async list(personId: string): Promise<HeartTrace[]> {
-    const out = await http.get<unknown>('/littly/api/console/relations/heart-trace', { personId })
+    const out = await http.get<unknown>('/littly/api/relations/heart-trace', { personId })
     const rec = isRecord(out) ? out : {}
     return pickArray(rec, 'traces').map((raw) => {
       const v = isRecord(raw) ? raw : {}
@@ -302,6 +302,6 @@ export const heartTraceApi = {
     }).filter((trace) => trace.id !== '')
   },
   async remove(id: string): Promise<void> {
-    await http.del('/littly/api/console/relations/heart-trace', { query: { id } })
+    await http.del('/littly/api/relations/heart-trace', { query: { id } })
   },
 }

@@ -712,7 +712,7 @@ write_chromium_wrapper() {
   cat >"$wrapper" <<EOF
 #!/bin/sh
 browser="${browser}"
-profile="\${MEMOH_DISPLAY_CHROMIUM_PROFILE:-/tmp/memoh-display-browser}"
+profile="\${MEMOH_DISPLAY_CHROMIUM_PROFILE:-/data/.memoh/browser-profile}"
 
 if [ "\$#" -eq 0 ]; then
   set -- about:blank

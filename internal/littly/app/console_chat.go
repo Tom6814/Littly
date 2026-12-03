@@ -17,6 +17,10 @@ import (
 func consoleMessage(m store.Message) map[string]any {
 	return map[string]any{"id": m.ID, "role": m.Role, "sender": m.PeopleID, "botId": "owner", "createdAt": m.At.Format(time.RFC3339Nano), "text": m.Content, "pieces": []map[string]any{{"type": "text", "text": m.Content}}, "channel": m.Channel}
 }
+
+func consoleRenderableMessage(m store.Message) bool {
+	return (m.Role == "user" || m.Role == "assistant") && !isScheduledControlText(m.Content)
+}
 func consoleScope(c echo.Context, m store.Message) bool {
 	if strings.HasPrefix(m.ConversationID, "call:") {
 		return false
@@ -55,13 +59,13 @@ func (h *Handler) consoleMessages(c echo.Context) error {
 	limit := consoleLimit(c, 200)
 	// The archive answers newest first; the console shows oldest first.
 	msgs := h.svc.archiveMessages(store.ArchiveQuery{
-		Until:   cutoff,
-		Limit:   limit*4 + 64,
+		Until:     cutoff,
+		Limit:     limit*4 + 64,
 		Ascending: false,
 	})
 	list := []store.Message{}
 	for _, m := range msgs {
-		if d.DeletedMessages[m.ID] || !consoleScope(c, m) {
+		if d.DeletedMessages[m.ID] || !consoleScope(c, m) || !consoleRenderableMessage(m) {
 			continue
 		}
 		if !cutoff.IsZero() && (m.At.After(cutoff) || (m.At.Equal(cutoff) && (beforeID == "" || m.ID >= beforeID))) {
@@ -136,12 +140,23 @@ func (h *Handler) consoleChat(c echo.Context, path string) error {
 				continue
 			}
 			m := latest[0]
+			if !consoleRenderableMessage(m) {
+				for _, candidate := range h.svc.archiveMessages(store.ArchiveQuery{ActorID: p.ID, Limit: 200}) {
+					if consoleRenderableMessage(candidate) && !d.DeletedMessages[candidate.ID] {
+						m = candidate
+						break
+					}
+				}
+				if !consoleRenderableMessage(m) {
+					continue
+				}
+			}
 			if d.DeletedMessages[m.ID] || !consoleScope(c, m) {
 				continue
 			}
 			count := 0
 			for _, n := range h.svc.archiveMessages(store.ArchiveQuery{ActorID: p.ID}) {
-				if !d.DeletedMessages[n.ID] {
+				if !d.DeletedMessages[n.ID] && consoleRenderableMessage(n) {
 					count++
 				}
 			}
@@ -334,10 +349,44 @@ func (h *Handler) consoleStream(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	seen := map[string]bool{}
-	initial := h.svc.archiveMessages(store.ArchiveQuery{Limit: 2000})
-	for _, m := range initial {
-		seen[m.ID] = true
+	// The archive sequence is the durable cursor. A reconnecting client sends
+	// Last-Event-ID (or ?after=) and receives exactly the messages written since,
+	// instead of relying on a growing in-memory window that silently drops
+	// anything beyond its last two hundred rows.
+	cursor := int64(0)
+	if raw := strings.TrimSpace(c.Request().Header.Get("Last-Event-ID")); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+			cursor = n
+		}
+	}
+	if raw := strings.TrimSpace(c.QueryParam("after")); raw != "" && cursor == 0 {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+			cursor = n
+		}
+	}
+	send := func(msgs []store.Message, st *store.State, deleted map[string]bool) bool {
+		for _, m := range msgs {
+			if deleted[m.ID] || !consoleScope(c, m) || !consoleRenderableMessage(m) {
+				continue
+			}
+			b, err := json.Marshal(consoleMessageState(m, st))
+			if err != nil {
+				return false
+			}
+			if _, err = fmt.Fprintf(res, "id: %d\nevent: message\ndata: %s\n\n", m.Seq, b); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+	if cursor > 0 {
+		st := h.svc.st.Snapshot()
+		d, _ := readConsole(&st)
+		msgs, next := h.consoleEventsAfter(cursor, 500)
+		if !send(msgs, &st, d.DeletedMessages) {
+			return nil
+		}
+		cursor = next
 	}
 	if _, err := fmt.Fprint(res, ": connected\n\n"); err != nil {
 		return nil
@@ -355,26 +404,29 @@ func (h *Handler) consoleStream(c echo.Context) error {
 			if err != nil {
 				return nil
 			}
-			for _, m := range h.svc.archiveMessages(store.ArchiveQuery{Limit: 200}) {
-				if seen[m.ID] {
-					continue
-				}
-				seen[m.ID] = true
-				if d.DeletedMessages[m.ID] || !consoleScope(c, m) {
-					continue
-				}
-				b, err := json.Marshal(consoleMessageState(m, &st))
-				if err != nil {
-					return nil
-				}
-				if _, err = fmt.Fprintf(res, "event: message\ndata: %s\n\n", b); err != nil {
-					return nil
-				}
+			msgs, next := h.consoleEventsAfter(cursor, 500)
+			if !send(msgs, &st, d.DeletedMessages) {
+				return nil
 			}
+			cursor = next
 			if _, err := fmt.Fprint(res, ": heartbeat\n\n"); err != nil {
 				return nil
 			}
 			flusher.Flush()
 		}
 	}
+}
+
+// consoleEventsAfter reads one page of source events after an archive cursor and
+// returns the cursor to use next. The cursor advances over filtered rows too, so
+// a deleted or out-of-scope message is not re-read on every tick.
+func (h *Handler) consoleEventsAfter(cursor int64, limit int) ([]store.Message, int64) {
+	msgs := h.svc.archiveMessages(store.ArchiveQuery{Ascending: true, AfterSeq: cursor, Limit: limit})
+	next := cursor
+	for _, m := range msgs {
+		if m.Seq > next {
+			next = m.Seq
+		}
+	}
+	return msgs, next
 }

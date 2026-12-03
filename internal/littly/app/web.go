@@ -4,10 +4,13 @@ import (
 	"context"
 	"embed"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,26 +41,78 @@ func (h *Handler) Register(e *echo.Echo) {
 	h.svc.Start()
 	g := e.Group("/littly")
 	g.GET("", func(c echo.Context) error { return c.Redirect(http.StatusFound, "/littly/") })
-	g.GET("/", func(c echo.Context) error {
-		b, err := webFS.ReadFile("web/index.html")
-		if err != nil {
-			return c.String(500, "ui missing")
+	// The product console is the Vue build in LITTLY_UI_DIST. Serving it here
+	// (not only in cmd/littly) is what lets the server entry be the one product:
+	// the same binary exposes the API and the pages a person actually uses.
+	if dir := strings.TrimSpace(os.Getenv("LITTLY_UI_DIST")); dir != "" {
+		g.Static("/assets", filepath.Join(dir, "assets"))
+		g.File("/shim.js", filepath.Join(dir, "shim.js"))
+		index := func(c echo.Context) error {
+			return c.File(filepath.Join(dir, "index.html"))
 		}
-		return c.Blob(200, "text/html; charset=utf-8", b)
-	})
-	g.GET("/app.js", func(c echo.Context) error {
-		b, _ := webFS.ReadFile("web/app.js")
-		return c.Blob(200, "text/javascript; charset=utf-8", b)
-	})
-	g.GET("/style.css", func(c echo.Context) error {
-		b, _ := webFS.ReadFile("web/style.css")
-		return c.Blob(200, "text/css; charset=utf-8", b)
-	})
+		g.GET("/", index)
+		g.GET("/*", func(c echo.Context) error {
+			rel := strings.TrimPrefix(c.Param("*"), "/")
+			if rel == "" || strings.HasPrefix(rel, "api/") {
+				return echo.ErrNotFound
+			}
+			// Deep links such as /littly/today are client routes; files keep
+			// their real 404 instead of being masked by the app shell.
+			if strings.Contains(filepath.Base(rel), ".") {
+				return echo.ErrNotFound
+			}
+			return index(c)
+		})
+	} else {
+		g.GET("/", func(c echo.Context) error {
+			b, err := webFS.ReadFile("web/index.html")
+			if err != nil {
+				return c.String(500, "ui missing")
+			}
+			return c.Blob(200, "text/html; charset=utf-8", b)
+		})
+		g.GET("/app.js", func(c echo.Context) error {
+			b, _ := webFS.ReadFile("web/app.js")
+			return c.Blob(200, "text/javascript; charset=utf-8", b)
+		})
+		g.GET("/style.css", func(c echo.Context) error {
+			b, _ := webFS.ReadFile("web/style.css")
+			return c.Blob(200, "text/css; charset=utf-8", b)
+		})
+	}
 	api := g.Group("/api")
 	api.Any("/wechat/*", h.wechatProxy)
 	api.GET("/audio/:name", h.BusinessAudio)
 	h.RegisterConsole(e)
 	api.GET("/health", h.health)
+	api.GET("/instance", h.instance)
+	api.GET("/host/approvals", h.hostApprovals)
+	api.GET("/host/mcp", h.hostMCPConnections)
+	api.POST("/host/approvals/:id", h.hostApprovals)
+	api.GET("/memory/dream/status", func(c echo.Context) error { return h.memoryDreamStatusHTTP(c, false) })
+	api.POST("/memory/staging/consolidate", func(c echo.Context) error { return h.memoryConsolidateHTTP(c, false) })
+	api.Any("/memory/records", h.memoryRecordsRoute)
+	api.Any("/memory/records/*", h.memoryRecordsRoute)
+	api.Any("/memory/:view", h.memoryIndexRoute)
+	api.Any("/memory/entries/:id", h.memoryEntryRoute)
+	api.Any("/memory/entries/:id/:action", h.memoryEntryRoute)
+	api.Any("/relations", func(c echo.Context) error { return h.relationsHTTP(c, false) })
+	api.Any("/relations/focus", func(c echo.Context) error { return h.focusHTTP(c, false) })
+	api.Any("/relations/profile", func(c echo.Context) error { return h.profileHTTP(c, false) })
+	api.Any("/relations/heart-trace", func(c echo.Context) error { return h.heartTracesHTTP(c, false) })
+	api.Any("/contacts", h.contactsRoute)
+	api.Any("/contacts/:id", h.contactsRoute)
+	api.GET("/stats/activity", h.activityStats)
+	api.Any("/settings/proactive", h.proactiveSettings)
+	api.Any("/scheduled-messages", h.scheduleRoute)
+	api.Any("/scheduled-messages/:id", h.scheduleRoute)
+	api.Any("/settings/ai", h.modelSettingsRoute)
+	api.Any("/onboarding", h.onboardingRoute)
+	api.Any("/onboarding/:action", h.onboardingRoute)
+	api.GET("/extensions", h.extensions)
+	api.POST("/extensions/:id", h.extensionToggle)
+	api.PUT("/extensions/:id/config", h.extensionConfig)
+	e.GET("/littly/api/ready", h.ready)
 	api.GET("/bootstrap", h.bootstrap)
 	api.GET("/config", h.getConfig)
 	api.PUT("/config", h.putConfig)
@@ -67,7 +122,20 @@ func (h *Handler) Register(e *echo.Echo) {
 	api.POST("/test-model", h.testModel)
 	api.GET("/memories", h.memories)
 	api.POST("/memories", h.memoriesCreate)
+	api.Any("/characters", h.characterRoute)
+	api.Any("/characters/:id", h.characterRoute)
+	api.GET("/characters/owner/export-png", h.characterExport)
+	api.POST("/characters/import-png", h.characterImport)
+	api.Any("/world-entries", h.worldbookRoute)
+	api.Any("/world-entries/:id", h.worldbookRoute)
+	api.GET("/persona-rules", h.personaRulesGet)
+	api.PUT("/persona-rules", h.personaRulesPut)
+	api.GET("/whispers", h.whispers)
+	api.DELETE("/whispers/:id", h.whisperDelete)
 	api.GET("/diaries", h.diaries)
+	api.GET("/diaries/:id", h.diary)
+	api.POST("/diaries/write", h.diaryWrite)
+	api.DELETE("/diaries/:id", h.diaryDelete)
 	api.GET("/people", h.people)
 	api.POST("/people", h.peopleCreate)
 	api.GET("/people/:id", h.person)
@@ -253,7 +321,76 @@ func (h *Handler) putConfig(c echo.Context) error {
 	return c.JSON(200, map[string]any{"ok": true, "config": h.svc.Config().Redacted()})
 }
 
+// ready is the orchestrator-facing probe. Core readiness means the storage is
+// writable; a missing model or channel is a degraded capability, not a reason
+// to fail the whole product.
+func (h *Handler) ready(c echo.Context) error {
+	health := h.svc.Health()
+	storage, _ := health["storage"].(map[string]any)
+	vaultOK, _ := storage["vault_ok"].(bool)
+	model, _ := health["model"].(string)
+	cfg := h.svc.Config()
+	degraded := []string{}
+	if model == "" {
+		degraded = append(degraded, "model")
+	}
+	if !vaultOK {
+		degraded = append(degraded, "storage")
+	}
+	channels := []string{}
+	for name, conn := range cfg.Channels.Connections {
+		if conn.Enabled {
+			channels = append(channels, name)
+			degraded = append(degraded, "channel:"+name)
+		}
+	}
+	sort.Strings(channels)
+	if cfg.Channels.SnowLuma.Enabled {
+		channels = append(channels, "snowluma")
+	}
+	if os.Getenv("LITTLY_BRIDGE_TOKEN") == "" {
+		degraded = append(degraded, "wechat_bridge")
+	}
+	state := h.svc.Store().Snapshot()
+	ready := vaultOK
+	return c.JSON(http.StatusOK, map[string]any{
+		"ready": ready,
+		"core": map[string]any{
+			"storage_ok": vaultOK, "heartbeat_running": health["heartbeat_running"],
+			"state_schema": state.Schema, "build": BuildInfo(),
+		},
+		"optional": map[string]any{
+			"model": model != "", "voice": os.Getenv("VOICE_TOKEN_SECRET") != "",
+			"wechat_bridge": os.Getenv("LITTLY_BRIDGE_TOKEN") != "", "channels": channels,
+		},
+		"degraded": degraded,
+	})
+}
+
 func (h *Handler) today(c echo.Context) error {
+	return c.JSON(200, h.todayPayload())
+}
+
+// todayPayload is the one answer to "what is she doing right now". Both the
+// native route and the console contract read it, so the two front doors cannot
+// drift into different versions of her day.
+// activeGoalViews exposes only what a reader needs to understand what she is
+// working on: no private rationale, just the goal, its next step and evidence
+// count.
+func activeGoalViews(st store.State) []map[string]any {
+	out := []map[string]any{}
+	for _, g := range tactiveGoals(&st, 5) {
+		out = append(out, map[string]any{
+			"id": g.ID, "title": g.Title, "status": g.Status, "progress": g.Progress,
+			"next_step": g.NextStep, "evidence_count": len(g.EvidenceArtifactIDs),
+			"evidence_ids": g.EvidenceArtifactIDs,
+			"updated_at":   g.UpdatedAt,
+		})
+	}
+	return out
+}
+
+func (h *Handler) todayPayload() map[string]any {
 	st := h.svc.Store().Snapshot()
 	p := h.svc.Person()
 	var activities []store.Activity
@@ -269,12 +406,54 @@ func (h *Handler) today(c echo.Context) error {
 		runs = append(runs, st.HeartbeatRuns[i])
 	}
 	msgs := h.svc.recentMessages("owner", 12)
-	return c.JSON(200, map[string]any{
+	// Artifacts the visible activities and goals actually point at. Only these
+	// are returned: the page should open real products, not advertise files it
+	// cannot resolve.
+	byID := map[string]store.Artifact{}
+	for _, a := range st.Artifacts {
+		byID[a.ID] = a
+	}
+	seen := map[string]bool{}
+	artifacts := []store.Artifact{}
+	add := func(ids []string) {
+		for _, id := range ids {
+			if seen[id] {
+				continue
+			}
+			if art, ok := byID[id]; ok {
+				seen[id] = true
+				artifacts = append(artifacts, art)
+			}
+		}
+	}
+	for _, a := range activities {
+		add(a.ArtifactIDs)
+	}
+	for _, g := range st.Goals {
+		if g.Status == "" || g.Status == "active" {
+			add(g.EvidenceArtifactIDs)
+		}
+	}
+	return map[string]any{
 		"person": p, "runtime": st.Runtime, "health": h.svc.Health(), "next_heartbeat": h.svc.nextHeartbeatInfo(),
-		"activities": activities, "events": events, "heartbeat_runs": runs, "messages": msgs,
-		"counts":    map[string]int{"memories": len(st.Memories), "people": len(st.People), "artifacts": len(st.Artifacts)},
-		"approvals": h.svc.ListApprovals(),
-	})
+		"activities": activities, "goals": activeGoalViews(st), "artifacts": artifacts,
+		"events": events, "heartbeat_runs": runs, "messages": msgs,
+		"counts":           map[string]int{"memories": len(st.Memories), "people": len(st.People), "artifacts": len(st.Artifacts)},
+		"approvals":        h.svc.ListApprovals(),
+		"approval_history": recentApprovalResults(st.Approvals, 10),
+	}
+}
+
+// Include executing and resolved approvals after refresh, even if the browser
+// lost the response. Pending items retain their separate decision controls.
+func recentApprovalResults(approvals []store.Approval, limit int) []store.Approval {
+	out := []store.Approval{}
+	for i := len(approvals) - 1; i >= 0 && len(out) < limit; i-- {
+		if approvals[i].Status != "pending" {
+			out = append(out, approvals[i])
+		}
+	}
+	return out
 }
 
 func (h *Handler) messages(c echo.Context) error {
@@ -350,15 +529,71 @@ func (h *Handler) memories(c echo.Context) error {
 }
 
 func (h *Handler) diaries(c echo.Context) error {
-	st := h.svc.Store().Snapshot()
-	out := make([]store.Diary, 0, len(st.Diaries))
-	for i := len(st.Diaries) - 1; i >= 0; i-- {
-		out = append(out, st.Diaries[i])
+	return c.JSON(200, map[string]any{"diaries": h.svc.diaries(0)})
+}
+
+func (h *Handler) whispers(c echo.Context) error {
+	limit, _ := strconv.Atoi(c.QueryParam("limit"))
+	before, _ := strconv.Atoi(c.QueryParam("before"))
+	page, err := h.svc.whisperPage(limit, before, c.QueryParam("q"))
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError).SetInternal(err)
 	}
-	if len(out) > 60 {
-		out = out[:60]
+	return c.JSON(http.StatusOK, page)
+}
+
+func (h *Handler) whisperDelete(c echo.Context) error {
+	id := c.Param("id")
+	if id == "" {
+		return echo.NewHTTPError(http.StatusNotFound, "whisper not found")
 	}
-	return c.JSON(200, map[string]any{"diaries": out})
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if c.Request().ContentLength > 0 {
+		_ = c.Bind(&body)
+	}
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		reason = "owner_deleted"
+	}
+	if err := h.svc.DeleteWhisper(id, reason); err != nil {
+		if errors.Is(err, ErrWhisperNotFound) {
+			return echo.NewHTTPError(http.StatusNotFound, "whisper not found")
+		}
+		return echo.NewHTTPError(http.StatusInternalServerError).SetInternal(err)
+	}
+	return c.JSON(http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handler) diary(c echo.Context) error {
+	view, ok := h.svc.diary(c.Param("id"))
+	if !ok {
+		return echo.NewHTTPError(http.StatusNotFound, "diary not found")
+	}
+	return c.JSON(200, map[string]any{"diary": view})
+}
+
+func (h *Handler) diaryWrite(c echo.Context) error {
+	already, err := h.svc.writeDiary(c.Request().Context())
+	if err == errNoModel {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "model is not configured")
+	}
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError).SetInternal(err)
+	}
+	return c.JSON(200, map[string]any{"alreadyWritten": already})
+}
+
+func (h *Handler) diaryDelete(c echo.Context) error {
+	ok, err := h.svc.deleteDiary(c.Param("id"))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return echo.NewHTTPError(http.StatusNotFound, "diary not found")
+	}
+	return c.JSON(200, map[string]any{"ok": true})
 }
 
 func (h *Handler) people(c echo.Context) error {
@@ -544,6 +779,13 @@ func (h *Handler) fileRaw(c echo.Context) error {
 	rel := c.QueryParam("path")
 	if rel == "" {
 		return c.JSON(400, map[string]string{"error": "path required"})
+	}
+	if h.svc.computer != nil {
+		data, err := h.svc.computer.Read(c.Request().Context(), rel, h.svc.Config().Workbench.MaxFileBytes)
+		if err != nil {
+			return jsonErr(c, 404, "read failed", err)
+		}
+		return c.Blob(200, mimeOf(rel), data)
 	}
 	full, err := h.svc.workspacePath(rel)
 	if err != nil {

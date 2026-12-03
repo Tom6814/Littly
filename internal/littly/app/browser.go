@@ -48,6 +48,9 @@ func (s *Service) Browse(ctx context.Context, rawURL string, screenshot bool) (m
 	if err := validateBrowserURL(ctx, rawURL, false); err != nil {
 		return nil, err
 	}
+	if s.hostTools != nil {
+		return s.browseHostWorkspace(ctx, rawURL, screenshot)
+	}
 	c, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cdp, cleanup, err := s.openBrowserTarget(c, true)
@@ -218,4 +221,41 @@ func (s *Service) BrowserStatus(ctx context.Context) map[string]any {
 	out["ok"] = resp.StatusCode == 200
 	out["version"] = string(b)
 	return out
+}
+
+// The workbench UI and the model share the host's persistent browser; server
+// mode must never open the standalone Chrome endpoint or temporary tabs.
+func (s *Service) browseHostWorkspace(ctx context.Context, rawURL string, screenshot bool) (map[string]any, error) {
+	call := func(tool string, args map[string]any) (map[string]any, error) {
+		request, _ := json.Marshal(map[string]any{"group": "browser", "action": "call", "tool": tool, "arguments": args})
+		text, err := s.hostTools.Execute(ctx, "host_runtime_tools", request, "interactive")
+		if err != nil {
+			return nil, err
+		}
+		var result map[string]any
+		if err := json.Unmarshal([]byte(text), &result); err != nil {
+			return nil, err
+		}
+		if failed, ok := result["isError"].(bool); ok && failed {
+			return nil, fmt.Errorf("workspace browser reported failure")
+		}
+		return result, nil
+	}
+	if _, err := call("browser_action", map[string]any{"action": "navigate", "url": rawURL}); err != nil {
+		return nil, err
+	}
+	observed, err := call("browser_observe", map[string]any{"observe": "get_content"})
+	if err != nil {
+		return nil, err
+	}
+	text, _ := observed["content"].(string)
+	out := map[string]any{"url": rawURL, "text": text, "workspace_mode": s.WorkbenchMode(), "persistent": true}
+	if screenshot {
+		result, err := call("browser_observe", map[string]any{"observe": "screenshot"})
+		if err != nil {
+			return nil, err
+		}
+		out["workspace_screenshot"] = result["path"]
+	}
+	return out, nil
 }

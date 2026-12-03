@@ -1,51 +1,21 @@
 <script setup lang="ts">
-/**
- * 「当前她」切换器（桌面侧栏 + 移动抽屉共用）。
- * 选择状态来自 stores/bots（模块级单例），页面与外壳始终同一份数据。
- */
+/** One persona per instance: display its identity without a fake selector. */
 import { computed, onMounted } from 'vue'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@felinic/ui'
+import { Button } from '@felinic/ui'
 import { Bot } from 'lucide-vue-next'
 import { useBots } from '@/stores/bots'
 
 const props = withDefaults(defineProps<{ collapsed?: boolean }>(), { collapsed: false })
-
 const bots = useBots()
-
-onMounted(() => {
-  void bots.bootstrap()
-})
-
-const currentBotId = computed(() => bots.state.currentBotId ?? '')
-
-function onChange(value: unknown): void {
-  if (typeof value === 'string' && value !== '') bots.setCurrent(value)
-}
+const name = computed(() => bots.currentBot.value?.name || (bots.state.loading ? '加载中…' : '角色未就绪'))
+onMounted(() => { void bots.bootstrap() })
 </script>
 
 <template>
-  <div class="px-2 pb-1">
-    <div v-if="!props.collapsed" class="px-2 pb-1 text-caption font-medium tracking-tight text-muted-foreground">
-      当前她
-    </div>
-    <Select :model-value="currentBotId" @update:model-value="onChange">
-      <SelectTrigger class="w-full" :class="props.collapsed ? 'justify-center px-2' : ''">
-        <span v-if="!props.collapsed" class="truncate">
-          <SelectValue :placeholder="bots.state.loading ? '加载中…' : '暂无 bot'" />
-        </span>
-        <Bot v-if="props.collapsed" />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem v-for="b in bots.state.bots" :key="b.id" :value="b.id">
-          {{ b.name }}
-        </SelectItem>
-      </SelectContent>
-    </Select>
+  <div class="px-2 pb-1" role="status" :aria-label="`当前实例角色：${name}`">
+    <p v-if="!props.collapsed" class="px-2 pb-1 text-caption text-muted-foreground">此实例的她</p>
+    <Bot v-if="props.collapsed" aria-hidden="true" />
+    <p v-else class="px-2 text-control font-medium text-foreground">{{ name }}</p>
+    <Button v-if="bots.state.error && !props.collapsed" variant="ghost" size="sm" @click="bots.refresh">重试加载角色</Button>
   </div>
 </template>

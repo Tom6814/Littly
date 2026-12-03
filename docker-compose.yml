@@ -43,7 +43,7 @@ services:
       - memoh-network
 
   migrate:
-    image: memohai/server:latest
+    image: ${LITTLY_IMAGE_PREFIX:-littly}/server:${LITTLY_RELEASE:?run scripts/littly-build.sh first}
     container_name: memoh-migrate
     entrypoint: ["/app/memoh-server", "migrate", "up"]
     volumes:
@@ -58,7 +58,7 @@ services:
 
   server:
     stop_grace_period: 45s
-    image: memohai/server:latest
+    image: ${LITTLY_IMAGE_PREFIX:-littly}/server:${LITTLY_RELEASE:?run scripts/littly-build.sh first}
     container_name: memoh-server
     privileged: true
     pid: host
@@ -79,9 +79,12 @@ services:
       https_proxy: "${https_proxy:-${HTTPS_PROXY:-}}"
       no_proxy: "${no_proxy:-${NO_PROXY:-127.0.0.1,localhost}},browser,littly-browser,postgres,pgvector,server,channel,web,migrate,webhook-tunnel,connect-it,memoh-postgres,memoh-pgvector,memoh-server,memoh-channel,memoh-web,memoh-migrate,memoh-webhook-tunnel,memoh-connect-it"
       MEMOH_INTERNAL_RPC_SHARED_SECRET: "${MEMOH_INTERNAL_RPC_SHARED_SECRET:?MEMOH_INTERNAL_RPC_SHARED_SECRET is required}"
+      LITTLY_PUBLIC_ORIGIN: "${LITTLY_PUBLIC_ORIGIN:-http://localhost:8082}"
+      LITTLY_ADMIN_TOKEN: "${LITTLY_ADMIN_TOKEN:-}"
+      LITTLY_BRIDGE_TOKEN: "${LITTLY_BRIDGE_TOKEN:-}"
       LITTLY_API_KEY: "${LITTLY_API_KEY:-}"
       LITTLY_DATA_DIR: "/opt/memoh/data/littly"
-      VOICE_TOKEN_SECRET: "${VOICE_TOKEN_SECRET:-littly-local-voice-secret}"
+      VOICE_TOKEN_SECRET: "${VOICE_TOKEN_SECRET:?VOICE_TOKEN_SECRET is required}"
       MEMOH_AGENT_CREDENTIALS_ENCRYPTION_KEY: "${MEMOH_AGENT_CREDENTIALS_ENCRYPTION_KEY:-}"
       MEMOH_INTERNAL_RPC_SERVER_TARGET: "server:9090"
       MEMOH_INTERNAL_RPC_CHANNEL_TARGET: "channel:9091"
@@ -105,9 +108,9 @@ services:
       retries: 20
       start_period: 40s
     ports:
-      - "8080:8080"
-      - "1455:8080"
-      - "${MEMOH_DISPLAY_WEBRTC_UDP_PORT:-${MEMOH_DISPLAY_WEBRTC_UDP_PORT_MIN:-30000}}:${MEMOH_DISPLAY_WEBRTC_UDP_PORT:-${MEMOH_DISPLAY_WEBRTC_UDP_PORT_MIN:-30000}}/udp"
+      - "${LITTLY_BIND_ADDR:-127.0.0.1}:8080:8080"
+      - "${LITTLY_BIND_ADDR:-127.0.0.1}:1455:8080"
+      - "${LITTLY_BIND_ADDR:-127.0.0.1}:${MEMOH_DISPLAY_WEBRTC_UDP_PORT:-${MEMOH_DISPLAY_WEBRTC_UDP_PORT_MIN:-30000}}:${MEMOH_DISPLAY_WEBRTC_UDP_PORT:-${MEMOH_DISPLAY_WEBRTC_UDP_PORT_MIN:-30000}}/udp"
     expose:
       - "9090"
     depends_on:
@@ -120,7 +123,7 @@ services:
       - memoh-network
 
   channel:
-    image: memohai/server:latest
+    image: ${LITTLY_IMAGE_PREFIX:-littly}/server:${LITTLY_RELEASE:?run scripts/littly-build.sh first}
     container_name: memoh-channel
     entrypoint: ["/app/memoh-channel", "serve"]
     extra_hosts:
@@ -133,9 +136,12 @@ services:
       https_proxy: "${https_proxy:-${HTTPS_PROXY:-}}"
       no_proxy: "${no_proxy:-${NO_PROXY:-127.0.0.1,localhost}},browser,littly-browser,postgres,server,channel,webhook-tunnel,memoh-postgres,memoh-server,memoh-channel,memoh-webhook-tunnel"
       MEMOH_INTERNAL_RPC_SHARED_SECRET: "${MEMOH_INTERNAL_RPC_SHARED_SECRET:?MEMOH_INTERNAL_RPC_SHARED_SECRET is required}"
+      LITTLY_PUBLIC_ORIGIN: "${LITTLY_PUBLIC_ORIGIN:-http://localhost:8082}"
+      LITTLY_ADMIN_TOKEN: "${LITTLY_ADMIN_TOKEN:-}"
+      LITTLY_BRIDGE_TOKEN: "${LITTLY_BRIDGE_TOKEN:-}"
       LITTLY_API_KEY: "${LITTLY_API_KEY:-}"
       LITTLY_DATA_DIR: "/opt/memoh/data/littly"
-      VOICE_TOKEN_SECRET: "${VOICE_TOKEN_SECRET:-littly-local-voice-secret}"
+      VOICE_TOKEN_SECRET: "${VOICE_TOKEN_SECRET:?VOICE_TOKEN_SECRET is required}"
       MEMOH_INTERNAL_RPC_SERVER_TARGET: "server:9090"
       MEMOH_INTERNAL_RPC_CHANNEL_TARGET: "channel:9091"
       MEMOH_WEBHOOK_TUNNEL_MODE: "${MEMOH_WEBHOOK_TUNNEL_MODE:-}"
@@ -209,7 +215,7 @@ services:
       https_proxy: "${https_proxy:-${HTTPS_PROXY:-}}"
       no_proxy: "${no_proxy:-${NO_PROXY:-127.0.0.1,localhost}},browser,littly-browser,postgres,server,connect-it,memoh-postgres,memoh-server,memoh-connect-it"
     ports:
-      - "${MEMOH_CONNECT_IT_PORT:-8421}:8421"
+      - "${LITTLY_BIND_ADDR:-127.0.0.1}:${MEMOH_CONNECT_IT_PORT:-8421}:8421"
     depends_on:
       postgres:
         condition: service_healthy
@@ -218,7 +224,7 @@ services:
       - memoh-network
 
   desktop:
-    image: memohai/desktop:latest
+    image: ${LITTLY_IMAGE_PREFIX:-littly}/desktop:${LITTLY_RELEASE:?run scripts/littly-build.sh first}
     container_name: littly-desktop
     security_opt:
       - seccomp=unconfined
@@ -230,11 +236,12 @@ services:
       - memoh-network
 
   voice-bridge:
-    image: memohai/voice-bridge:latest
+    image: ${LITTLY_IMAGE_PREFIX:-littly}/voice-bridge:${LITTLY_RELEASE:?run scripts/littly-build.sh first}
     container_name: littly-voice
     environment:
+      LITTLY_BRIDGE_TOKEN: "${LITTLY_BRIDGE_TOKEN:-}"
       LITTLY_CORE_URL: "http://memoh-server:8080"
-      VOICE_TOKEN_SECRET: "${VOICE_TOKEN_SECRET:-littly-local-voice-secret}"
+      VOICE_TOKEN_SECRET: "${VOICE_TOKEN_SECRET:?VOICE_TOKEN_SECRET is required}"
       DEEPGRAM_API_KEY: "${DEEPGRAM_API_KEY:-}"
       FISH_AUDIO_API_KEY: "${FISH_AUDIO_API_KEY:-}"
       FISH_AUDIO_MODEL: "${FISH_AUDIO_MODEL:-s2.1-pro-free}"
@@ -246,9 +253,10 @@ services:
       - memoh-network
 
   wechat-bridge:
-    image: memohai/wechat-bridge:latest
+    image: ${LITTLY_IMAGE_PREFIX:-littly}/wechat-bridge:${LITTLY_RELEASE:?run scripts/littly-build.sh first}
     container_name: littly-wechat
     environment:
+      LITTLY_BRIDGE_TOKEN: "${LITTLY_BRIDGE_TOKEN:-}"
       LITTLY_CORE_URL: "http://memoh-server:8080"
       BRIDGE_DATA: "/data/state.json"
       TZ: Asia/Shanghai
@@ -261,9 +269,9 @@ services:
       - memoh-network
 
   browser:
-    image: chromedp/headless-shell:latest
+    image: ${LITTLY_BROWSER_IMAGE:?set a pinned browser image digest}
     container_name: littly-browser
-    command: ["--user-data-dir=/data/profile"]
+    command: ["--user-data-dir=/data/profile", "--no-first-run", "--no-default-browser-check"]
     volumes:
       - browser_data:/data
     expose:
@@ -273,13 +281,13 @@ services:
       - memoh-network
 
   web:
-    image: memohai/web:latest
+    image: ${LITTLY_IMAGE_PREFIX:-littly}/web:${LITTLY_RELEASE:?run scripts/littly-build.sh first}
     container_name: memoh-web
     environment:
       MEMOH_SERVER_UPSTREAM: ${MEMOH_SERVER_UPSTREAM:-memoh-server:8080}
       MEMOH_CHANNEL_UPSTREAM: ${MEMOH_CHANNEL_UPSTREAM:-memoh-channel:8081}
     ports:
-      - "8082:8082"
+      - "${LITTLY_BIND_ADDR:-127.0.0.1}:8082:8082"
       # HTTPS + HTTP/2：h2 多路复用可避免多标签页的 SSE 长连接占满浏览器对单
       # origin 的 ~6 条 HTTP/1.1 连接、导致页面卡死（#822）。取消下面两处注释
       # 并放入证书后自动启用（自签 / mkcert / Let's Encrypt 均可）。

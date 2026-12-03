@@ -1,7 +1,12 @@
-# Littly UI only: the old Littly console is prebuilt into docker/littly-console.
-# The upstream Memoh web app is intentionally NOT built or served anymore.
-FROM nginx:alpine
-COPY docker/littly-console /usr/share/nginx/html/littly
+# syntax=docker/dockerfile:1
+# Compatibility entry point delegates to the canonical source build.
+FROM node:24.22.1-alpine AS builder
+WORKDIR /build
+RUN npm install -g pnpm@11.5.2
+COPY littly-ui/ ./
+RUN pnpm install --frozen-lockfile && pnpm build
+FROM nginx:1.28.2-alpine
+COPY --from=builder /build/dist /usr/share/nginx/html/littly
 ENV MEMOH_SERVER_UPSTREAM=memoh-server:8080 MEMOH_CHANNEL_UPSTREAM=memoh-channel:8081
 COPY docker/nginx.conf /etc/nginx/templates/default.conf.template
 COPY docker/nginx-app.conf /etc/nginx/templates/includes/memoh-app.conf.template

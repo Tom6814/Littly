@@ -47,6 +47,9 @@ func validateBrowserURL(ctx context.Context, raw string, authenticated bool) err
 // openBrowserTarget always starts blank: policy checks run before navigation.
 // Cleanup is registered before dialing, so failed handshakes cannot leak tabs.
 func (s *Service) openBrowserTarget(ctx context.Context, isolated ...bool) (*cdpConn, func(), error) {
+	if s.hostTools != nil {
+		return nil, nil, fmt.Errorf("server mode uses the persistent workspace browser through host_runtime_tools")
+	}
 	if len(isolated) > 0 && isolated[0] {
 		return s.openIsolatedBrowserTarget(ctx)
 	}

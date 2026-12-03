@@ -1,8 +1,8 @@
-# 05 · 记忆系统实现规格（Memory Vault）
+# 05 · 记忆系统实现规格（历史实现参考）
 
-> 状态：实现规格 v1.0（2026-11-07）· 依据 [03-DATA-MODEL.md](03-DATA-MODEL.md)（**schema 唯一基准**）与 [LIFE-ENGINE.md](LIFE-ENGINE.md) §4、§5.6。
-> 目标读者：实现者。读完应能独立实现 `internal/memoryvault/`、检索与 Dream。
-> 一句话：**Markdown 是她的自传，Postgres 只是索引；检索是"她想起来"，不是"全库搜索"。**
+> 状态：初代实现规格 v1.0（2026-11-07）。本文记录旧 vault、检索与 Dream 语义，只用于理解现有数据和兼容迁移；长期记忆目标以 [17-LONG-LIFE-MEMORY-DESIGN.md](17-LONG-LIFE-MEMORY-DESIGN.md) 为唯一架构规范。
+> 目标读者：维护和迁移旧实现的人。本文中与 17 冲突的存储权威、schema、权限或写入规则已被 17 替代，不得据此新建平行系统。
+> 历史设计的一句话：**Markdown 是她的自传，Postgres 只是索引；检索是“她想起来”，不是“全库搜索”。**
 
 ## 0. 不变量
 

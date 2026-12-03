@@ -11,7 +11,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useOnboardingStore } from '@/stores/onboarding'
 
 const routes: RouteRecordRaw[] = [
-  { path: '/', redirect: '/chat' },
+  { path: '/', redirect: '/today' },
   {
     path: '/login',
     name: 'login',
@@ -30,6 +30,9 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/pages/OnboardingPage.vue'),
     meta: { onboarding: true, title: '开始使用' },
   },
+
+  // 今天 —— 打开产品先看见她的生活，而不是先看见输入框。
+  { path: '/today', name: 'today', component: () => import('@/pages/TodayPage.vue'), meta: { title: '今天' } },
 
   // 对话
   { path: '/chat', name: 'chat', component: () => import('@/pages/ChatPage.vue'), meta: { title: '对话' } },
@@ -66,11 +69,11 @@ const routes: RouteRecordRaw[] = [
   // 系统
   { path: '/system/overview', name: 'system-overview', component: () => import('@/pages/system/OverviewPage.vue'), meta: { title: '概览' } },
   { path: '/system/settings', name: 'system-settings', component: () => import('@/pages/system/SettingsPage.vue'), meta: { title: '设置' } },
-  { path: '/system/plugins', name: 'system-plugins', component: () => import('@/pages/system/PluginsPage.vue'), meta: { title: '插件' } },
+  { path: '/system/plugins', name: 'system-plugins', component: () => import('@/pages/system/PluginsPage.vue'), meta: { title: '扩展' } },
   { path: '/system/mcp', name: 'system-mcp', component: () => import('@/pages/system/McpPage.vue'), meta: { title: 'MCP' } },
   { path: '/system/debug', name: 'system-debug', component: () => import('@/pages/system/DebugPage.vue'), meta: { title: '调试' } },
 
-  { path: '/:pathMatch(.*)*', redirect: '/chat' },
+  { path: '/:pathMatch(.*)*', redirect: '/today' },
 ]
 
 export const router = createRouter({
@@ -86,7 +89,7 @@ router.beforeEach(async (to) => {
 
   if (to.meta.public === true) {
     if (auth.state.user && (to.path === '/login' || to.path === '/register')) {
-      return { path: '/chat' }
+      return { path: '/today' }
     }
     return true
   }
@@ -100,7 +103,7 @@ router.beforeEach(async (to) => {
   // Instance configuration remains available before model onboarding completes,
   // so an unavailable provider never traps the administrator in the wizard.
   if (onboarding.state.completed && to.path === '/onboarding') {
-    return { path: '/chat' }
+    return { path: '/today' }
   }
   return true
 })

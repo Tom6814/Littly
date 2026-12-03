@@ -23,7 +23,7 @@ const (
 	displayGeometryEnv    = "MEMOH_DISPLAY_GEOMETRY"
 	displayBrowserURLEnv  = "MEMOH_DISPLAY_BROWSER_URL"
 	displayBrowserCDPPort = "9222"
-	displayBrowserProfile = "/tmp/memoh-display-browser"
+	displayBrowserProfile = "/data/.memoh/browser-profile"
 	toolkitXvncPath       = "/opt/memoh/toolkit/display/bin/Xvnc"
 	toolkitXkbcompPath    = "/opt/memoh/toolkit/display/bin/xkbcomp"
 	toolkitXsetrootPath   = "/opt/memoh/toolkit/display/bin/xsetroot"
@@ -539,6 +539,10 @@ func startDisplayBrowser(ctx context.Context, log *slog.Logger) {
 	if browserProcessRunning(false) {
 		stopBrowserProcesses(ctx)
 		_ = sleepWithContext(ctx, time.Second)
+	}
+	if err := os.MkdirAll(displayBrowserProfile, 0o700); err != nil {
+		log.ErrorContext(ctx, "create persistent browser profile", "err", err)
+		return
 	}
 	cleanupBrowserProfile(ctx, log)
 	url := strings.TrimSpace(os.Getenv(displayBrowserURLEnv))

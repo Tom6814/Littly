@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/felinics/memoh/internal/littly/config"
 	"github.com/felinics/memoh/internal/littly/store"
 	"github.com/labstack/echo/v4"
 )
@@ -322,192 +321,22 @@ func (s *Service) ConsoleWorldContext(text string) string {
 
 func (h *Handler) consoleCharacter() map[string]any {
 	cfg := h.svc.Config()
-	st := h.svc.st.Snapshot()
-	d, _ := readConsole(&st)
-	card := map[string]any{"spec": "chara_card_v2", "spec_version": "2.0", "name": cfg.Person.Name, "description": cfg.Person.Bio, "personality": cfg.Person.Self, "scenario": cfg.Person.Style, "first_mes": d.FirstMessage}
-	return map[string]any{"id": "owner", "name": cfg.Person.Name, "description": cfg.Person.Bio, "persona": cfg.Person.Self, "scenario": cfg.Person.Style, "firstMes": d.FirstMessage, "card": card, "createdAt": h.svc.Person().CreatedAt}
+	firstMessage := ""
+	if cfg.Person.FirstMessage != nil {
+		firstMessage = *cfg.Person.FirstMessage
+	}
+	card := map[string]any{"spec": "chara_card_v2", "spec_version": "2.0", "name": cfg.Person.Name, "description": cfg.Person.Bio, "personality": cfg.Person.Self, "scenario": cfg.Person.Style, "first_mes": firstMessage}
+	return map[string]any{"id": "owner", "name": cfg.Person.Name, "description": cfg.Person.Bio, "persona": cfg.Person.Self, "scenario": cfg.Person.Style, "firstMes": firstMessage, "card": card, "createdAt": h.svc.Person().CreatedAt}
 }
 func (h *Handler) consoleContent(c echo.Context, path string) error {
-	method := c.Request().Method
-	if path == "characters" && method == "GET" {
-		return consoleOK(c, map[string]any{"characters": []any{h.consoleCharacter()}})
+	if path == "characters" || strings.HasPrefix(path, "characters/") {
+		return h.characterHTTP(c, path, true)
 	}
-	if path == "characters/owner" {
-		if method == "GET" {
-			return consoleOK(c, map[string]any{"character": h.consoleCharacter()})
-		}
-		if method != "PATCH" && method != "PUT" {
-			return consoleError(501)
-		}
-		var body struct {
-			Name     *string        `json:"name"`
-			Card     map[string]any `json:"card"`
-			FirstMes *string        `json:"firstMes"`
-		}
-		if err := consoleBody(c, &body); err != nil {
-			return err
-		}
-		if body.Name != nil && strings.TrimSpace(*body.Name) == "" {
-			return consoleError(400)
-		}
-		err := h.svc.UpdateConfig(func(cfg *config.Config) {
-			if body.Name != nil {
-				cfg.Person.Name = *body.Name
-			}
-			if v, ok := body.Card["description"].(string); ok {
-				cfg.Person.Bio = v
-			}
-			if v, ok := body.Card["personality"].(string); ok {
-				cfg.Person.Self = v
-			}
-			if v, ok := body.Card["scenario"].(string); ok {
-				cfg.Person.Style = v
-			}
-		})
-		if err != nil {
-			return consoleInternal(err)
-		}
-		err = h.mutateConsole(func(d *consoleState, _ *store.State) error {
-			if body.FirstMes != nil {
-				d.FirstMessage = *body.FirstMes
-			}
-			if v, ok := body.Card["first_mes"].(string); ok {
-				d.FirstMessage = v
-			}
-			return nil
-		})
-		if err != nil {
-			return consoleInternal(err)
-		}
-		if err = h.svc.vault.WriteSelf(h.svc.Config().Person.Self); err != nil {
-			return consoleInternal(err)
-		}
-		return consoleOK(c, map[string]any{"character": h.consoleCharacter()})
+
+	if path == "world-entries" || strings.HasPrefix(path, "world-entries/") {
+		return h.worldbookHTTP(c, path, true)
 	}
-	if strings.HasPrefix(path, "characters") {
-		return consoleError(501)
-	}
-	if path == "world-entries" && method == "GET" {
-		st := h.svc.st.Snapshot()
-		d, err := readConsole(&st)
-		if err != nil {
-			return consoleInternal(err)
-		}
-		entries := append([]consoleWorldEntry(nil), d.WorldEntries...)
-		if entries == nil {
-			entries = []consoleWorldEntry{}
-		}
-		for i := range entries {
-			for _, key := range append(append([]string{}, entries[i].Keys...), entries[i].SecondKeys...) {
-				if _, invalid := consoleWorldKey(key, ""); invalid != "" {
-					entries[i].InvalidKeys = append(entries[i].InvalidKeys, key+": "+invalid)
-				}
-			}
-		}
-		sort.SliceStable(entries, func(i, j int) bool { return entries[i].Priority > entries[j].Priority })
-		last := h.svc.st.Snapshot().Meta["worldbook.last"]
-		return consoleOK(c, map[string]any{"entries": entries, "lastInjection": last, "limits": map[string]any{"maxEntries": 16, "maxChars": h.svc.Config().Memory.WorldbookMaxChars, "maxEntryChars": h.svc.Config().Memory.WorldbookMaxEntry}})
-	}
-	if path == "world-entries/test" && method == "POST" {
-		var body struct {
-			Text    string `json:"text"`
-			Current string `json:"current"`
-			Recent  string `json:"recent"`
-			Focus   string `json:"focus"`
-			Sample  *bool  `json:"sample"`
-		}
-		if err := consoleBody(c, &body); err != nil {
-			return err
-		}
-		current := strings.TrimSpace(body.Current)
-		if current == "" {
-			current = strings.TrimSpace(body.Text)
-		}
-		focus := strings.TrimSpace(body.Focus)
-		if focus == "" {
-			focus = current
-		}
-		sample := true
-		if body.Sample != nil {
-			sample = *body.Sample
-		}
-		decisions, before, after := h.svc.matchWorldEntries(worldScope{Current: current, Recent: body.Recent, Focus: focus}, sample)
-		matches := []map[string]any{}
-		matchedIDs := []string{}
-		injectedIDs := []string{}
-		for _, d := range decisions {
-			if d.KeywordMatched {
-				matches = append(matches, map[string]any{"id": d.ID, "comment": d.Comment, "hitKeys": d.HitKeys, "invalidKeys": d.InvalidKeys})
-				matchedIDs = append(matchedIDs, d.ID)
-			}
-			if d.Injected {
-				injectedIDs = append(injectedIDs, d.ID)
-			}
-		}
-		return consoleOK(c, map[string]any{
-			"matches": matches, "matchedIds": matchedIDs, "decisions": decisions,
-			"injectedIds": injectedIDs, "sampled": sample,
-			"beforeChars": len([]rune(before)), "afterChars": len([]rune(after)),
-		})
-	}
-	if path == "world-entries" && method == "POST" {
-		entry := consoleWorldEntry{ID: store.NewID("world"), BotID: "owner", Keys: []string{}, SecondKeys: []string{}, Logic: "AND_ANY", Probability: 85, Priority: 100, Position: "after", Enabled: true}
-		if err := consoleBody(c, &entry); err != nil {
-			return err
-		}
-		entry.ID = store.NewID("world")
-		entry.BotID = "owner"
-		if err := worldValidationError(entry, h.svc.Config().Memory.WorldbookMaxEntry); err != nil {
-			return echo.NewHTTPError(400, err.Error())
-		}
-		if err := h.mutateConsole(func(d *consoleState, _ *store.State) error {
-			d.WorldEntries = append(d.WorldEntries, entry)
-			return nil
-		}); err != nil {
-			return consoleInternal(err)
-		}
-		return consoleOK(c, map[string]any{"entry": entry})
-	}
-	if strings.HasPrefix(path, "world-entries/") {
-		id := strings.TrimPrefix(path, "world-entries/")
-		var patch map[string]any
-		if method == "PATCH" {
-			if err := consoleBody(c, &patch); err != nil {
-				return err
-			}
-		} else if method != "DELETE" {
-			return consoleError(405)
-		}
-		var out consoleWorldEntry
-		err := h.mutateConsole(func(d *consoleState, _ *store.State) error {
-			for i, e := range d.WorldEntries {
-				if e.ID != id {
-					continue
-				}
-				if method == "DELETE" {
-					out = e
-					d.WorldEntries = append(d.WorldEntries[:i], d.WorldEntries[i+1:]...)
-					return nil
-				}
-				if err := mergeConsole(&e, patch); err != nil {
-					return consoleError(400)
-				}
-				e.ID = id
-				e.BotID = "owner"
-				if err := worldValidationError(e, h.svc.Config().Memory.WorldbookMaxEntry); err != nil {
-					return echo.NewHTTPError(400, err.Error())
-				}
-				d.WorldEntries[i] = e
-				out = e
-				return nil
-			}
-			return consoleError(404)
-		})
-		if err != nil {
-			return err
-		}
-		return consoleOK(c, map[string]any{"entry": out})
-	}
+
 	return consoleError(501)
 }
 func validWorld(e consoleWorldEntry) bool {

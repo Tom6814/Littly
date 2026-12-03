@@ -78,7 +78,7 @@ browser_cdp_running() {
 }
 cleanup_browser_profile() {
   [ -n "$(browser_pids)" ] && return 0
-  rm -f /tmp/memoh-display-browser/SingletonLock /tmp/memoh-display-browser/SingletonSocket /tmp/memoh-display-browser/SingletonCookie
+  rm -f /data/.memoh/browser-profile/SingletonLock /data/.memoh/browser-profile/SingletonSocket /data/.memoh/browser-profile/SingletonCookie
 }
 stop_xvnc() {
   pids="$(xvnc_pids)"
@@ -346,7 +346,8 @@ if ! browser_cdp_running; then
     stop_browsers
   fi
   cleanup_browser_profile
-  GTK_A11Y=1 nohup "$BROWSER" --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run --no-default-browser-check --force-renderer-accessibility --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --remote-allow-origins='*' --user-data-dir=/tmp/memoh-display-browser about:blank >/tmp/memoh-browser.log 2>&1 &
+  mkdir -p /data/.memoh/browser-profile
+  GTK_A11Y=1 nohup "$BROWSER" --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run --no-default-browser-check --force-renderer-accessibility --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --remote-allow-origins='*' --user-data-dir=/data/.memoh/browser-profile about:blank >/tmp/memoh-browser.log 2>&1 &
 fi
 
 emit_complete

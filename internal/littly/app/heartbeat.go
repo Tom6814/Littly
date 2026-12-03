@@ -166,6 +166,11 @@ func (s *Service) runHeartbeat(kind, reason string) {
 	run.Summary = truncate(verdict.Summary, 300)
 	run.ModelTurns = 1
 	run.PrivateAccess = scope.PrivateUsed
+	if verdict.Notify && !proactiveNotificationsEnabled(s.Config()) {
+		verdict.Notify = false
+		run.Notify = &verdict.Notify
+		run.NotifySuppressed = true
+	}
 	if verdict.Notify && scope.PrivateUsed {
 		// ACL, not model self-restraint: a run that read private memories may
 		// not send its summary to anyone.

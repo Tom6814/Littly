@@ -96,14 +96,12 @@ func GenerateSystemSections(params SystemPromptParams) []SystemSection {
 		{ID: sectionIDTail, Kind: contextfrag.KindSystemPrompt, Priority: priorityTail, RetentionTier: contextfrag.RetentionRequired, Text: tail},
 	}
 
-	if memories := littlyagent.MemorySection(6); memories != "" {
-		sections = append(sections, SystemSection{
-			ID: "system.littly_memory", Kind: contextfrag.KindMemoryRecall,
-			Priority: priorityBody + 1, RetentionTier: contextfrag.RetentionOptional,
-			Text: memories,
-		})
-	}
-
+	// LITTLY: no memory is injected here. The native runtime has no viewer,
+	// audience or memory status on this path, so a "recent memories" block could
+	// only be built by ignoring disclosure rules — which is exactly how one
+	// contact's private material reaches another session. Littly's own turn
+	// context injects memories through the viewer-scoped retrieval; this
+	// runtime keeps only the fork-wide persona, which is not per-contact data.
 	if persona := littlyagent.SystemSection(); persona != "" {
 		// LITTLY: one fork-wide persona, injected into every native agent turn.
 		sections = append(sections, SystemSection{

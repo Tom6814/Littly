@@ -1,5 +1,5 @@
 /**
- * 记忆域 API（console-api routes-data.ts 的 /api/memories*）。
+ * 记忆域 API（console-api routes-data.ts 的 /littly/api/memory/records*）。
  *
  * 语义提醒：
  * - DELETE = 软删（淡忘池），POST /:id/restore 恢复；永不物理删除。
@@ -172,7 +172,7 @@ export interface ConsolidateResult {
 
 export const memoriesApi = {
   async list(botId: string, options: { sender?: string; includeDeleted?: boolean } = {}): Promise<Memory[]> {
-    const out = await http.get<unknown>('/api/memories', {
+    const out = await http.get<unknown>('/littly/api/memory/records', {
       botId,
       sender: options.sender,
       includeDeleted: options.includeDeleted === true ? 'true' : undefined,
@@ -183,26 +183,26 @@ export const memoriesApi = {
       .filter((m): m is Memory => m !== undefined)
   },
   async create(input: MemoryCreateInput): Promise<{ dupSkipped: boolean }> {
-    const out = await http.post<unknown>('/api/memories', input)
+    const out = await http.post<unknown>('/littly/api/memory/records', input)
     const rec = isRecord(out) ? out : {}
     return { dupSkipped: asBool(rec.dupSkipped) ?? false }
   },
   async update(id: string, patch: MemoryUpdateInput): Promise<void> {
-    await http.patch(`/api/memories/${encodeURIComponent(id)}`, patch)
+    await http.patch(`/littly/api/memory/records/${encodeURIComponent(id)}`, patch)
   },
   /** 软删 = 淡忘（进淡忘池，可恢复）。 */
   async forget(id: string): Promise<void> {
-    await http.del(`/api/memories/${encodeURIComponent(id)}`)
+    await http.del(`/littly/api/memory/records/${encodeURIComponent(id)}`)
   },
   async restore(id: string): Promise<void> {
-    await http.post(`/api/memories/${encodeURIComponent(id)}/restore`)
+    await http.post(`/littly/api/memory/records/${encodeURIComponent(id)}/restore`)
   },
   async explain(botId: string, id: string): Promise<MemoryExplain | undefined> {
-    const out = await http.get<unknown>(`/api/memories/${encodeURIComponent(id)}/explain`, { botId })
+    const out = await http.get<unknown>(`/littly/api/memory/records/${encodeURIComponent(id)}/explain`, { botId })
     return toExplain(out)
   },
   async consolidate(botId: string, sender: string, dryRun: boolean): Promise<ConsolidatePreview | ConsolidateResult> {
-    const out = await http.post<unknown>('/api/memories/consolidate', { botId, sender, dryRun })
+    const out = await http.post<unknown>('/littly/api/memory/records/consolidate', { botId, sender, dryRun })
     const rec = isRecord(out) ? out : {}
     if (asBool(rec.dryRun) === true) {
       return { pending: asNum(rec.pending) ?? 0, note: asStr(rec.note) ?? '' }

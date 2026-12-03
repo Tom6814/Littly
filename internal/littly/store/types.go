@@ -137,6 +137,7 @@ type Activity struct {
 	EndedAt     *time.Time `json:"ended_at,omitempty"`
 	Summary     string     `json:"summary"`
 	ArtifactIDs []string   `json:"artifact_ids"`
+	GoalID      string     `json:"goal_id,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
 }
@@ -156,7 +157,7 @@ type Approval struct {
 	ID         string     `json:"id"`
 	Command    string     `json:"command"`
 	Reason     string     `json:"reason"`
-	Status     string     `json:"status"` // pending|approved|denied|failed
+	Status     string     `json:"status"` // pending|executing|approved|denied|failed|unknown
 	Output     string     `json:"output,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
@@ -215,7 +216,7 @@ type Outbox struct {
 	DecisionID      string     `json:"decision_id,omitempty"`
 	DueAt           time.Time  `json:"due_at"`
 	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	Status          string     `json:"status"` // draft|queued|sending|sent|failed|cancelled|expired
+	Status          string     `json:"status"` // draft|queued|sending|sent|failed|unknown|cancelled|expired
 	Payload         string     `json:"payload"`
 	RefType         string     `json:"ref_type"`
 	RefID           string     `json:"ref_id"`
@@ -227,7 +228,10 @@ type Outbox struct {
 }
 
 type Message struct {
-	ID               string    `json:"id"`
+	ID string `json:"id"`
+	// Seq is the archive write order. Background passes use it as an
+	// incremental cursor so a long archive cannot hide newer sources.
+	Seq              int64     `json:"seq,omitempty"`
 	ConversationID   string    `json:"conversation_id"`
 	ConversationType string    `json:"conversation_type,omitempty"` // private|group|thread
 	Channel          string    `json:"channel"`
@@ -294,15 +298,37 @@ type Interest struct {
 }
 
 type Goal struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Detail    string    `json:"detail"`
-	Kind      string    `json:"kind"`
-	Status    string    `json:"status"`
-	Priority  int       `json:"priority"`
-	Progress  int       `json:"progress"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Detail   string `json:"detail"`
+	Kind     string `json:"kind"`
+	Status   string `json:"status"`
+	Priority int    `json:"priority"`
+	Progress int    `json:"progress"`
+	// NextStep is what she decided to do next. It is what makes tomorrow's
+	// activity a continuation instead of a fresh start.
+	NextStep string `json:"next_step,omitempty"`
+	// EvidenceArtifactIDs are the products that actually exist for this goal.
+	EvidenceArtifactIDs []string  `json:"evidence_artifact_ids,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+// Extension is the persisted enable/disable state of one host-provided
+// capability. Its identity and declared permissions live in code, not here, so
+// a state file cannot invent a capability the host did not ship.
+type RSSConfig struct {
+	MaxItems int `json:"max_items"`
+}
+
+type Extension struct {
+	RSS       *RSSConfig `json:"rss,omitempty"`
+	ID        string     `json:"id"`
+	Version   string     `json:"version"`
+	Enabled   bool       `json:"enabled"`
+	Failure   string     `json:"failure,omitempty"`
+	EnabledAt *time.Time `json:"enabled_at,omitempty"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 type Thread struct {
@@ -379,8 +405,11 @@ type State struct {
 	// bug where a value written during a mutation has a Go type and the same
 	// value after a reload has a JSON type.
 	RelationshipFocus []RelationshipFocus `json:"relationship_focus,omitempty"`
-	ProfileItems      []ProfileItem      `json:"profile_items,omitempty"`
-	HeartTraces       []HeartTrace       `json:"heart_traces,omitempty"`
-	InsightCards      []InsightCard      `json:"insight_cards,omitempty"`
-	Meta              map[string]any     `json:"meta,omitempty"`
+	ProfileItems      []ProfileItem       `json:"profile_items,omitempty"`
+	HeartTraces       []HeartTrace        `json:"heart_traces,omitempty"`
+	InsightCards      []InsightCard       `json:"insight_cards,omitempty"`
+	// Extensions are declared capabilities she can turn on or off. Only
+	// host-shipped extensions exist today; there is no third-party loader.
+	Extensions []Extension    `json:"extensions,omitempty"`
+	Meta       map[string]any `json:"meta,omitempty"`
 }

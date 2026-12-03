@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -58,9 +59,9 @@ type MemoryCommand struct {
 	Title string
 	Body  string
 
-	Domain    string
-	Kind      string
-	Assertion string
+	Domain     string
+	Kind       string
+	Assertion  string
 	Confidence float64
 	Importance int
 
@@ -108,10 +109,10 @@ type MemoryCommand struct {
 // MemoryReceipt is what the caller is told. A candidate acceptance is not a
 // permanent memory update, and a reinforcement is not a new record.
 type MemoryReceipt struct {
-	ResultKind     string `json:"result_kind"` // created|reinforced|revised|retired|skipped|rejected
-	MemoryID       string `json:"memory_id,omitempty"`
-	Revision       int    `json:"revision,omitempty"`
-	ReasonCode     string `json:"reason_code"`
+	ResultKind     string   `json:"result_kind"` // created|reinforced|revised|retired|skipped|rejected
+	MemoryID       string   `json:"memory_id,omitempty"`
+	Revision       int      `json:"revision,omitempty"`
+	ReasonCode     string   `json:"reason_code"`
 	DroppedSources []string `json:"dropped_sources,omitempty"`
 }
 
@@ -144,6 +145,15 @@ const (
 // only guards against a replayed call, so it is bounded: unbounded growth of a
 // replay table would be its own leak.
 const memoryRequestLog = 512
+
+// errMemoryRequestExists aborts a write when the request key was recorded by a
+// concurrent caller. The stored receipt is read back and returned instead.
+var errMemoryRequestExists = errors.New("memory request already recorded")
+
+// errMemoryRevisionConflict marks the in-mutation check that the record moved
+// on since the caller read it. Callers turn it into a skipped receipt, not a
+// transport error.
+var errMemoryRevisionConflict = errors.New(ReasonRevisionConflict)
 
 // SubmitMemory is the only way her cognition changes.
 func (s *Service) SubmitMemory(ctx context.Context, cmd MemoryCommand) (MemoryReceipt, error) {
@@ -204,16 +214,38 @@ func (s *Service) SubmitMemory(ctx context.Context, cmd MemoryCommand) (MemoryRe
 		return s.reinforceMemory(existing, cmd, dropped)
 	}
 
-	created, err := s.addMemory(m)
+	created, err := s.addMemoryHooked(m, func(st *store.State) error {
+		if cmd.RequestKey == "" {
+			return nil
+		}
+		log, _ := st.Meta["memory_requests"].(map[string]any)
+		if log != nil {
+			if _, exists := log[cmd.RequestKey]; exists {
+				return errMemoryRequestExists
+			}
+		}
+		// The hook runs after the memory was appended, so its final id and
+		// revision come from the state that is about to commit.
+		stored := st.Memories[len(st.Memories)-1]
+		entry := map[string]any{
+			"result_kind": string(MemoryCreated),
+			"memory_id":   stored.ID,
+			"revision":    stored.Version,
+			"reason_code": string(ReasonOK),
+			"seq":         s.Now().UnixNano(),
+		}
+		return writeMemoryRequestEntry(st, cmd.RequestKey, entry, memoryRequestLog)
+	})
+	if errors.Is(err, errMemoryRequestExists) {
+		return s.replayMemoryReceipt(cmd.RequestKey)
+	}
 	if err != nil {
 		return MemoryReceipt{}, err
 	}
-	receipt := MemoryReceipt{
+	return MemoryReceipt{
 		ResultKind: MemoryCreated, MemoryID: created.ID, Revision: created.Version,
 		ReasonCode: ReasonOK, DroppedSources: dropped,
-	}
-	s.rememberMemoryRequest(cmd.RequestKey, receipt)
-	return receipt, nil
+	}, nil
 }
 
 // RetireMemory takes one memory out of active recall without deleting it. The
@@ -243,13 +275,16 @@ func (s *Service) RetireMemory(ctx context.Context, id, reasonCode string) (Memo
 				continue
 			}
 			if st.Memories[i].Version != found.Version-1 {
-				return fmt.Errorf("%s", ReasonRevisionConflict)
+				return errMemoryRevisionConflict
 			}
 			st.Memories[i] = found
 			return nil
 		}
 		return fmt.Errorf("%s", ReasonTargetMissing)
 	}); err != nil {
+		if errors.Is(err, errMemoryRevisionConflict) {
+			return MemoryReceipt{ResultKind: MemorySkipped, MemoryID: found.ID, ReasonCode: ReasonRevisionConflict}, nil
+		}
 		return MemoryReceipt{}, err
 	}
 	return MemoryReceipt{
@@ -275,7 +310,7 @@ func (s *Service) reviseMemory(ctx context.Context, cmd MemoryCommand, m store.M
 	// needs to know to re-read and decide again. This is checked before the
 	// active check because a correct-then-superseded target is the common case.
 	if cmd.ExpectedRevision > 0 && old.Version != cmd.ExpectedRevision {
-		return MemoryReceipt{ResultKind: MemorySkipped, MemoryID: old.ID, Revision: old.Version, ReasonCode: ReasonRevisionConflict}, nil
+		return s.replayedOr(MemoryReceipt{ResultKind: MemorySkipped, MemoryID: old.ID, Revision: old.Version, ReasonCode: ReasonRevisionConflict}, cmd.RequestKey), nil
 	}
 	if !memoryActive(old) {
 		return MemoryReceipt{ResultKind: MemorySkipped, MemoryID: old.ID, Revision: old.Version, ReasonCode: ReasonTargetMissing}, nil
@@ -324,38 +359,49 @@ func (s *Service) reviseMemory(ctx context.Context, cmd MemoryCommand, m store.M
 	old.Version++
 	old.UpdatedAt = now
 
-	created, err := s.addMemory(m)
+	created, err := s.prepareMemory(m)
 	if err != nil {
 		return MemoryReceipt{}, err
 	}
 	old.SupersededBy = created.ID
-	if err := s.persistMemory(old, false, func(st *store.State) error {
-		for i := range st.Memories {
-			if st.Memories[i].ID != old.ID {
-				continue
-			}
-			st.Memories[i] = old
-			return nil
-		}
-		return fmt.Errorf("%s", ReasonTargetMissing)
-	}); err != nil {
-		// Do not leave a correction that points at nothing.
-		_ = s.persistMemory(created, true, func(st *store.State) error {
-			for i := range st.Memories {
-				if st.Memories[i].ID == created.ID {
-					st.Memories = append(st.Memories[:i], st.Memories[i+1:]...)
-					return nil
-				}
-			}
-			return nil
-		})
-		return MemoryReceipt{}, err
-	}
 	receipt := MemoryReceipt{
 		ResultKind: MemoryRevised, MemoryID: created.ID, Revision: created.Version,
 		ReasonCode: ReasonOK, DroppedSources: dropped,
 	}
-	s.rememberMemoryRequest(cmd.RequestKey, receipt)
+	// One write: the new revision, the superseded record and the request
+	// receipt either all appear or none does.
+	err = s.persistMemoryPair(created, old, func(st *store.State) error {
+		for _, existing := range st.Memories {
+			if existing.ID == created.ID {
+				return fmt.Errorf("memory already exists")
+			}
+		}
+		for i := range st.Memories {
+			if st.Memories[i].ID != old.ID {
+				continue
+			}
+			if st.Memories[i].Version != old.Version-1 {
+				return errMemoryRevisionConflict
+			}
+			st.Memories[i] = old
+			st.Memories = append(st.Memories, created)
+			s.st.AppendEvent(st, "memory", "更正："+created.Title, "", "", "")
+			return s.recordMemoryRequestInTx(st, cmd.RequestKey, receipt)
+		}
+		return fmt.Errorf("%s", ReasonTargetMissing)
+	})
+	if errors.Is(err, errMemoryRequestExists) {
+		return s.replayMemoryReceipt(cmd.RequestKey)
+	}
+	if errors.Is(err, errMemoryRevisionConflict) {
+		return s.replayedOr(MemoryReceipt{
+			ResultKind: MemorySkipped, MemoryID: old.ID, Revision: old.Version - 1,
+			ReasonCode: ReasonRevisionConflict,
+		}, cmd.RequestKey), nil
+	}
+	if err != nil {
+		return MemoryReceipt{}, err
+	}
 	return receipt, nil
 }
 
@@ -375,7 +421,7 @@ func (s *Service) reviseInPlace(ctx context.Context, cmd MemoryCommand, m store.
 		return MemoryReceipt{ResultKind: MemoryRejected, ReasonCode: ReasonTargetMissing}, nil
 	}
 	if cmd.ExpectedRevision > 0 && old.Version != cmd.ExpectedRevision {
-		return MemoryReceipt{ResultKind: MemorySkipped, MemoryID: old.ID, Revision: old.Version, ReasonCode: ReasonRevisionConflict}, nil
+		return s.replayedOr(MemoryReceipt{ResultKind: MemorySkipped, MemoryID: old.ID, Revision: old.Version, ReasonCode: ReasonRevisionConflict}, cmd.RequestKey), nil
 	}
 	if !memoryActive(old) {
 		return MemoryReceipt{ResultKind: MemorySkipped, MemoryID: old.ID, Revision: old.Version, ReasonCode: ReasonTargetMissing}, nil
@@ -393,26 +439,35 @@ func (s *Service) reviseInPlace(ctx context.Context, cmd MemoryCommand, m store.
 	next.RecordTime = nowUTC()
 	next.UpdatedAt = nowUTC()
 	next.Version = old.Version + 1
-	if err := s.persistMemory(next, false, func(st *store.State) error {
+	receipt := MemoryReceipt{
+		ResultKind: MemoryRevised, MemoryID: next.ID, Revision: next.Version,
+		ReasonCode: ReasonOK, DroppedSources: dropped,
+	}
+	err := s.persistMemory(next, false, func(st *store.State) error {
 		for i := range st.Memories {
 			if st.Memories[i].ID != next.ID {
 				continue
 			}
 			if st.Memories[i].Version != old.Version {
-				return fmt.Errorf("%s", ReasonRevisionConflict)
+				return errMemoryRevisionConflict
 			}
 			st.Memories[i] = next
-			return nil
+			return s.recordMemoryRequestInTx(st, cmd.RequestKey, receipt)
 		}
 		return fmt.Errorf("%s", ReasonTargetMissing)
-	}); err != nil {
+	})
+	if errors.Is(err, errMemoryRequestExists) {
+		return s.replayMemoryReceipt(cmd.RequestKey)
+	}
+	if errors.Is(err, errMemoryRevisionConflict) {
+		return s.replayedOr(MemoryReceipt{
+			ResultKind: MemorySkipped, MemoryID: receipt.MemoryID,
+			Revision: receipt.Revision, ReasonCode: ReasonRevisionConflict,
+		}, cmd.RequestKey), nil
+	}
+	if err != nil {
 		return MemoryReceipt{}, err
 	}
-	receipt := MemoryReceipt{
-		ResultKind: MemoryRevised, MemoryID: next.ID, Revision: next.Version,
-		ReasonCode: ReasonOK, DroppedSources: dropped,
-	}
-	s.rememberMemoryRequest(cmd.RequestKey, receipt)
 	return receipt, nil
 }
 
@@ -433,7 +488,15 @@ func (s *Service) reinforceMemory(existing store.Memory, cmd MemoryCommand, drop
 			ResultKind: MemoryAlreadyDone, MemoryID: existing.ID, Revision: existing.Version,
 			ReasonCode: ReasonKnownSource, DroppedSources: dropped,
 		}
-		s.rememberMemoryRequest(cmd.RequestKey, receipt)
+		err := s.st.Mutate(func(st *store.State) error {
+			return s.recordMemoryRequestInTx(st, cmd.RequestKey, receipt)
+		})
+		if errors.Is(err, errMemoryRequestExists) {
+			return s.replayMemoryReceipt(cmd.RequestKey)
+		}
+		if err != nil {
+			return MemoryReceipt{}, err
+		}
 		return receipt, nil
 	}
 	updated := existing
@@ -446,27 +509,60 @@ func (s *Service) reinforceMemory(existing store.Memory, cmd MemoryCommand, drop
 	}
 	updated.Version++
 	updated.UpdatedAt = nowUTC()
-	if err := s.persistMemory(updated, false, func(st *store.State) error {
+	receipt := MemoryReceipt{
+		ResultKind: MemoryReinforced, MemoryID: updated.ID, Revision: updated.Version,
+		ReasonCode: ReasonSameCognition, DroppedSources: dropped,
+	}
+	err := s.persistMemory(updated, false, func(st *store.State) error {
 		for i := range st.Memories {
 			if st.Memories[i].ID != updated.ID {
 				continue
 			}
 			if st.Memories[i].Version != existing.Version {
-				return fmt.Errorf("%s", ReasonRevisionConflict)
+				return errMemoryRevisionConflict
 			}
 			st.Memories[i] = updated
-			return nil
+			return s.recordMemoryRequestInTx(st, cmd.RequestKey, receipt)
 		}
 		return fmt.Errorf("%s", ReasonTargetMissing)
-	}); err != nil {
+	})
+	if errors.Is(err, errMemoryRequestExists) {
+		return s.replayMemoryReceipt(cmd.RequestKey)
+	}
+	if errors.Is(err, errMemoryRevisionConflict) {
+		return s.replayedOr(MemoryReceipt{
+			ResultKind: MemorySkipped, MemoryID: receipt.MemoryID,
+			Revision: receipt.Revision, ReasonCode: ReasonRevisionConflict,
+		}, cmd.RequestKey), nil
+	}
+	if err != nil {
 		return MemoryReceipt{}, err
 	}
-	receipt := MemoryReceipt{
-		ResultKind: MemoryReinforced, MemoryID: updated.ID, Revision: updated.Version,
-		ReasonCode: ReasonSameCognition, DroppedSources: dropped,
-	}
-	s.rememberMemoryRequest(cmd.RequestKey, receipt)
 	return receipt, nil
+}
+
+// replayedOr prefers the stored receipt when this request key already finished.
+// A stale revision that lost a race to its own retry is a replay, not a new
+// conflict, so callers see one stable answer.
+func (s *Service) replayedOr(receipt MemoryReceipt, key string) MemoryReceipt {
+	if key == "" {
+		return receipt
+	}
+	if prior, ok := s.lookupMemoryRequest(key); ok {
+		prior.ReasonCode = ReasonDuplicateRequest
+		return prior
+	}
+	return receipt
+}
+
+// replayMemoryReceipt returns the stored receipt for a replayed request, or a
+// duplicate rejection if the entry disappeared between the check and the write.
+func (s *Service) replayMemoryReceipt(key string) (MemoryReceipt, error) {
+	if prior, ok := s.lookupMemoryRequest(key); ok {
+		prior.ReasonCode = ReasonDuplicateRequest
+		return prior, nil
+	}
+	return MemoryReceipt{ResultKind: MemoryRejected, ReasonCode: ReasonDuplicateRequest}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -865,6 +961,69 @@ func sourceCoversVisibility(scope, visibility string) bool {
 // ---------------------------------------------------------------------------
 // Request idempotency
 // ---------------------------------------------------------------------------
+
+// recordMemoryRequestInTx writes the receipt inside the caller's mutation and
+// aborts it when the same request key was already recorded. The write and the
+// state change therefore commit together or not at all.
+func (s *Service) recordMemoryRequestInTx(st *store.State, key string, receipt MemoryReceipt) error {
+	if key == "" {
+		return nil
+	}
+	log, _ := st.Meta["memory_requests"].(map[string]any)
+	if log != nil {
+		if _, exists := log[key]; exists {
+			return errMemoryRequestExists
+		}
+	}
+	entry := map[string]any{
+		"result_kind": receipt.ResultKind,
+		"memory_id":   receipt.MemoryID,
+		"revision":    receipt.Revision,
+		"reason_code": receipt.ReasonCode,
+		"seq":         s.Now().UnixNano(),
+	}
+	return writeMemoryRequestEntry(st, key, entry, memoryRequestLog)
+}
+
+// writeMemoryRequestEntry stores a receipt inside an existing mutation. The log
+// is bounded; the oldest entries are dropped first.
+func writeMemoryRequestEntry(st *store.State, key string, entry map[string]any, limit int) error {
+	if key == "" {
+		return nil
+	}
+	log, _ := st.Meta["memory_requests"].(map[string]any)
+	if log == nil {
+		log = map[string]any{}
+	}
+	log[key] = entry
+	if len(log) > limit {
+		type pair struct {
+			key string
+			seq int64
+		}
+		all := make([]pair, 0, len(log))
+		for k, v := range log {
+			var seq int64
+			if m, ok := v.(map[string]any); ok {
+				switch f := m["seq"].(type) {
+				case float64:
+					seq = int64(f)
+				case int64:
+					seq = f
+				case int:
+					seq = int64(f)
+				}
+			}
+			all = append(all, pair{key: k, seq: seq})
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i].seq < all[j].seq })
+		for _, item := range all[:len(all)-limit] {
+			delete(log, item.key)
+		}
+	}
+	st.Meta["memory_requests"] = log
+	return nil
+}
 
 // lookupMemoryRequest returns the receipt recorded for a request key.
 func (s *Service) lookupMemoryRequest(key string) (MemoryReceipt, bool) {

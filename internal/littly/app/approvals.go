@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -77,38 +78,69 @@ func (s *Service) ListApprovals() []store.Approval {
 // timeout), or marks it denied. It is the only path that bypasses the brake.
 func (s *Service) ResolveApproval(ctx context.Context, id string, approve bool) (store.Approval, error) {
 	var a store.Approval
-	_ = s.st.View(func(st *store.State) error {
+	// Claim durably before executing. Concurrent approve/deny requests cannot
+	// both consume the same permission, even while the command is still running.
+	err := s.st.Mutate(func(st *store.State) error {
 		for i := range st.Approvals {
-			if st.Approvals[i].ID == id {
-				a = st.Approvals[i]
+			item := &st.Approvals[i]
+			if item.ID != id {
+				continue
 			}
+			if item.Status != "pending" {
+				return fmt.Errorf("approval already resolved or executing")
+			}
+			if approve {
+				item.Status = "executing"
+			} else {
+				now := s.Now()
+				item.Status = "denied"
+				item.ResolvedAt = &now
+				s.st.AppendEvent(st, "approval", "审批：denied", truncate(item.Command, 80), "", "")
+			}
+			a = *item
+			return nil
+		}
+		return fmt.Errorf("approval not found")
+	})
+	if err != nil || !approve {
+		return a, err
+	}
+	if !s.Config().Workbench.AllowShell {
+		a.Status = "failed"
+		a.Output = "shell is disabled (workbench.allow_shell=false)"
+		err = fmt.Errorf("shell is disabled")
+	} else {
+		var out string
+		out, err = s.executeTerminal(ctx, a.Command, 15)
+		a.Output = out
+		if err != nil {
+			a.Status = "failed"
+			a.Output += "\n" + err.Error()
+		} else {
+			a.Status = "approved"
+		}
+	}
+	now := s.Now()
+	a.ResolvedAt = &now
+	return a, errors.Join(err, s.saveApproval(a))
+}
+
+// An interrupted process may have already executed a claimed command. Preserve
+// that uncertainty on restart and never put it back in the approval queue.
+func (s *Service) recoverApprovals() error {
+	return s.st.Mutate(func(st *store.State) error {
+		for i := range st.Approvals {
+			a := &st.Approvals[i]
+			if a.Status != "executing" {
+				continue
+			}
+			now := s.Now()
+			a.Status = "unknown"
+			a.Output = "process stopped during execution; command outcome unknown; do not retry automatically"
+			a.ResolvedAt = &now
 		}
 		return nil
 	})
-	if a.ID == "" {
-		return a, fmt.Errorf("approval not found")
-	}
-	if a.Status != "pending" {
-		return a, fmt.Errorf("approval already resolved")
-	}
-	now := nowUTC()
-	if !approve {
-		a.Status = "denied"
-		a.ResolvedAt = &now
-		_ = s.saveApproval(a)
-		return a, nil
-	}
-	out, err := s.executeTerminal(ctx, a.Command, 15)
-	a.ResolvedAt = &now
-	if err != nil {
-		a.Status = "failed"
-		a.Output = err.Error()
-	} else {
-		a.Status = "approved"
-		a.Output = out
-	}
-	_ = s.saveApproval(a)
-	return a, err
 }
 
 func (s *Service) saveApproval(a store.Approval) error {

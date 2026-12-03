@@ -207,6 +207,9 @@ func (a *PGArchive) Events(ctx context.Context, q ArchiveQuery) ([]SourceEvent, 
 	if len(q.Kinds) > 0 {
 		sb.WriteString(" AND kind = ANY(" + arg(q.Kinds) + ")")
 	}
+	if q.AfterSeq > 0 {
+		sb.WriteString(" AND seq > " + arg(q.AfterSeq))
+	}
 	if !q.Since.IsZero() {
 		sb.WriteString(" AND recorded_at >= " + arg(q.Since))
 	}

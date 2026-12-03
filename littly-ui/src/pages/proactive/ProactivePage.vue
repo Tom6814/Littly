@@ -72,6 +72,9 @@ const cancelling = ref(false)
 
 const STATUS_LABEL: Record<string, string> = {
   pending: '待触发',
+  running: '处理中',
+  missed: '已错过时间窗口',
+  unknown: '结果未知',
   fired: '已发送',
   sent: '已发送',
   cancelled: '已取消',
@@ -323,7 +326,7 @@ onMounted(() => {
           />
           <SettingsRow
             label="允许主动"
-            description="总开关。关闭后她不会在非回复场景下主动开口。"
+            description="允许心跳结果主动通知你。关闭后她仍可在后台做事，正常回复和你预约的消息不受影响。"
           >
             <Switch
               :model-value="settings?.enabled ?? false"
@@ -334,7 +337,7 @@ onMounted(() => {
           </SettingsRow>
           <SettingsRow
             label="心声回响"
-            description="安静时她会想起你，按指数退避决定要不要开口；静默扫描不打扰。"
+            description="启用内部心跳唤醒；允许主动关闭时，心跳仍可继续，但不会主动发出通知。日常活动和夜间整理另有开关。"
           >
             <Switch
               :model-value="settings?.heartbeatEnabled ?? false"

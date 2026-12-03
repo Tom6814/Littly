@@ -193,7 +193,7 @@ func (s *Service) HandleChatWithOptions(ctx context.Context, content string, opt
 	}
 	if scheduled != nil {
 		if err := s.st.Mutate(func(st *store.State) error {
-			st.Outbox = append(st.Outbox, store.Outbox{ID: store.NewID("ob"), Kind: "reply", Channel: "web", PeopleID: owner.ID, ConversationRef: convID, DecisionID: decisionID, DueAt: due, Status: "queued", Payload: reply, RefType: "message", RefID: "", CreatedAt: now, UpdatedAt: now})
+			st.Outbox = append(st.Outbox, store.Outbox{ID: store.NewID("ob"), Kind: "reply", Channel: "web", PeopleID: owner.ID, ConversationRef: convID, DecisionID: decisionID, DueAt: due, Status: "queued", Payload: reply, RefType: "turn", RefID: handle.TurnID, CreatedAt: now, UpdatedAt: now})
 			s.st.AppendEvent(st, "reply", "稍后回复", decision.Reason, owner.ID, "")
 			return nil
 		}); err != nil {
@@ -356,8 +356,9 @@ func (s *Service) HandleChannelChatWithOptions(ctx context.Context, p store.Pers
 		return ChatResult{}, touchErr
 	}
 	decision := s.DecideReply(ctx, p, content, timeCtx)
+	decisionID := store.NewID("rd")
 	if err := s.st.Mutate(func(st *store.State) error {
-		st.ReplyDecisions = append(st.ReplyDecisions, store.ReplyDecision{ID: store.NewID("rd"), PeopleID: p.ID, Channel: channelType, InboundRef: handle.RequestEventID, ReceivedAt: now, Action: decision.Action, Reason: decision.Reason, DecidedAt: s.Now(), Factors: map[string]any{"channel": channelType}})
+		st.ReplyDecisions = append(st.ReplyDecisions, store.ReplyDecision{ID: decisionID, PeopleID: p.ID, Channel: channelType, InboundRef: handle.RequestEventID, ReceivedAt: now, Action: decision.Action, Reason: decision.Reason, DecidedAt: s.Now(), Factors: map[string]any{"channel": channelType}})
 		return nil
 	}); err != nil {
 		return ChatResult{}, err
@@ -397,7 +398,7 @@ func (s *Service) HandleChannelChatWithOptions(ctx context.Context, p store.Pers
 		}
 		due := now.Add(time.Duration(delay) * time.Second)
 		if err := s.st.Mutate(func(st *store.State) error {
-			st.Outbox = append(st.Outbox, store.Outbox{ID: store.NewID("ob"), Kind: "reply", Channel: channelType, PeopleID: p.ID, ConversationRef: convID, DueAt: due, Status: "queued", Payload: reply, CreatedAt: now, UpdatedAt: now})
+			st.Outbox = append(st.Outbox, store.Outbox{ID: store.NewID("ob"), Kind: "reply", Channel: channelType, PeopleID: p.ID, ConversationRef: convID, DecisionID: decisionID, DueAt: due, Status: "queued", Payload: reply, RefType: "turn", RefID: handle.TurnID, CreatedAt: now, UpdatedAt: now})
 			return nil
 		}); err != nil {
 			return ChatResult{}, err

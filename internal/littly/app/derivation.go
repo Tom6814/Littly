@@ -110,6 +110,9 @@ func (s *Service) invalidateMessages(ids []string, reason string) error {
 			delete(sources, id)
 		}
 		current.Meta["dream_sources"] = sources
+		// A revised source may sit behind the incremental scan cursor. Reset it
+		// so the next Dream pass can reach the edited message.
+		current.Meta["dream_scan_seq"] = int64(0)
 		stalePeople, _ := current.Meta["derived.stale.people"].(map[string]any)
 		if stalePeople == nil {
 			stalePeople = map[string]any{}

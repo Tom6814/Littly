@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -287,6 +288,23 @@ func channelConversationID(typ string, msg channel.InboundMessage) string {
 }
 
 // deliverChannel confirms delivery before callers mark an outbox entry sent.
+// errDeliveryUnavailable marks a message that never left this process: the
+// channel, recipient or credential was missing before any send attempt. The
+// platform cannot have it, so the outcome is "failed", not "unknown".
+var errDeliveryUnavailable = errors.New("delivery unavailable")
+
+func deliveryUnavailable(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", errDeliveryUnavailable, fmt.Sprintf(format, args...))
+}
+
+// errDeliveryTransient marks a channel that exists in configuration but is not
+// connected right now. Retrying later can succeed; a missing recipient cannot.
+var errDeliveryTransient = errors.New("delivery transient")
+
+func deliveryTransient(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", errDeliveryTransient, fmt.Sprintf(format, args...))
+}
+
 func (s *Service) deliverChannel(ctx context.Context, typ, peopleID, conversationRef, text string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -301,7 +319,7 @@ func (s *Service) deliverChannel(ctx context.Context, typ, peopleID, conversatio
 		var ext string
 		_ = s.st.View(func(st *store.State) error { ext = ownerIdentities(st)["wechat"]; return nil })
 		if strings.TrimSpace(ext) == "" {
-			return fmt.Errorf("wechat owner identity not bound")
+			return deliveryUnavailable("wechat owner identity not bound")
 		}
 		b, _ := json.Marshal(map[string]string{"to": ext, "text": text})
 		return s.wechatRequest(ctx, "/send", b)
@@ -318,7 +336,7 @@ func (s *Service) deliverChannel(ctx context.Context, typ, peopleID, conversatio
 		})
 	}
 	if !ok || p.Channel != typ || strings.TrimSpace(p.ExternalID) == "" {
-		return fmt.Errorf("channel recipient not found")
+		return deliveryUnavailable("channel recipient not found")
 	}
 	if typ == "wechat" {
 		b, _ := json.Marshal(map[string]string{"to": p.ExternalID, "text": text})
@@ -328,7 +346,7 @@ func (s *Service) deliverChannel(ctx context.Context, typ, peopleID, conversatio
 	rt := s.channels[typ]
 	s.mu.Unlock()
 	if rt == nil || rt.conn == nil || !rt.conn.Running() || rt.sender == nil {
-		return fmt.Errorf("channel unavailable")
+		return deliveryTransient("channel unavailable")
 	}
 	target := p.ExternalID
 	if conversationRef != "" {
@@ -349,7 +367,7 @@ func (s *Service) deliverChannel(ctx context.Context, typ, peopleID, conversatio
 func (s *Service) wechatRequest(ctx context.Context, path string, body []byte) error {
 	token := os.Getenv("LITTLY_BRIDGE_TOKEN")
 	if token == "" {
-		return fmt.Errorf("wechat bridge token missing")
+		return deliveryUnavailable("wechat bridge token missing")
 	}
 	base := strings.TrimRight(os.Getenv("LITTLY_WECHAT_URL"), "/")
 	if base == "" {

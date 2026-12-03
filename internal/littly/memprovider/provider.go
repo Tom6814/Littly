@@ -40,13 +40,15 @@ func littlyDir() string {
 }
 
 type memoryRow struct {
-	ID         string    `json:"id"`
-	Title      string    `json:"title"`
-	Body       string    `json:"body"`
-	Domain     string    `json:"domain"`
-	Visibility string    `json:"visibility"`
-	Importance int       `json:"importance"`
-	EventTime  time.Time `json:"event_time"`
+	ID                 string    `json:"id"`
+	Title              string    `json:"title"`
+	Body               string    `json:"body"`
+	Domain             string    `json:"domain"`
+	Visibility         string    `json:"visibility"`
+	VisibilityPeopleID string    `json:"visibility_people_id"`
+	Status             string    `json:"status"`
+	Importance         int       `json:"importance"`
+	EventTime          time.Time `json:"event_time"`
 }
 
 func (p *Provider) items(query string, limit int) []memprovider.MemoryItem {
@@ -66,7 +68,12 @@ func (p *Provider) items(query string, limit int) []memprovider.MemoryItem {
 	q := strings.ToLower(strings.TrimSpace(query))
 	var rows []memoryRow
 	for _, m := range st.Memories {
-		if m.Visibility == "private" {
+		// This fallback has no authenticated conversation viewer. Fail closed:
+		// only public active memories are safe to expose without one.
+		if m.Status != "" && m.Status != "active" {
+			continue
+		}
+		if m.Visibility != "" && m.Visibility != "public" {
 			continue
 		}
 		if q != "" && !strings.Contains(strings.ToLower(m.Title+" "+m.Body), q) {

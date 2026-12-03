@@ -3,7 +3,7 @@
  * 首次引导向导（5 步，全屏）：
  *   1 她是谁 → 2 模型连接（真实测试）→ 3 人格 → 4 给她账号（平台卡片，可跳过）→ 5 完成
  * 关键写操作都走后端：模型设置 /api/settings/ai、角色卡 /api/characters、
- * 完成态 /api/onboarding/complete（契约接口未就绪时本地降级，不阻塞流程）。
+ * 完成态由 /littly/api/onboarding/complete 持久保存；失败时保留当前步骤并显示原因。
  * 第 4 步「给她账号」把她的各平台账号接进来：
  *   微信/X 内联快速配置；Bilibili / Telegram / QQ / Discord 跳到 /channels/<x>?from=onboarding。
  */
@@ -434,26 +434,21 @@ const canNext = computed(() => {
   return true
 })
 
-function next(): void {
+async function next(): Promise<void> {
+  if (saving.value) return
   error.value = ''
   if (!canNext.value) {
     error.value = step.value === 1 ? '给「她」起一个名字再继续' : '请填写 Base URL、API Key 与模型名'
     return
   }
-  if (step.value === 1) {
-    void ensureCharacter()
-  }
-  if (step.value === 2) {
-    void saveModelSettings()
-  }
-  if (step.value === 3) {
-    void saveCharacter()
-  }
-  if (step.value === 5) {
-    void finish()
-    return
-  }
-  step.value += 1
+  if (step.value === 5) { await finish(); return }
+  if (step.value === 4) { step.value += 1; return }
+  saving.value = true
+  try {
+    const saved = step.value === 1 ? await ensureCharacter()
+      : step.value === 2 ? await saveModelSettings() : await saveCharacter()
+    if (saved) step.value += 1
+  } finally { saving.value = false }
 }
 
 function prev(): void {
@@ -476,22 +471,25 @@ function buildCard(): Record<string, unknown> {
   }
 }
 
-/** 步骤 1 → 2：先把「她是谁」落成一张角色卡，步骤 3 再补人格字段。 */
-async function ensureCharacter(): Promise<void> {
-  if (persona.cardId !== '') return
+/** 步骤 1 → 2：先更新单实例已有的角色卡，步骤 3 再补人格字段。 */
+async function ensureCharacter(): Promise<boolean> {
+  if (persona.cardId !== '') return true
   persona.characterName = about.name
   try {
-    const created = await charactersApi.create({ name: about.name, card: buildCard() })
-    if (created?.id) persona.cardId = created.id
+    await charactersApi.update('owner', { name: about.name, card: buildCard() })
+    persona.cardId = 'owner'
+    return true
   } catch (e) {
-    error.value = e instanceof ApiError ? `角色卡保存失败：${e.message}` : '角色卡保存失败'
+    error.value = e instanceof Error ? `角色卡保存失败：${e.message}` : '角色卡保存失败'
+    return false
   }
 }
 
-async function saveCharacter(): Promise<void> {
+async function saveCharacter(): Promise<boolean> {
   if (persona.cardId === '') {
-    await ensureCharacter()
-    return
+    const saved = await ensureCharacter()
+    if (saved) onboarding.markStep('persona', true)
+    return saved
   }
   try {
     await charactersApi.update(persona.cardId, {
@@ -499,29 +497,24 @@ async function saveCharacter(): Promise<void> {
       card: buildCard(),
     })
     onboarding.markStep('persona', true)
+    return true
   } catch (e) {
-    error.value = e instanceof ApiError ? `人格保存失败：${e.message}` : '人格保存失败'
+    error.value = e instanceof Error ? `人格保存失败：${e.message}` : '人格保存失败'
+    return false
   }
 }
 
-async function saveModelSettings(): Promise<void> {
-  saving.value = true
+async function saveModelSettings(): Promise<boolean> {
   try {
     await settingsApi.saveAi({
-      baseURL: model.baseUrl.trim(),
-      apiKey: model.apiKey.trim(),
-      chatModel: model.model.trim(),
+      baseURL: model.baseUrl.trim(), apiKey: model.apiKey.trim(), chatModel: model.model.trim(),
     })
     onboarding.markStep('model', true)
+    return true
   } catch (e) {
-    // 普通账号没有全局设置写权限：保留输入，明确告知而不是静默失败。
-    error.value =
-      e instanceof ApiError && e.status === 403
-        ? '当前账号没有写入全局设置的权限（需要管理员）。配置已保留，可稍后在「系统 → 设置」用管理员账号保存。'
-        : `模型设置保存失败：${e instanceof Error ? e.message : '未知错误'}`
-    onboarding.markStep('model', true)
-  } finally {
-    saving.value = false
+    error.value = `模型设置保存失败：${e instanceof Error ? e.message : '未知错误'}`
+    onboarding.markStep('model', false)
+    return false
   }
 }
 
@@ -676,7 +669,9 @@ async function finish(): Promise<void> {
   stopAccountPolls()
   try {
     await onboarding.complete()
-    await router.replace('/chat')
+    await router.replace('/today')
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '引导完成状态没有保存，请重试'
   } finally {
     saving.value = false
   }
@@ -731,11 +726,12 @@ function onPresetChange(e: Event): void {
       </div>
 
       <CalloutBanner v-if="error" tone="warning" :description="error" class="mb-6" />
+      <CalloutBanner v-else-if="onboarding.state.error" tone="destructive" :description="onboarding.state.error" />
 
       <!-- 步骤 1：她是谁 -->
       <div v-if="step === 1" class="space-y-6">
         <p class="text-control text-muted-foreground">
-          她是你接入的第一个角色。名字与称呼之后都能改。
+          她就是这个实例中的她。先起个名字，之后还可以在设置里修改。
         </p>
         <div class="space-y-4">
           <FieldStack label="她的名字" for="ob-name" help="会显示在侧边栏与对话里">
@@ -750,7 +746,7 @@ function onPresetChange(e: Event): void {
         </div>
         <div class="flex items-start gap-2 rounded-md bg-muted-soft p-3 text-label text-muted-foreground">
           <BookHeart class="mt-0.5 size-4 shrink-0" />
-          <span>她的记忆、聊天与人格都绑定在「当前她」上；之后可以在侧边栏切换。</span>
+          <span>她的记忆、聊天与人格都属于这个实例，关闭页面后也会保留。</span>
         </div>
       </div>
 
@@ -981,22 +977,22 @@ function onPresetChange(e: Event): void {
           </div>
         </div>
         <p class="text-label text-muted-foreground">
-          进入对话后可以直接和她说话；所有设置之后都能在左侧导航里调整。
+          完成后先看看她的今天，也可以进入对话和她说话；设置之后仍可调整。
         </p>
       </div>
     </main>
 
     <!-- 底部导航 -->
     <footer class="mx-auto flex w-full max-w-xl items-center justify-between gap-3 px-6 pb-10">
-      <Button variant="ghost" :disabled="step === 1" @click="prev">上一步</Button>
+      <Button variant="ghost" :disabled="step === 1 || saving" @click="prev">上一步</Button>
       <div class="flex items-center gap-2">
         <Button v-if="step === 4" variant="ghost" @click="skipAccounts">
           <SkipForward class="size-4" />
           暂时跳过
         </Button>
-        <Button :disabled="step !== 4 && step !== 5 ? !canNext : saving" @click="next">
+        <Button :disabled="saving || (step !== 4 && step !== 5 && !canNext)" @click="next">
           <Spinner v-if="saving" class="size-4" />
-          {{ step === 5 ? '进入对话' : '继续' }}
+          {{ step === 5 ? '进入今天' : '继续' }}
         </Button>
       </div>
     </footer>

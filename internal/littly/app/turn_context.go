@@ -71,7 +71,7 @@ func (s *Service) chatHistoryFor(personID, conversationID string, limit int) []l
 	remaining := 24000
 	for i := len(msgs) - 1; i >= 0 && len(selected) < limit; i-- {
 		m := msgs[i]
-		if console.DeletedMessages[m.ID] {
+		if console.DeletedMessages[m.ID] || isScheduledControlText(m.Content) {
 			continue
 		}
 		if !group && m.PeopleID != personID {
@@ -113,7 +113,7 @@ func (s *Service) recentConversationText(personID, conversationID string, turns 
 	selected := make([]store.Message, 0, turns)
 	for i := len(msgs) - 1; i >= 0 && len(selected) < turns; i-- {
 		m := msgs[i]
-		if m.ID == excludeID || console.DeletedMessages[m.ID] {
+		if m.ID == excludeID || console.DeletedMessages[m.ID] || isScheduledControlText(m.Content) {
 			continue
 		}
 		if !group && m.PeopleID != personID {
