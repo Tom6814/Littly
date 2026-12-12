@@ -202,6 +202,17 @@ Phase 0 完成的最低条件：
 - [ ] secrets 不进入 ACP prompt/log；
 - [ ] tool audit 能关联 corr_id。
 
+### 3.13 Work contract 与 change receipt
+
+对应 SPEC §2.4、§15.4。
+
+- [ ] Dream/Growth/ACP/插件长程任务启动前存在结构化 work contract：goal、inputs、output、constraints、done_when、budget、retry cap、escalation；
+- [ ] 超过 retry cap 或 budget 后 harness 停止重试并进入 escalation/aborted 状态；
+- [ ] 模型提出的高风险动作不会绕过 policy check 直接执行；
+- [ ] 完成/中止后 receipt 记录 context sources、policy/config version、model route、tools、verification evidence、retries、cost、artifact、rollback point/failure reason；
+- [ ] receipt 能通过 corr_id 关联 prompt/tool/delivery/job trace；
+- [ ] 私密原文不直接复制进 receipt，只存引用/hash/分级摘要。
+
 ---
 
 ## 4. 架构 fitness tests

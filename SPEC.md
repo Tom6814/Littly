@@ -1,6 +1,6 @@
 # Littly Life v3 规范（SPEC）
 
-状态：Draft v0.1  
+状态：Draft v0.2
 适用范围：`littly-v3` 重写及其后续维护  
 权威关系：本文件是 v3 行为的规范源；代码、测试和文档与本文件冲突时，先修代码或修订本文件，不允许长期分叉。
 
@@ -80,6 +80,14 @@ v3 不是“物理删除一切 Memoh”，而是“Littly 领域内核脱离 Mem
 - adapter MUST 隐藏在窄接口后；
 - 当替代实现达到 parity 后，adapter MAY 删除；
 - 新 Littly 内核代码 MUST NOT 依赖 Memoh 的多租户 bot/session/memory 概念。
+
+### §2.4 Harness 工程
+
+Littly v3 MUST 被设计为模型外面的 harness，而不是一组越来越长的提示词。Brain（模型推理）、Hands（工具/沙箱执行）、History（append-only 事实与审计记录）MUST 分离；模型可以提出动作，但只有 harness 能授权、执行、验证和记账。
+
+Dream、Growth、ACP、插件任务等会长程运行或产生外部副作用的工作单元 MUST 先收敛为有边界的工作契约，至少包含：目标、输入、预期产物、约束、完成条件、预算、重试上限和升级/中止路径。模型 MAY 决定如何修复局部失败；harness MUST 决定是否还允许下一次尝试。
+
+重要规则 SHOULD 同时以两种形式存在： agent 可读的指导，以及 agent 无法绕过的机械检查（测试、schema validator、权限 gate、architecture fitness check）。
 
 ---
 
@@ -515,6 +523,12 @@ Debug 页面 SHOULD 能离线读取文件/数据库，不要求目标进程存�
 
 Prompt 和记忆原文是高敏感数据。日志 MUST 分类、轮转、限制保留，不得默认导出或随备份分享给不可信对象。
 
+### §15.4 Change receipt
+
+每个长程或产生外部副作用的工作单元完成/中止后 MUST 留下一份紧凑 change receipt，并通过 `corr_id` 关联 trace。Receipt 至少记录：输入/上下文来源、policy/config 版本、模型路由、使用工具、验证证据、重试次数、成本、接受或拒绝的产物、rollback point 或失败原因。
+
+Receipt MUST NOT 用最终自然语言回答替代过程证据；敏感内容 SHOULD 以引用、hash 或分级摘要记录，而不是复制原文。
+
 ---
 
 ## §16 — 配置与模型路由
@@ -594,6 +608,10 @@ go test ./internal/littly/...
 ```
 
 新增行为 SHOULD 先补 SPEC 或测试，再写实现。禁止只改代码让规范腐化。
+
+### §18.4 失败必须升级系统
+
+发现重复故障、事故或 agent 绕边行为时，修复 SHOULD 同时升级一类 harness 防线：测试、architecture fitness check、schema validator、工具契约、权限 gate、预算/重试控制或 trace。只允许修补当前输出、不修补故障类别的修复 MUST NOT 被视为完成。
 
 ---
 
