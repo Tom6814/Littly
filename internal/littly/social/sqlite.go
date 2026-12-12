@@ -16,6 +16,8 @@ type Store interface {
 	BindAccount(ctx context.Context, account ChannelAccount) error
 	AccountByExternal(ctx context.Context, instanceID, channel, externalID string) (ChannelAccount, bool, error)
 	AccountsForPerson(ctx context.Context, instanceID, personID string) ([]ChannelAccount, error)
+	PutPresence(ctx context.Context, presence Presence) error
+	PresenceForConversation(ctx context.Context, instanceID, channel, conversationID string) ([]Presence, error)
 }
 
 type SQLiteStore struct {
@@ -68,6 +70,16 @@ func (s *SQLiteStore) migrate() error {
 			UNIQUE(instance_id, channel, external_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_v3_channel_accounts_person ON v3_channel_accounts(instance_id, person_id)`,
+		`CREATE TABLE IF NOT EXISTS v3_presence (
+			instance_id TEXT NOT NULL,
+			person_id TEXT NOT NULL,
+			channel TEXT NOT NULL,
+			conversation_id TEXT NOT NULL,
+			state TEXT NOT NULL,
+			last_active_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY(instance_id, person_id, channel, conversation_id)
+		)`,
 	}
 	for _, statement := range statements {
 		if _, err := s.db.Exec(statement); err != nil {
@@ -164,6 +176,45 @@ func (s *SQLiteStore) AccountsForPerson(ctx context.Context, instanceID, personI
 			return nil, err
 		}
 		out = append(out, account)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) PutPresence(ctx context.Context, presence Presence) error {
+	if err := ValidatePresence(presence); err != nil {
+		return err
+	}
+	if _, found, err := s.Person(ctx, presence.InstanceID, presence.PersonID); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("presence person %q does not exist", presence.PersonID)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_presence(instance_id,person_id,channel,conversation_id,state,last_active_at,updated_at)
+		VALUES (?,?,?,?,?,?,?)
+		ON CONFLICT(instance_id,person_id,channel,conversation_id) DO UPDATE SET state=excluded.state,
+		last_active_at=excluded.last_active_at,updated_at=excluded.updated_at`,
+		presence.InstanceID, presence.PersonID, presence.Channel, presence.ConversationID, presence.State,
+		unixNano(presence.LastActiveAt), unixNano(presence.UpdatedAt))
+	return err
+}
+
+func (s *SQLiteStore) PresenceForConversation(ctx context.Context, instanceID, channel, conversationID string) ([]Presence, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT instance_id,person_id,channel,conversation_id,state,last_active_at,updated_at
+		FROM v3_presence WHERE instance_id=? AND channel=? AND conversation_id=? ORDER BY updated_at DESC`, instanceID, channel, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Presence{}
+	for rows.Next() {
+		var presence Presence
+		var last, updated int64
+		if err := rows.Scan(&presence.InstanceID, &presence.PersonID, &presence.Channel, &presence.ConversationID, &presence.State, &last, &updated); err != nil {
+			return nil, err
+		}
+		presence.LastActiveAt = nanoTime(last)
+		presence.UpdatedAt = nanoTime(updated)
+		out = append(out, presence)
 	}
 	return out, rows.Err()
 }

@@ -45,6 +45,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v3/now", a.withAuth(a.handleNow))
 	mux.HandleFunc("POST /v3/people", a.withAuth(a.handlePutPerson))
 	mux.HandleFunc("POST /v3/accounts/bind", a.withAuth(a.handleBindAccount))
+	mux.HandleFunc("POST /v3/presence", a.withAuth(a.handlePutPresence))
 	mux.HandleFunc("GET /v3/channel/poll", a.withAuth(a.handleChannelPoll))
 	mux.HandleFunc("POST /v3/workspace", a.withAuth(a.handlePutWorkspace))
 	mux.HandleFunc("POST /v3/knowledge", a.withAuth(a.handlePutKnowledge))
@@ -385,6 +386,31 @@ func (a *API) handlePutWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, item)
+}
+
+type presenceAPIRequest struct {
+	PersonID       string `json:"person_id"`
+	Channel        string `json:"channel"`
+	ConversationID string `json:"conversation_id"`
+	State          string `json:"state"`
+}
+
+func (a *API) handlePutPresence(w http.ResponseWriter, r *http.Request) {
+	var input presenceAPIRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	now := a.runtime.Clock.Now()
+	presence := social.Presence{
+		InstanceID: "littly", PersonID: input.PersonID, Channel: input.Channel,
+		ConversationID: input.ConversationID, State: input.State, LastActiveAt: now, UpdatedAt: now,
+	}
+	if err := a.runtime.Social.PutPresence(r.Context(), presence); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, presence)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

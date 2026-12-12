@@ -53,6 +53,43 @@ func ValidatePerson(person Person) error {
 	return nil
 }
 
+const (
+	PresenceOnline  = "online"
+	PresenceTyping  = "typing"
+	PresenceAway    = "away"
+	PresenceOffline = "offline"
+)
+
+// Presence is edge-observed situation evidence. It is never a memory fact by
+// itself; it only helps describe who is currently here.
+type Presence struct {
+	InstanceID     string    `json:"instance_id"`
+	PersonID       string    `json:"person_id"`
+	Channel        string    `json:"channel"`
+	ConversationID string    `json:"conversation_id"`
+	State          string    `json:"state"`
+	LastActiveAt   time.Time `json:"last_active_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+func ValidatePresence(presence Presence) error {
+	if strings.TrimSpace(presence.InstanceID) == "" || strings.TrimSpace(presence.PersonID) == "" {
+		return fmt.Errorf("presence instance id and person id are required")
+	}
+	if strings.TrimSpace(presence.Channel) == "" || strings.TrimSpace(presence.ConversationID) == "" {
+		return fmt.Errorf("presence channel and conversation id are required")
+	}
+	switch presence.State {
+	case PresenceOnline, PresenceTyping, PresenceAway, PresenceOffline:
+	default:
+		return fmt.Errorf("presence state %q is invalid", presence.State)
+	}
+	if presence.UpdatedAt.IsZero() {
+		return fmt.Errorf("presence updated time is required")
+	}
+	return nil
+}
+
 type ChannelAccount struct {
 	ID             string
 	InstanceID     string

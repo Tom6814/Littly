@@ -36,6 +36,12 @@ type ToolSelector interface {
 	SelectTools(ctx context.Context, input IncomingMessage) []tools.Spec
 }
 
+// SituationProvider supplies current social/environment facts in already
+// experience-safe language. It is optional and must not expose operational noise.
+type SituationProvider interface {
+	Situation(ctx context.Context, input IncomingMessage) ([]string, error)
+}
+
 // ToolApprover decides whether a concrete high-risk call has already been
 // approved by the appropriate authority. Conversation never treats model
 // confidence as approval.
@@ -93,19 +99,20 @@ type ConversationResult struct {
 // uses the slow life loop only as an observer, and never lets a failed model
 // turn invent a memory.
 type ConversationService struct {
-	store          store.EventStore
-	model          ChatModel
-	prompts        PromptBuilder
-	recall         Recaller
-	toolExec       ToolExecutor
-	approver       ToolApprover
-	toolSpecs      []tools.Spec
-	toolSelector   ToolSelector
-	channel        Channel
-	clock          kernel.Clock
-	personaStore   persona.Store
-	knowledgeStore memory.ProjectionStore
-	config         ConversationConfig
+	store             store.EventStore
+	model             ChatModel
+	prompts           PromptBuilder
+	recall            Recaller
+	toolExec          ToolExecutor
+	approver          ToolApprover
+	toolSpecs         []tools.Spec
+	toolSelector      ToolSelector
+	channel           Channel
+	clock             kernel.Clock
+	personaStore      persona.Store
+	knowledgeStore    memory.ProjectionStore
+	situationProvider SituationProvider
+	config            ConversationConfig
 }
 
 func NewConversationService(
@@ -154,6 +161,10 @@ func (s *ConversationService) SetToolSelector(selector ToolSelector) {
 
 func (s *ConversationService) SetKnowledgeStore(knowledgeStore memory.ProjectionStore) {
 	s.knowledgeStore = knowledgeStore
+}
+
+func (s *ConversationService) SetSituationProvider(provider SituationProvider) {
+	s.situationProvider = provider
 }
 
 // SetSelfPublic updates the semi-static public self surface after an explicit,
@@ -276,6 +287,13 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 	situation := []string{}
 	if omittedHistory > 0 {
 		situation = append(situation, "这段对话更早的细节没有逐字展开；相关记忆仍可能被自然唤起。")
+	}
+	if s.situationProvider != nil {
+		items, err := s.situationProvider.Situation(ctx, requestInputForMessage(request))
+		if err != nil {
+			return ConversationResult{}, store.FailureContext, err.Error()
+		}
+		situation = append(situation, items...)
 	}
 	recallItems, err := s.recallMemory(ctx, request)
 	if err != nil {

@@ -46,3 +46,31 @@ func TestChannelAccountCannotBindMissingPerson(t *testing.T) {
 		t.Fatal("expected orphan binding rejection")
 	}
 }
+
+func TestPresenceRequiresKnownPersonAndScopesConversation(t *testing.T) {
+	store, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "presence.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)
+	if err := store.PutPresence(context.Background(), Presence{InstanceID: "littly", PersonID: "missing", Channel: "web", ConversationID: "local", State: PresenceOnline, UpdatedAt: now}); err == nil {
+		t.Fatal("presence accepted unknown person")
+	}
+	person := Person{ID: "owner", InstanceID: "littly", DisplayName: "Silver", Tier: TierIntimate, CreatedAt: now, UpdatedAt: now}
+	if err := store.PutPerson(context.Background(), person); err != nil {
+		t.Fatal(err)
+	}
+	presence := Presence{InstanceID: "littly", PersonID: "owner", Channel: "web", ConversationID: "local", State: PresenceTyping, LastActiveAt: now, UpdatedAt: now}
+	if err := store.PutPresence(context.Background(), presence); err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.PresenceForConversation(context.Background(), "littly", "web", "local")
+	if err != nil || len(items) != 1 || items[0].State != PresenceTyping {
+		t.Fatalf("presence wrong: %+v err=%v", items, err)
+	}
+	items, err = store.PresenceForConversation(context.Background(), "littly", "web", "other")
+	if err != nil || len(items) != 0 {
+		t.Fatalf("presence leaked across conversations: %+v err=%v", items, err)
+	}
+}

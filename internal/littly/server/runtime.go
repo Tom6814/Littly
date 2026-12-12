@@ -123,6 +123,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	conversation := brain.NewConversationService(events, model, brain.NewPromptBuilder(), recaller, executor, nil, registry.Specs(), channel, clock, conversationConfig)
 	conversation.SetPersonaStore(personaStore)
 	conversation.SetKnowledgeStore(projections)
+	conversation.SetSituationProvider(socialSituationProvider{social: socialStore, clock: clock})
 	proactive := brain.NewProactiveService(events, model, channel, clock, conversationConfig)
 	outbox := brain.NewOutbox(events, channel, clock)
 	activity := life.NewActivityController(clock, life.DefaultActivityConfig())
