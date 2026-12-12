@@ -58,7 +58,9 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/goals/status", a.withAuth(a.handleGoalStatus))
 	mux.HandleFunc("POST /v3/workspace", a.withAuth(a.handlePutWorkspace))
 	mux.HandleFunc("POST /v3/knowledge", a.withAuth(a.handlePutKnowledge))
+	mux.HandleFunc("GET /v3/acp/tasks", a.withAuth(a.handleACPTasks))
 	mux.HandleFunc("POST /v3/acp/tasks", a.withAuth(a.handleSubmitACP))
+	mux.HandleFunc("POST /v3/acp/tasks/run", a.withAuth(a.handleRunACP))
 	mux.HandleFunc("POST /v3/acp/tasks/approve", a.withAuth(a.handleApproveACP))
 	mux.HandleFunc("POST /v3/acp/tasks/step", a.withAuth(a.handleStepACP))
 	mux.HandleFunc("POST /v3/life/tick", a.withAuth(a.handleLifeTick))
@@ -374,6 +376,34 @@ type acpTaskAPIRequest struct {
 	Risk           string   `json:"risk"`
 	Approved       bool     `json:"approved"`
 	IdempotencyKey string   `json:"idempotency_key"`
+}
+
+func (a *API) handleACPTasks(w http.ResponseWriter, r *http.Request) {
+	contracts, err := a.runtime.Events.WorkContracts(r.Context(), store.WorkQuery{Kind: "acp_task", Limit: 30})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if contracts == nil {
+		contracts = []store.WorkContract{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": contracts})
+}
+
+func (a *API) handleRunACP(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil || strings.TrimSpace(input.TaskID) == "" {
+		writeError(w, http.StatusBadRequest, "task_id is required")
+		return
+	}
+	contract, result, err := a.runtime.RunACPPlannerStep(r.Context(), a.model, input.TaskID)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task": contract, "result": result})
 }
 
 func (a *API) handleSubmitACP(w http.ResponseWriter, r *http.Request) {

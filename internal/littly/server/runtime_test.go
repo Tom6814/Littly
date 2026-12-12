@@ -3,10 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/felinics/memoh/internal/littly/acp"
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/life"
@@ -252,5 +255,36 @@ func TestReviseEventTombstonesTruthAndStalesDerivedMemory(t *testing.T) {
 	}
 	if len(items) != 0 {
 		t.Fatalf("stale memory still recallable: %+v", items)
+	}
+}
+
+func TestACPPlannerStepWritesContractedArtifactInWorkspace(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"artifact_content":"# 面试准备\n\n先整理问题。","evidence":"drafted artifact"}`)
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: dir}, model, &captureChannel{}, kernel.NewVirtualClock(time.Date(2026, 3, 8, 20, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	contract, err := runtime.ACP.Submit(ctx, acp.TaskRequest{InstanceID: "littly", Goal: "整理面试准备", OutputArtifact: "interview-notes.md", DoneWhen: []string{"artifact exists"}, BudgetTokens: 10000, MaxSteps: 2, Risk: acp.RiskSandbox, IdempotencyKey: "acp-planner-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, result, err := runtime.RunACPPlannerStep(ctx, model, contract.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != store.WorkSucceeded || !result.Done || result.ArtifactRef != "interview-notes.md" {
+		t.Fatalf("acp planner result wrong: contract=%+v result=%+v", updated, result)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "acp-workspace", "interview-notes.md"))
+	if err != nil || !strings.Contains(string(content), "面试准备") {
+		t.Fatalf("artifact missing content=%q err=%v", content, err)
+	}
+	receipts, err := runtime.Events.WorkReceipts(ctx, contract.ID)
+	if err != nil || len(receipts) != 1 || receipts[0].CostTokens <= 0 {
+		t.Fatalf("acp receipt missing cost: %+v err=%v", receipts, err)
 	}
 }

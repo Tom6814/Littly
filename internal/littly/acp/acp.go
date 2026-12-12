@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/felinics/memoh/internal/littly/kernel"
@@ -199,6 +200,11 @@ func (c *Coordinator) Step(ctx context.Context, taskID string, action Action) (s
 	contract.Status = store.WorkRunning
 	contract.UpdatedAt = c.clock.Now()
 	result, execErr := c.executor.ExecuteStep(ctx, contract, action)
+	if raw := strings.TrimSpace(action.Parameters["planner_tokens"]); raw != "" {
+		if plannerTokens, parseErr := strconv.ParseInt(raw, 10, 64); parseErr == nil && plannerTokens > 0 {
+			result.Tokens += plannerTokens
+		}
+	}
 	now := c.clock.Now()
 	contract.UpdatedAt = now
 	contract.Metadata["tokens_used"] = metadataInt64(contract.Metadata, "tokens_used") + result.Tokens
