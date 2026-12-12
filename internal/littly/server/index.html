@@ -57,6 +57,19 @@
       <div id="bindStatus" class="status"></div>
     </details>
 
+
+    <details class="panel">
+      <summary>添加联系人 / 绑定渠道身份</summary>
+      <input id="personID" placeholder="person id，例如 alice">
+      <input id="personName" placeholder="称呼">
+      <select id="personTier"><option value="stranger">stranger</option><option value="acquaintance">acquaintance</option><option value="friend">friend</option><option value="intimate">intimate</option><option value="blocked">blocked</option><option value="archived">archived</option></select>
+      <input id="personChannel" placeholder="channel，例如 telegram">
+      <input id="personExternal" placeholder="external id">
+      <input id="personConversation" placeholder="conversation id">
+      <button id="savePerson">保存并绑定</button>
+      <div id="personStatus" class="status"></div>
+    </details>
+
     <details class="panel">
       <summary>给她一张纸 / 一个做法</summary>
       <select id="workspaceKind"><option value="note">纸条 note</option><option value="draft">草稿 draft</option><option value="skill">做法 skill</option></select>
@@ -112,6 +125,12 @@ const knowledgeSpan = document.getElementById('knowledgeSpan');
 const acpRisk = document.getElementById('acpRisk');
 const acpGoal = document.getElementById('acpGoal');
 const acpArtifact = document.getElementById('acpArtifact');
+const personID = document.getElementById('personID');
+const personName = document.getElementById('personName');
+const personTier = document.getElementById('personTier');
+const personChannel = document.getElementById('personChannel');
+const personExternal = document.getElementById('personExternal');
+const personConversation = document.getElementById('personConversation');
 tokenInput.value = localStorage.getItem('littly-owner-token') || '';
 let cursor = 0;
 let ownerReady = false;
@@ -238,6 +257,17 @@ document.getElementById('submitACP').addEventListener('click', async () => {
     setStatus('acpStatus', '已提交：' + (task.id || task.ID || 'task'));
     acpGoal.value = acpArtifact.value = '';
   } catch (err) { setStatus('acpStatus', friendlyError(err), true); }
+});
+document.getElementById('savePerson').addEventListener('click', async () => {
+  try {
+    const id = personID.value.trim();
+    await api('/v3/people', {id, display_name:personName.value.trim(), tier:personTier.value, important:personTier.value==='friend'||personTier.value==='intimate'});
+    if (personChannel.value.trim() && personExternal.value.trim()) {
+      await api('/v3/accounts/bind', {person_id:id, channel:personChannel.value.trim(), external_id:personExternal.value.trim(), conversation_id:personConversation.value.trim(), verified:true});
+    }
+    setStatus('personStatus', '已保存。');
+    personID.value = personName.value = personChannel.value = personExternal.value = personConversation.value = '';
+  } catch (err) { setStatus('personStatus', friendlyError(err), true); }
 });
 async function refreshGrowth() {
   try {

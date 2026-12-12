@@ -256,6 +256,9 @@ func (a *API) handleGrowthProposals(w http.ResponseWriter, r *http.Request) {
 	if proposals == nil {
 		proposals = []persona.GrowthProposal{}
 	}
+	for i := range proposals {
+		proposals[i].PrivateNotes = ""
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"proposals": proposals})
 }
 
@@ -285,6 +288,7 @@ func (a *API) handleApplyGrowth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	state.PrivateSelf = ""
 	writeJSON(w, http.StatusOK, state)
 }
 
