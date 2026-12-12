@@ -156,6 +156,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	proactive := brain.NewProactiveService(events, model, channel, clock, conversationConfig)
 	outbox := brain.NewOutbox(events, channel, clock)
 	activity := life.NewActivityController(clock, life.DefaultActivityConfig())
+	activity.RestoreLastUserActivity(latestUserActivity(context.Background(), events, config.InstanceID))
 	gate := life.NewInterruptGate(clock, 0.75, 3, life.QuietHours{Enabled: true, StartHour: 23, EndHour: 7})
 	budget := life.NewBudgetLedger(clock, 100000)
 	budget.Charge(backgroundTokensToday(context.Background(), events, config.InstanceID, clock))
@@ -456,6 +457,19 @@ func (a LLMAdapter) Chat(ctx context.Context, req brain.ChatRequest) (brain.Chat
 		})
 	}
 	return out, nil
+}
+
+func latestUserActivity(ctx context.Context, events store.EventStore, instanceID string) time.Time {
+	if events == nil {
+		return time.Time{}
+	}
+	items, err := events.CurrentEvents(ctx, store.EventQuery{
+		PersonID: instanceID, Roles: []string{"user"}, Kinds: []string{store.EventKindMessage}, Limit: 1, Ascending: false,
+	})
+	if err != nil || len(items) == 0 {
+		return time.Time{}
+	}
+	return items[0].OccurredAt
 }
 
 func deliveredProactiveMessagesToday(ctx context.Context, events store.EventStore, instanceID string, clock kernel.Clock) int {

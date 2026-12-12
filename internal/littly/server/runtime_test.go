@@ -9,6 +9,7 @@ import (
 
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/life"
 	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/store"
 )
@@ -124,5 +125,31 @@ func TestDeliveredProactiveMessagesTodayCountsOnlySuccessfulAttentionSpend(t *te
 	}
 	if got := deliveredProactiveMessagesToday(ctx, runtime.Events, "littly", runtime.Clock); got != 1 {
 		t.Fatalf("delivered proactive count=%d", got)
+	}
+}
+
+func TestRuntimeRestoresActivityLadderFromLatestUserMessage(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	clock := kernel.NewVirtualClock(time.Date(2026, 3, 8, 20, 0, 0, 0, time.UTC))
+	model := &brain.FakeChatModel{}
+	model.QueueText("我在。")
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: dir}, model, &captureChannel{}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runtime.HandleMessage(ctx, brain.IncomingMessage{RequestKey: "activity-restart", ConversationID: "local", Channel: "cli", ActorID: "owner", PeerID: "owner", Content: "你还在吗"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = runtime.Close()
+	clock.Advance(2 * time.Minute)
+	reopened, err := OpenRuntime(RuntimeConfig{DataDir: dir}, model, &captureChannel{}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.Activity.Current() != life.ActivityEngaged {
+		t.Fatalf("activity ladder not restored: %s", reopened.Activity.Current())
 	}
 }
