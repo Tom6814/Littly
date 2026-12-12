@@ -192,7 +192,8 @@ func (s *SQLiteStore) PutPresence(ctx context.Context, presence Presence) error 
 	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_presence(instance_id,person_id,channel,conversation_id,state,last_active_at,updated_at)
 		VALUES (?,?,?,?,?,?,?)
 		ON CONFLICT(instance_id,person_id,channel,conversation_id) DO UPDATE SET state=excluded.state,
-		last_active_at=excluded.last_active_at,updated_at=excluded.updated_at`,
+		last_active_at=excluded.last_active_at,updated_at=excluded.updated_at
+		WHERE v3_presence.last_active_at <= excluded.last_active_at`,
 		presence.InstanceID, presence.PersonID, presence.Channel, presence.ConversationID, presence.State,
 		unixNano(presence.LastActiveAt), unixNano(presence.UpdatedAt))
 	return err

@@ -91,6 +91,16 @@
 const log = document.getElementById('log');
 const text = document.getElementById('text');
 const tokenInput = document.getElementById('token');
+const workspaceKind = document.getElementById('workspaceKind');
+const workspaceTitle = document.getElementById('workspaceTitle');
+const workspaceBody = document.getElementById('workspaceBody');
+const knowledgeTitle = document.getElementById('knowledgeTitle');
+const knowledgeText = document.getElementById('knowledgeText');
+const knowledgeDoc = document.getElementById('knowledgeDoc');
+const knowledgeSpan = document.getElementById('knowledgeSpan');
+const acpRisk = document.getElementById('acpRisk');
+const acpGoal = document.getElementById('acpGoal');
+const acpArtifact = document.getElementById('acpArtifact');
 tokenInput.value = localStorage.getItem('littly-owner-token') || '';
 let cursor = 0;
 let ownerReady = false;
@@ -115,6 +125,11 @@ async function api(path, body) {
   if (!resp.ok) throw new Error(data.error || data.message || ('HTTP ' + resp.status));
   return data;
 }
+function friendlyError(err) {
+  const message = err && err.message ? err.message : String(err || '操作失败');
+  if (/required|must cite|invalid/i.test(message)) return '请把必填项填完整；内容要符合这项数据的边界。';
+  return message;
+}
 function setStatus(id, message, bad=false) {
   const el = document.getElementById(id);
   el.textContent = message;
@@ -129,13 +144,15 @@ async function refreshNow() {
 async function refreshOwner() {
   try {
     const data = await api('/v3/people');
-    ownerReady = (data.people || []).some(p => p.id === 'owner');
+    const hasPerson = (data.people || []).some(p => p.id === 'owner');
+    const binding = await api('/v3/accounts/lookup?channel=web&external_id=owner');
+    ownerReady = hasPerson && !!binding.found && binding.account && binding.account.verified === true;
     document.getElementById('presenceStatus').textContent = ownerReady ? 'owner 已绑定；网页会自动报告在线/输入/离开。' : 'owner 尚未绑定。';
   } catch { ownerReady = false; }
 }
 async function sendPresence(state) {
   if (!ownerReady) return;
-  try { await api('/v3/presence', {person_id:'owner', channel:'web', conversation_id:'local', state}); } catch {}
+  try { await api('/v3/presence', {person_id:'owner', channel:'web', conversation_id:'local', state, last_active_at:new Date().toISOString()}); } catch {}
 }
 async function poll() {
   try {
@@ -168,21 +185,21 @@ document.getElementById('bindOwner').addEventListener('click', async () => {
     ownerReady = true;
     setStatus('bindStatus', '已绑定。');
     sendPresence('online');
-  } catch (err) { setStatus('bindStatus', err.message, true); }
+  } catch (err) { setStatus('bindStatus', friendlyError(err), true); }
 });
 document.getElementById('saveWorkspace').addEventListener('click', async () => {
   try {
     await api('/v3/workspace', {kind:workspaceKind.value, title:workspaceTitle.value.trim(), body:workspaceBody.value.trim()});
     setStatus('workspaceStatus', '已保存。');
     workspaceTitle.value = workspaceBody.value = '';
-  } catch (err) { setStatus('workspaceStatus', err.message, true); }
+  } catch (err) { setStatus('workspaceStatus', friendlyError(err), true); }
 });
 document.getElementById('saveKnowledge').addEventListener('click', async () => {
   try {
     await api('/v3/knowledge', {title:knowledgeTitle.value.trim(), text:knowledgeText.value.trim(), origin:'document', document_id:knowledgeDoc.value.trim(), span:knowledgeSpan.value.trim(), audience_scope:'dyad_private', audience_people_ids:['owner'], audience_conversation_id:'local'});
     setStatus('knowledgeStatus', '已保存。');
     knowledgeTitle.value = knowledgeText.value = knowledgeDoc.value = knowledgeSpan.value = '';
-  } catch (err) { setStatus('knowledgeStatus', err.message, true); }
+  } catch (err) { setStatus('knowledgeStatus', friendlyError(err), true); }
 });
 document.getElementById('submitACP').addEventListener('click', async () => {
   try {
@@ -190,14 +207,15 @@ document.getElementById('submitACP').addEventListener('click', async () => {
     const task = await api('/v3/acp/tasks', {goal:acpGoal.value.trim(), output_artifact:acpArtifact.value.trim(), done_when:['产出文件存在且内容非空'], budget_tokens:4000, max_steps:4, risk, approved:risk==='sandbox', idempotency_key:crypto.randomUUID()});
     setStatus('acpStatus', '已提交：' + (task.id || task.ID || 'task'));
     acpGoal.value = acpArtifact.value = '';
-  } catch (err) { setStatus('acpStatus', err.message, true); }
+  } catch (err) { setStatus('acpStatus', friendlyError(err), true); }
 });
 document.addEventListener('visibilitychange', () => sendPresence(document.hidden ? 'away' : 'online'));
-window.addEventListener('beforeunload', () => {
+function sendOffline() {
   if (!ownerReady) return;
-  const token = tokenInput.value.trim();
-  fetch('/v3/presence', {method:'POST', keepalive:true, headers:headers(), body:JSON.stringify({person_id:'owner',channel:'web',conversation_id:'local',state:'offline'})}).catch(()=>{});
-});
+  fetch('/v3/presence', {method:'POST', keepalive:true, headers:headers(), body:JSON.stringify({person_id:'owner',channel:'web',conversation_id:'local',state:'offline',last_active_at:new Date().toISOString()})}).catch(()=>{});
+}
+window.addEventListener('pagehide', sendOffline);
+window.addEventListener('beforeunload', sendOffline);
 refreshNow(); refreshOwner().then(() => sendPresence('online')); poll();
 setInterval(refreshNow, 10000); setInterval(refreshOwner, 30000); setInterval(poll, 2000);
 </script>

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/felinics/memoh/internal/littly/acp"
 	"github.com/felinics/memoh/internal/littly/brain"
@@ -46,6 +47,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/people", a.withAuth(a.handlePutPerson))
 	mux.HandleFunc("GET /v3/people", a.withAuth(a.handlePeople))
 	mux.HandleFunc("POST /v3/accounts/bind", a.withAuth(a.handleBindAccount))
+	mux.HandleFunc("GET /v3/accounts/lookup", a.withAuth(a.handleLookupAccount))
 	mux.HandleFunc("POST /v3/presence", a.withAuth(a.handlePutPresence))
 	mux.HandleFunc("GET /v3/channel/poll", a.withAuth(a.handleChannelPoll))
 	mux.HandleFunc("POST /v3/workspace", a.withAuth(a.handlePutWorkspace))
@@ -175,6 +177,21 @@ func (a *API) handleBindAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, account)
+}
+
+func (a *API) handleLookupAccount(w http.ResponseWriter, r *http.Request) {
+	channel := r.URL.Query().Get("channel")
+	externalID := r.URL.Query().Get("external_id")
+	account, found, err := a.runtime.Social.AccountByExternal(r.Context(), "littly", channel, externalID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusOK, map[string]any{"found": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"found": true, "account": account})
 }
 
 func (a *API) handleNow(w http.ResponseWriter, r *http.Request) {
@@ -405,10 +422,11 @@ func (a *API) handlePutWorkspace(w http.ResponseWriter, r *http.Request) {
 }
 
 type presenceAPIRequest struct {
-	PersonID       string `json:"person_id"`
-	Channel        string `json:"channel"`
-	ConversationID string `json:"conversation_id"`
-	State          string `json:"state"`
+	PersonID       string    `json:"person_id"`
+	Channel        string    `json:"channel"`
+	ConversationID string    `json:"conversation_id"`
+	State          string    `json:"state"`
+	LastActiveAt   time.Time `json:"last_active_at"`
 }
 
 func (a *API) handlePutPresence(w http.ResponseWriter, r *http.Request) {
@@ -418,9 +436,13 @@ func (a *API) handlePutPresence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.runtime.Clock.Now()
+	observedAt := input.LastActiveAt
+	if observedAt.IsZero() {
+		observedAt = now
+	}
 	presence := social.Presence{
 		InstanceID: "littly", PersonID: input.PersonID, Channel: input.Channel,
-		ConversationID: input.ConversationID, State: input.State, LastActiveAt: now, UpdatedAt: now,
+		ConversationID: input.ConversationID, State: input.State, LastActiveAt: observedAt, UpdatedAt: now,
 	}
 	if err := a.runtime.Social.PutPresence(r.Context(), presence); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

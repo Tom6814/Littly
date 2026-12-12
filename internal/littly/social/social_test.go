@@ -73,4 +73,22 @@ func TestPresenceRequiresKnownPersonAndScopesConversation(t *testing.T) {
 	if err != nil || len(items) != 0 {
 		t.Fatalf("presence leaked across conversations: %+v err=%v", items, err)
 	}
+	offline := presence
+	offline.State = PresenceOffline
+	offline.LastActiveAt = now.Add(2 * time.Minute)
+	offline.UpdatedAt = now.Add(2 * time.Minute)
+	if err := store.PutPresence(context.Background(), offline); err != nil {
+		t.Fatal(err)
+	}
+	staleAway := presence
+	staleAway.State = PresenceAway
+	staleAway.LastActiveAt = now.Add(time.Minute)
+	staleAway.UpdatedAt = now.Add(3 * time.Minute)
+	if err := store.PutPresence(context.Background(), staleAway); err != nil {
+		t.Fatal(err)
+	}
+	items, err = store.PresenceForConversation(context.Background(), "littly", "web", "local")
+	if err != nil || len(items) != 1 || items[0].State != PresenceOffline {
+		t.Fatalf("stale presence overwrote newer observation: %+v err=%v", items, err)
+	}
 }

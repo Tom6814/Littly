@@ -47,4 +47,22 @@ func TestPostgresSocialStorePersistsPeopleAccountsAndPresence(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].State != PresenceTyping {
 		t.Fatalf("presence wrong: %+v err=%v", items, err)
 	}
+	offline := presence
+	offline.State = PresenceOffline
+	offline.LastActiveAt = now.Add(2 * time.Minute)
+	offline.UpdatedAt = now.Add(2 * time.Minute)
+	if err := store.PutPresence(ctx, offline); err != nil {
+		t.Fatalf("put offline presence: %v", err)
+	}
+	stale := presence
+	stale.State = PresenceAway
+	stale.LastActiveAt = now.Add(time.Minute)
+	stale.UpdatedAt = now.Add(3 * time.Minute)
+	if err := store.PutPresence(ctx, stale); err != nil {
+		t.Fatalf("put stale presence: %v", err)
+	}
+	items, err = store.PresenceForConversation(ctx, instance, "web", "local")
+	if err != nil || len(items) != 1 || items[0].State != PresenceOffline {
+		t.Fatalf("stale postgres presence overwrote newer observation: %+v err=%v", items, err)
+	}
 }
