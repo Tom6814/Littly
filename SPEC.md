@@ -264,6 +264,14 @@ Salience appraisal MUST 使用廉价确定性 heuristics、配置、时间和预
 - 工具、ACP、research、插件读取 MAY 有独立硬上限；
 - 所有成本和预算决策 MUST 可查询。
 
+### §7.6 效率与质量门
+
+系统效率 MUST 定义为“被接受的成果 / 稀缺资源”，而不是单纯少花 token。稀缺资源至少包括机器 token、人的注意力、可复用能力的持有成本。
+
+任何效率优化 MUST 通过质量门：记忆保真、隐私边界、承诺履约、回复质量和安全验证不得降级。为省 token 而减少证据校验、audience 检查或 delivery 确认 MUST NOT 被视为优化。
+
+人的注意力是预算，不是免费输出通道。主动消息、通知、审批请求和错误升级 SHOULD 记录注意力消耗；衡量后台自主性时 MUST 同时看成果与打扰次数，不能只看任务完成数。
+
 ---
 
 ## §8 — 主动性的两道闸门
@@ -321,6 +329,15 @@ PromptBuilder MUST 明确区分：
 ### §9.4 溢出丢弃优先级
 
 Prompt 超预算 MUST 有明确丢弃顺序。身份、底线、当前用户消息、安全约束 MUST NOT 被丢弃。Recall、knowledge、examples、旧摘要等动态块 MUST 有可测试的 drop priority。
+
+### §9.6 非破坏性 compaction
+
+长对话 MAY 使用 compaction 控制上下文成本，但 compaction MUST 是非破坏性的上下文装配优化：
+
+- 原始 SourceEvent MUST 完整保留；
+- 被压缩的历史 MUST 可按 seq/turn 检索回原文；
+- compaction 不得冒充长期记忆，不得绕过 Dream 的证据链；
+- 压缩边界和静态前缀 SHOULD 在一个窗口内冻结，中途变化以尾部 notice 注入，避免使整段历史缓存失效。
 
 ### §9.5 第一人称体验界面
 
