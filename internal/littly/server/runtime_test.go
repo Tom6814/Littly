@@ -10,7 +10,9 @@ import (
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/life"
+	"github.com/felinics/memoh/internal/littly/memory"
 	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/felinics/memoh/internal/littly/social"
 	"github.com/felinics/memoh/internal/littly/store"
 )
 
@@ -152,4 +154,47 @@ func TestRuntimeRestoresActivityLadderFromLatestUserMessage(t *testing.T) {
 	if reopened.Activity.Current() != life.ActivityEngaged {
 		t.Fatalf("activity ladder not restored: %s", reopened.Activity.Current())
 	}
+}
+
+func TestVerifiedBindingCollapsesStableExternalAliasAtRecallTime(t *testing.T) {
+	ctx := context.Background()
+	runtime := openGoldenRuntime(t, &brain.FakeChatModel{}, &captureChannel{})
+	now := runtime.Clock.Now()
+	alias := stableAPIID("external", "web\x00owner")
+	event := store.SourceEvent{ID: "prebinding-owner-message", PersonID: "littly", ConversationID: "local", Channel: "web", ActorID: alias, PeerID: alias, ParticipantIDs: []string{alias}, AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{alias}, Role: "user", Kind: store.EventKindMessage, Content: "绑定前我说过喜欢雨天", OccurredAt: now, RecordedAt: now}
+	if _, err := runtime.Events.AppendEvents(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	person := social.Person{ID: "owner", InstanceID: "littly", DisplayName: "主人", Tier: social.TierIntimate, CreatedAt: now, UpdatedAt: now}
+	if err := runtime.Social.PutPerson(ctx, person); err != nil {
+		t.Fatal(err)
+	}
+	account := social.ChannelAccount{ID: "acct-owner-web", InstanceID: "littly", PersonID: "owner", Channel: "web", ExternalID: "owner", ConversationID: "local", Verified: false, CreatedAt: now, UpdatedAt: now}
+	if err := runtime.Social.BindAccount(ctx, account); err != nil {
+		t.Fatal(err)
+	}
+	recaller := aliasingRecaller{base: memoryNewLexical(runtime.Events), social: runtime.Social}
+	items, err := recaller.Recall(ctx, memory.RecallQuery{InstanceID: "littly", Viewer: memory.Viewer{PeopleID: "owner"}, Text: "雨天", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("unverified binding collapsed alias: %+v", items)
+	}
+	account.Verified = true
+	account.UpdatedAt = now.Add(time.Minute)
+	if err := runtime.Social.BindAccount(ctx, account); err != nil {
+		t.Fatal(err)
+	}
+	items, err = recaller.Recall(ctx, memory.RecallQuery{InstanceID: "littly", Viewer: memory.Viewer{PeopleID: "owner"}, Text: "雨天", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].SourceEventID != event.ID {
+		t.Fatalf("verified binding did not collapse alias: %+v", items)
+	}
+}
+
+func memoryNewLexical(events store.EventStore) memory.RecallSource {
+	return memory.NewLexicalRecaller(events)
 }

@@ -494,6 +494,13 @@ func (a *API) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	viewer := memory.Viewer{PeopleID: "owner", ConversationID: conversationID}
+	if accounts, err := a.runtime.Social.AccountsForPerson(r.Context(), "littly", "owner"); err == nil {
+		for _, account := range accounts {
+			if account.Verified {
+				viewer.AliasIDs = append(viewer.AliasIDs, stableAPIID("external", account.Channel+"\x00"+account.ExternalID))
+			}
+		}
+	}
 	items := make([]map[string]any, 0, len(events))
 	for i := len(events) - 1; i >= 0; i-- {
 		event := events[i]
