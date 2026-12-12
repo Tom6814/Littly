@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -366,5 +367,44 @@ func TestRestartReconcilesDeliveredCommitmentsWithoutResurrectingOwnerDecision(t
 	goal, found, err = third.Persona.Goal(ctx, goalID)
 	if err != nil || !found || goal.Status != persona.GoalCancelled {
 		t.Fatalf("restart resurrected owner-cancelled commitment: %+v found=%v err=%v", goal, found, err)
+	}
+}
+
+func TestTickLifeCountsProactiveDeliveryThatHappenedOutsideLifeLoop(t *testing.T) {
+	ctx := context.Background()
+	clock := kernel.NewVirtualClock(time.Date(2026, 3, 8, 20, 0, 0, 0, time.UTC))
+	model := &brain.FakeChatModel{}
+	model.QueueText("我记得。我明天提醒你面试的事。")
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	if _, err := runtime.HandleMessage(ctx, brain.IncomingMessage{RequestKey: "attention-source", ConversationID: "local", Channel: "web", ActorID: "owner", PeerID: "owner", Content: "我明天面试"}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(49 * time.Hour)
+	now := clock.Now()
+	if err := runtime.Events.WithTx(ctx, func(tx store.StoreTx) error {
+		for i := 0; i < 3; i++ {
+			id := fmt.Sprintf("outside-proactive-%d", i)
+			if _, err := tx.AppendEvents(store.SourceEvent{ID: id, PersonID: "littly", ConversationID: "local", Channel: "web", ActorID: "littly", PeerID: "owner", Role: "assistant", Kind: store.EventKindMessage, Content: "主动跟进", Payload: map[string]any{"proactive": true}, OccurredAt: now, RecordedAt: now}); err != nil {
+				return err
+			}
+			if err := tx.PutTurn(store.ConversationTurn{TurnID: "turn-" + id, PersonID: "littly", ConversationID: "local", Channel: "web", ActorID: "littly", AssistantEventID: id, Status: store.TurnCompleted, StartedAt: now, FinishedAt: &now, DeliveryState: store.DeliverySent}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	calls := model.CallCount()
+	tick, err := runtime.TickLife(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tick.Acted || !strings.Contains(tick.RestReason, "daily_cap") || model.CallCount() != calls {
+		t.Fatalf("externally delivered proactive attention was not counted: tick=%+v calls=%d/%d", tick, calls, model.CallCount())
 	}
 }

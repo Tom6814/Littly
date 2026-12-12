@@ -44,6 +44,7 @@ type Runtime struct {
 	Life          *life.Loop
 	Budget        *life.BudgetLedger
 	Activity      *life.ActivityController
+	Attention     *life.InterruptTracker
 	Now           *persona.NowService
 	Tools         *tools.Registry
 	ACP           *acp.Coordinator
@@ -189,7 +190,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	return &Runtime{
 		Events: events, Projections: projections, Persona: personaStore,
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
-		Life: lifeLoop, Activity: activity, Budget: budget,
+		Life: lifeLoop, Activity: activity, Budget: budget, Attention: tracker,
 		Now: nowService, Tools: registry, ACP: acpCoordinator, Clock: clock,
 		Social: socialStore, Self: selfService, Channel: channel, WorkspaceRoot: filepath.Join(config.DataDir, "acp-workspace"),
 		closers: []interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}},
@@ -309,6 +310,12 @@ func (r *Runtime) backgroundContext(parent context.Context) (context.Context, co
 func (r *Runtime) TickLife(ctx context.Context) (life.TickResult, error) {
 	ctx, cancel := r.backgroundContext(ctx)
 	defer cancel()
+	// Gate 2 must observe delivery truth, not just sends initiated by this
+	// loop. A proactive message that first succeeds in the outbox scanner also
+	// spent the person's attention today.
+	if r.Attention != nil {
+		r.Attention.Restore(countDeliveredProactiveToday(ctx, r.Events, "littly", r.Clock))
+	}
 	goals, err := r.Persona.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen, Limit: 50})
 	if err != nil {
 		return life.TickResult{}, err

@@ -101,9 +101,10 @@ func (t *InterruptTracker) Restore(count int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.resetIfNewDayLocked(t.clock.Now())
-	if count > 0 {
-		t.count = count
+	if count < 0 {
+		count = 0
 	}
+	t.count = count
 }
 
 func (t *InterruptTracker) Record() int {
