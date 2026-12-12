@@ -26,24 +26,28 @@ type Viewer struct {
 // AudienceVisible enforces the fail-closed audience boundary (SPEC §5). It is
 // a server-side rule, not a prompt instruction the model is trusted to follow.
 func AudienceVisible(event store.SourceEvent, viewer Viewer) bool {
+	return audienceVisible(event.AudienceScope, event.AudiencePeopleIDs, event.ConversationID, viewer)
+}
+
+func audienceVisible(scope string, peopleIDs []string, conversationID string, viewer Viewer) bool {
 	if viewer.Internal {
 		return true
 	}
-	switch event.AudienceScope {
+	switch scope {
 	case store.AudienceAgentPublic:
 		return true
 	case store.AudienceDyadPrivate:
 		if viewer.PeopleID == "" {
 			return false
 		}
-		for _, id := range event.AudiencePeopleIDs {
+		for _, id := range peopleIDs {
 			if id == viewer.PeopleID {
 				return true
 			}
 		}
 		return false
 	case store.AudienceGroupShared:
-		return viewer.ConversationID != "" && viewer.ConversationID == event.ConversationID
+		return viewer.ConversationID != "" && viewer.ConversationID == conversationID
 	case store.AudienceAgentPrivate, store.AudienceUnknownScope, "":
 		return false
 	default:
@@ -66,13 +70,14 @@ type RecallQuery struct {
 // for audit/projection invalidation; it is not meant to be rendered into the
 // model-facing narrative as machine noise.
 type RecallItem struct {
-	SourceEventID string
-	TurnID        string
-	Text          string
-	OccurredAt    time.Time
-	AudienceScope string
-	Score         float64
-	Uncertain     bool
+	SourceEventID  string
+	SourceEventIDs []string
+	TurnID         string
+	Text           string
+	OccurredAt     time.Time
+	AudienceScope  string
+	Score          float64
+	Uncertain      bool
 }
 
 // LexicalRecaller recalls directly from current source-event projections. It
