@@ -110,6 +110,10 @@ Markdown 和数据库 MUST NOT 同时作为同一事实的竞争性真源。若�
 
 检索索引 MUST 可从真源重建。若索引与真源不一致，以真源为准并重建索引。索引损坏 MUST NOT 导致原始记忆丢失。
 
+### §3.4 跨 Store 一致性
+
+SourceEvent、记忆投影、persona/goals、social/presence MAY 使用不同物理 store；系统 MUST NOT 假装它们天然共享一个分布式事务。跨 store 写入 MUST 使用确定 id、幂等重放、resume cursor 或启动/周期 reconciliation 收敛。恢复流程 MUST NOT 覆盖 owner 后来做出的完成、取消或删除决定。
+
 ---
 
 ## §4 — SourceEvent 与 Turn
@@ -423,7 +427,7 @@ Growth 是周度/年度级潜意识复盘，不得处理日常流水。
 - immutable base 未变；
 - 单次变化幅度受限；
 - 版本可回滚；
-- 泄漏/audience 检查通过。
+- 泄漏/audience 检查通过；至少 MUST 有机械 backstop 阻止 public-safe 文本长段逐字复制非公开证据。
 
 ### §12.5 机制整数
 
