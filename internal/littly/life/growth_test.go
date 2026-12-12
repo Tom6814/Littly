@@ -69,3 +69,33 @@ func TestGrowthRunnerRejectsProposalWithoutValidEvidence(t *testing.T) {
 		t.Fatalf("invalid growth proposal stored: %+v", proposals)
 	}
 }
+
+func TestGrowthRunnerSuccessfulReplayUsesExistingShadowProposal(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	personaStore := openGrowthPersonaStore(t)
+	model := &brain.FakeChatModel{}
+	output := `{"summary":"她开始更认真地对待别人的紧张","public_self_draft":"我会把别人托付给我的重要时刻放在心上。","private_notes":"面试承诺需要跟进","evidence_event_ids":["dream-u1","dream-a1"]}`
+	model.QueueText(output)
+	runner := NewGrowthRunner(eventStore, personaStore, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 3, 0, 0, 0, time.UTC)))
+	first, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.QueueText(output)
+	second, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly"})
+	if err != nil {
+		t.Fatalf("growth replay: %v", err)
+	}
+	if model.CallCount() != 1 {
+		t.Fatalf("successful growth replay called model again: %d", model.CallCount())
+	}
+	if first.Proposal.ID != second.Proposal.ID {
+		t.Fatalf("proposal id changed across replay: %+v / %+v", first.Proposal, second.Proposal)
+	}
+	proposals, err := personaStore.GrowthProposals(ctx, "littly", 10)
+	if err != nil || len(proposals) != 1 {
+		t.Fatalf("replay duplicated proposal: %+v err=%v", proposals, err)
+	}
+}

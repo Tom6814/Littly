@@ -48,15 +48,34 @@ func (r *GrowthRunner) Run(ctx context.Context, request GrowthRequest) (GrowthRe
 		request.Limit = 80
 	}
 	ctx, corrID := kernel.EnsureCorrelationID(ctx)
+	highWatermark, err := r.events.LatestChangeSeq(ctx)
+	if err != nil {
+		return GrowthResult{}, err
+	}
 	contractID := request.ContractID
 	if contractID == "" {
-		contractID = "growth_" + kernel.NewCorrelationID()
+		contractID = fmt.Sprintf("growth_%s_%d", request.InstanceID, highWatermark)
+	}
+	if existing, found, err := r.events.WorkContract(ctx, contractID); err != nil {
+		return GrowthResult{}, err
+	} else if found && existing.Status == store.WorkSucceeded {
+		proposal, found, err := r.persona.GrowthProposal(ctx, contractID+"_proposal")
+		if err != nil {
+			return GrowthResult{}, err
+		}
+		if found {
+			result := GrowthResult{Contract: existing, Proposal: proposal}
+			if receipts, err := r.events.WorkReceipts(ctx, contractID); err == nil && len(receipts) > 0 {
+				result.Receipt = receipts[len(receipts)-1]
+			}
+			return result, nil
+		}
 	}
 	now := r.clock.Now()
 	contract := store.WorkContract{
 		ID: contractID, Kind: "growth_shadow", Goal: "从近期真实经历中提出一份可审查的自我成长影子提案",
 		OutputArtifact: "growth shadow proposal", RetryCap: 0, Status: store.WorkRunning,
-		CorrelationID: corrID, CreatedAt: now, UpdatedAt: now,
+		CorrelationID: corrID, Metadata: map[string]any{"until_change_seq": highWatermark}, CreatedAt: now, UpdatedAt: now,
 		DoneWhen: []string{"proposal stored in shadow mode or validation failed"},
 	}
 	if err := r.events.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutWorkContract(contract) }); err != nil {
@@ -72,8 +91,12 @@ func (r *GrowthRunner) Run(ctx context.Context, request GrowthRequest) (GrowthRe
 		contract.Status = store.WorkSucceeded
 	}
 	result.Contract = contract
+	receiptSeq := 1
+	if receipts, err := r.events.WorkReceipts(ctx, contract.ID); err == nil {
+		receiptSeq = len(receipts) + 1
+	}
 	receipt := store.ChangeReceipt{
-		ID: "receipt_" + contract.ID, WorkUnitID: contract.ID, CorrelationID: corrID,
+		ID: fmt.Sprintf("receipt_%s_%d", contract.ID, receiptSeq), WorkUnitID: contract.ID, CorrelationID: corrID,
 		ContextSources: result.Proposal.EvidenceEventIDs, ModelRoute: "growth_shadow",
 		CostTokens: result.Receipt.CostTokens, ArtifactRef: result.Proposal.ID,
 		Outcome: contract.Status, FailureReason: errorString(runErr), CreatedAt: finished,
