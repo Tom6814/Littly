@@ -54,6 +54,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v3/history", a.withAuth(a.handleHistory))
 	mux.HandleFunc("POST /v3/events/revise", a.withAuth(a.handleReviseEvent))
 	mux.HandleFunc("GET /v3/debug/trace", a.withAuth(a.handleDebugTrace))
+	mux.HandleFunc("GET /v3/goals", a.withAuth(a.handleGoals))
+	mux.HandleFunc("POST /v3/goals/status", a.withAuth(a.handleGoalStatus))
 	mux.HandleFunc("POST /v3/workspace", a.withAuth(a.handlePutWorkspace))
 	mux.HandleFunc("POST /v3/knowledge", a.withAuth(a.handlePutKnowledge))
 	mux.HandleFunc("POST /v3/acp/tasks", a.withAuth(a.handleSubmitACP))
@@ -198,6 +200,59 @@ func (a *API) handleLookupAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"found": true, "account": account})
+}
+
+func (a *API) handleGoals(w http.ResponseWriter, r *http.Request) {
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	if status == "" {
+		status = persona.GoalOpen
+	}
+	goals, err := a.runtime.Persona.Goals(r.Context(), persona.GoalQuery{InstanceID: "littly", Status: status, Limit: 50})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if goals == nil {
+		goals = []persona.Goal{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"goals": goals})
+}
+
+func (a *API) handleGoalStatus(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if input.Status != persona.GoalDone && input.Status != persona.GoalCancelled && input.Status != persona.GoalOpen {
+		writeError(w, http.StatusBadRequest, "status must be open, done or cancelled")
+		return
+	}
+	goal, found, err := a.runtime.Persona.Goal(r.Context(), input.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "goal not found")
+		return
+	}
+	now := a.runtime.Clock.Now()
+	goal.Status = input.Status
+	goal.UpdatedAt = now
+	if input.Status == persona.GoalOpen {
+		goal.CompletedAt = time.Time{}
+	} else {
+		goal.CompletedAt = now
+	}
+	if err := a.runtime.Persona.PutGoal(r.Context(), goal); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, goal)
 }
 
 func (a *API) handleStatus(w http.ResponseWriter, r *http.Request) {

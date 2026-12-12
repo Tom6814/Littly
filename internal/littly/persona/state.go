@@ -180,17 +180,17 @@ func containsMachineNoise(text string) bool {
 // source event that created them; goals without provenance cannot become part
 // of her continuity.
 type Goal struct {
-	ID            string
-	InstanceID    string
-	Text          string
-	Kind          string
-	Status        string
-	SourceEventID string
-	DueAt         time.Time
-	DueText       string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	CompletedAt   time.Time
+	ID            string    `json:"id"`
+	InstanceID    string    `json:"instance_id"`
+	Text          string    `json:"text"`
+	Kind          string    `json:"kind"`
+	Status        string    `json:"status"`
+	SourceEventID string    `json:"source_event_id"`
+	DueAt         time.Time `json:"due_at"`
+	DueText       string    `json:"due_text"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	CompletedAt   time.Time `json:"completed_at"`
 }
 
 func ValidateGoal(goal Goal) error {

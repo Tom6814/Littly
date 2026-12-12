@@ -12,6 +12,7 @@ import (
 
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/store"
 )
 
@@ -268,5 +269,27 @@ func TestDebugTraceJoinsEventsAndTurnByCorrelationID(t *testing.T) {
 	}
 	if len(body.Events) < 2 || len(body.Turns) != 1 || body.Turns[0].TurnID != result.Turn.TurnID {
 		t.Fatalf("trace incomplete: %+v", body)
+	}
+}
+
+func TestGoalStatusEndpointCanCancelOpenCommitment(t *testing.T) {
+	runtime := openGoldenRuntime(t, &brain.FakeChatModel{}, &captureChannel{})
+	now := runtime.Clock.Now()
+	goal := persona.Goal{ID: "goal-cancel", InstanceID: "littly", Text: "明天提醒你", Kind: "commitment", Status: persona.GoalOpen, SourceEventID: "evt-source", CreatedAt: now, UpdatedAt: now}
+	if err := runtime.Persona.PutGoal(context.Background(), goal); err != nil {
+		t.Fatal(err)
+	}
+	api := NewAPI(runtime, &brain.FakeChatModel{}, "secret")
+	req := httptest.NewRequest(http.MethodPost, "/v3/goals/status", strings.NewReader(`{"id":"goal-cancel","status":"cancelled"}`))
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("content-type", "application/json")
+	response := httptest.NewRecorder()
+	api.Handler().ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	updated, found, err := runtime.Persona.Goal(context.Background(), goal.ID)
+	if err != nil || !found || updated.Status != persona.GoalCancelled || updated.CompletedAt.IsZero() {
+		t.Fatalf("goal not cancelled: %+v found=%v err=%v", updated, found, err)
 	}
 }
