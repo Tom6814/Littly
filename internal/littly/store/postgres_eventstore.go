@@ -154,6 +154,8 @@ var postgresEventStoreSchema = []string{
 		failure_message TEXT NOT NULL DEFAULT '',
 		delivery_state TEXT NOT NULL DEFAULT 'not_attempted',
 		delivery_error TEXT NOT NULL DEFAULT '',
+		delivery_attempts INTEGER NOT NULL DEFAULT 0,
+		next_delivery_at INTEGER,
 		decision_id TEXT NOT NULL DEFAULT '',
 		correlation_id TEXT NOT NULL DEFAULT ''
 	)`,
@@ -391,8 +393,8 @@ func (t *postgresStoreTx) PutTurn(turn ConversationTurn) error {
 		finished = timeToUnixNano(*turn.FinishedAt)
 	}
 	_, err := t.tx.Exec(`INSERT INTO v3_conversation_turns
-		(turn_id,person_id,conversation_id,conversation_type,channel,actor_id,audience_id,request_event_id,assistant_event_id,status,started_at,finished_at,retry_of,attempt,failure_class,failure_message,delivery_state,delivery_error,decision_id,correlation_id)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		(turn_id,person_id,conversation_id,conversation_type,channel,actor_id,audience_id,request_event_id,assistant_event_id,status,started_at,finished_at,retry_of,attempt,failure_class,failure_message,delivery_state,delivery_error,delivery_attempts,next_delivery_at,decision_id,correlation_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(turn_id) DO UPDATE SET
 			person_id=excluded.person_id,
 			conversation_id=excluded.conversation_id,
@@ -411,12 +413,14 @@ func (t *postgresStoreTx) PutTurn(turn ConversationTurn) error {
 			failure_message=excluded.failure_message,
 			delivery_state=excluded.delivery_state,
 			delivery_error=excluded.delivery_error,
+			delivery_attempts=excluded.delivery_attempts,
+			next_delivery_at=excluded.next_delivery_at,
 			decision_id=excluded.decision_id,
 			correlation_id=excluded.correlation_id`,
 		turn.TurnID, turn.PersonID, turn.ConversationID, turn.ConversationType, turn.Channel,
 		turn.ActorID, turn.AudienceID, turn.RequestEventID, turn.AssistantEventID, turn.Status,
 		timeToUnixNano(turn.StartedAt), finished, turn.RetryOf, turn.Attempt, turn.FailureClass,
-		turn.FailureMessage, turn.DeliveryState, turn.DeliveryError, turn.DecisionID, turn.CorrelationID)
+		turn.FailureMessage, turn.DeliveryState, turn.DeliveryError, turn.DeliveryAttempts, nullableTimePtr(turn.NextDeliveryAt), turn.DecisionID, turn.CorrelationID)
 	return err
 }
 
@@ -783,7 +787,7 @@ func (s *PostgresEventStore) LatestChangeSeq(ctx context.Context) (int64, error)
 }
 
 func (s *PostgresEventStore) Turn(ctx context.Context, id string) (ConversationTurn, bool, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT turn_id,person_id,conversation_id,conversation_type,channel,actor_id,audience_id,request_event_id,assistant_event_id,status,started_at,finished_at,retry_of,attempt,failure_class,failure_message,delivery_state,delivery_error,decision_id,correlation_id
+	row := s.db.QueryRowContext(ctx, `SELECT turn_id,person_id,conversation_id,conversation_type,channel,actor_id,audience_id,request_event_id,assistant_event_id,status,started_at,finished_at,retry_of,attempt,failure_class,failure_message,delivery_state,delivery_error,delivery_attempts,next_delivery_at,decision_id,correlation_id
 		FROM v3_conversation_turns WHERE turn_id = ?`, id)
 	turn, err := scanPostgresTurn(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -797,7 +801,7 @@ func (s *PostgresEventStore) Turn(ctx context.Context, id string) (ConversationT
 
 func (s *PostgresEventStore) Turns(ctx context.Context, q TurnQuery) ([]ConversationTurn, error) {
 	var sb strings.Builder
-	sb.WriteString(`SELECT turn_id,person_id,conversation_id,conversation_type,channel,actor_id,audience_id,request_event_id,assistant_event_id,status,started_at,finished_at,retry_of,attempt,failure_class,failure_message,delivery_state,delivery_error,decision_id,correlation_id FROM v3_conversation_turns WHERE TRUE`)
+	sb.WriteString(`SELECT turn_id,person_id,conversation_id,conversation_type,channel,actor_id,audience_id,request_event_id,assistant_event_id,status,started_at,finished_at,retry_of,attempt,failure_class,failure_message,delivery_state,delivery_error,delivery_attempts,next_delivery_at,decision_id,correlation_id FROM v3_conversation_turns WHERE TRUE`)
 	args := []any{}
 	arg := func(v any) string {
 		args = append(args, v)
@@ -960,10 +964,11 @@ func scanPostgresTurn(row postgresScanner) (ConversationTurn, error) {
 	var turn ConversationTurn
 	var started int64
 	var finished sql.NullInt64
+	var nextDelivery sql.NullInt64
 	err := row.Scan(&turn.TurnID, &turn.PersonID, &turn.ConversationID, &turn.ConversationType, &turn.Channel,
 		&turn.ActorID, &turn.AudienceID, &turn.RequestEventID, &turn.AssistantEventID, &turn.Status,
 		&started, &finished, &turn.RetryOf, &turn.Attempt, &turn.FailureClass, &turn.FailureMessage,
-		&turn.DeliveryState, &turn.DeliveryError, &turn.DecisionID, &turn.CorrelationID)
+		&turn.DeliveryState, &turn.DeliveryError, &turn.DeliveryAttempts, &nextDelivery, &turn.DecisionID, &turn.CorrelationID)
 	if err != nil {
 		return ConversationTurn{}, err
 	}
@@ -971,6 +976,10 @@ func scanPostgresTurn(row postgresScanner) (ConversationTurn, error) {
 	if finished.Valid {
 		t := unixNanoToTime(finished.Int64)
 		turn.FinishedAt = &t
+	}
+	if nextDelivery.Valid {
+		t := unixNanoToTime(nextDelivery.Int64)
+		turn.NextDeliveryAt = &t
 	}
 	return turn, nil
 }

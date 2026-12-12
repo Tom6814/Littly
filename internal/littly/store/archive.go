@@ -209,6 +209,10 @@ type ConversationTurn struct {
 	DeliveryState string `json:"delivery_state,omitempty"`
 	// DeliveryError explains a failed delivery.
 	DeliveryError string `json:"delivery_error,omitempty"`
+	// DeliveryAttempts counts channel attempts separately from model retries.
+	DeliveryAttempts int `json:"delivery_attempts,omitempty"`
+	// NextDeliveryAt is the durable backoff cursor for retryable delivery states.
+	NextDeliveryAt *time.Time `json:"next_delivery_at,omitempty"`
 	// DecisionID links the reply decision that produced this turn.
 	DecisionID string `json:"decision_id,omitempty"`
 	// CorrelationID joins the turn to prompts, tool calls, delivery attempts

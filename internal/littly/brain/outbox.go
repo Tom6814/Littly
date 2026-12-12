@@ -3,6 +3,7 @@ package brain
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/persona"
@@ -34,8 +35,8 @@ func (o *Outbox) SetPersonaStore(personaStore persona.Store) {
 }
 
 // DeliverPending retries turns that generated a reply but have no accepted
-// receipt. Terminal "failed" deliveries are not retried forever by default;
-// an operator/recovery policy may reset them deliberately.
+// receipt. Retryable failures use the durable NextDeliveryAt backoff cursor;
+// a message is never dropped merely because one channel attempt failed.
 func (o *Outbox) DeliverPending(ctx context.Context, personID string, limit int) (int, error) {
 	if limit <= 0 {
 		limit = 50
@@ -48,8 +49,12 @@ func (o *Outbox) DeliverPending(ctx context.Context, personID string, limit int)
 		return 0, err
 	}
 	delivered := 0
+	now := o.clock.Now()
 	for _, turn := range turns {
-		if turn.DeliveryState != "" && turn.DeliveryState != store.DeliveryNotAttempted && turn.DeliveryState != store.DeliveryUnknown {
+		if turn.DeliveryState == store.DeliverySent {
+			continue
+		}
+		if turn.NextDeliveryAt != nil && now.Before(*turn.NextDeliveryAt) {
 			continue
 		}
 		updated, err := o.deliverTurn(ctx, turn)
@@ -80,6 +85,24 @@ func (o *Outbox) DeliverOne(ctx context.Context, turnID string) (store.Conversat
 	return o.deliverTurn(ctx, turn)
 }
 
+func deliveryBackoff(attempts int) time.Duration {
+	if attempts <= 1 {
+		return time.Minute
+	}
+	backoff := time.Minute << minInt(attempts-1, 5)
+	if backoff > 30*time.Minute {
+		return 30 * time.Minute
+	}
+	return backoff
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 func (o *Outbox) deliverTurn(ctx context.Context, turn store.ConversationTurn) (store.ConversationTurn, error) {
 	if turn.AssistantEventID == "" {
 		return turn, nil
@@ -106,8 +129,15 @@ func (o *Outbox) deliverTurn(ctx context.Context, turn store.ConversationTurn) (
 	if receipt.State == "" {
 		receipt.State = ChannelDeliveryUnknown
 	}
+	turn.DeliveryAttempts++
 	turn.DeliveryState = receipt.State
 	turn.DeliveryError = receipt.Error
+	if receipt.State == ChannelDeliverySent {
+		turn.NextDeliveryAt = nil
+	} else {
+		next := o.clock.Now().Add(deliveryBackoff(turn.DeliveryAttempts))
+		turn.NextDeliveryAt = &next
+	}
 	if err := o.store.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutTurn(turn) }); err != nil {
 		return turn, err
 	}

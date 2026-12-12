@@ -442,7 +442,8 @@ func TestCommitmentProjectsOnlyAfterSuccessfulDelivery(t *testing.T) {
 	model := &FakeChatModel{}
 	model.QueueText("明天我会提醒你面试。")
 	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliveryUnknown}, {State: ChannelDeliverySent}}}
-	service := newConversationService(eventStore, model, channel, testClock(), nil, nil)
+	clock := testClock()
+	service := newConversationService(eventStore, model, channel, clock, nil, nil)
 	service.SetPersonaStore(personaStore)
 	result, err := service.HandleMessage(ctx, incoming("req-delivery-commitment", "明天面试"))
 	if err != nil {
@@ -455,7 +456,12 @@ func TestCommitmentProjectsOnlyAfterSuccessfulDelivery(t *testing.T) {
 	if len(goals) != 0 {
 		t.Fatalf("undelivered promise became commitment: %+v", goals)
 	}
-	outbox := NewOutbox(eventStore, channel, testClock())
+	pending, found, err := eventStore.Turn(ctx, result.Turn.TurnID)
+	if err != nil || !found || pending.DeliveryAttempts != 1 || pending.NextDeliveryAt == nil {
+		t.Fatalf("retry backoff was not persisted: %+v found=%v err=%v", pending, found, err)
+	}
+	clock.Advance(61 * time.Second)
+	outbox := NewOutbox(eventStore, channel, clock)
 	outbox.SetPersonaStore(personaStore)
 	if _, err := outbox.DeliverPending(ctx, "littly", 10); err != nil {
 		t.Fatal(err)
@@ -466,5 +472,9 @@ func TestCommitmentProjectsOnlyAfterSuccessfulDelivery(t *testing.T) {
 	}
 	if len(goals) != 1 || goals[0].SourceEventID != result.AssistantEvent.ID {
 		t.Fatalf("delivered promise did not project commitment: %+v", goals)
+	}
+	stored, found, err := eventStore.Turn(ctx, result.Turn.TurnID)
+	if err != nil || !found || stored.DeliveryAttempts != 2 || stored.NextDeliveryAt != nil || stored.DeliveryState != store.DeliverySent {
+		t.Fatalf("delivery backoff state wrong: %+v found=%v err=%v", stored, found, err)
 	}
 }
