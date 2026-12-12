@@ -53,6 +53,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v3/channel/poll", a.withAuth(a.handleChannelPoll))
 	mux.HandleFunc("GET /v3/history", a.withAuth(a.handleHistory))
 	mux.HandleFunc("POST /v3/events/revise", a.withAuth(a.handleReviseEvent))
+	mux.HandleFunc("GET /v3/debug/trace", a.withAuth(a.handleDebugTrace))
 	mux.HandleFunc("POST /v3/workspace", a.withAuth(a.handlePutWorkspace))
 	mux.HandleFunc("POST /v3/knowledge", a.withAuth(a.handlePutKnowledge))
 	mux.HandleFunc("POST /v3/acp/tasks", a.withAuth(a.handleSubmitACP))
@@ -494,6 +495,57 @@ func (a *API) handleReviseEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revision": revision, "stale_memories": stale})
+}
+
+func (a *API) handleDebugTrace(w http.ResponseWriter, r *http.Request) {
+	correlationID := strings.TrimSpace(r.URL.Query().Get("correlation_id"))
+	if correlationID == "" {
+		writeError(w, http.StatusBadRequest, "correlation_id is required")
+		return
+	}
+	events, err := a.runtime.Events.CurrentEvents(r.Context(), store.EventQuery{PersonID: "littly", Limit: 500, IncludeInactive: true, Ascending: true})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	matchedEvents := []store.SourceEvent{}
+	for _, event := range events {
+		if event.CorrelationID == correlationID {
+			matchedEvents = append(matchedEvents, event)
+		}
+	}
+	turns, err := a.runtime.Events.Turns(r.Context(), store.TurnQuery{PersonID: "littly", Limit: 500, Ascending: true})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	matchedTurns := []store.ConversationTurn{}
+	for _, turn := range turns {
+		if turn.CorrelationID == correlationID {
+			matchedTurns = append(matchedTurns, turn)
+		}
+	}
+	contracts, err := a.runtime.Events.WorkContracts(r.Context(), store.WorkQuery{Limit: 500})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	matchedContracts := []store.WorkContract{}
+	receipts := []store.ChangeReceipt{}
+	for _, contract := range contracts {
+		if contract.CorrelationID != correlationID {
+			continue
+		}
+		matchedContracts = append(matchedContracts, contract)
+		items, err := a.runtime.Events.WorkReceipts(r.Context(), contract.ID)
+		if err == nil {
+			receipts = append(receipts, items...)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"correlation_id": correlationID, "events": matchedEvents, "turns": matchedTurns,
+		"work_contracts": matchedContracts, "receipts": receipts,
+	})
 }
 
 func (a *API) handleHistory(w http.ResponseWriter, r *http.Request) {

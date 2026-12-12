@@ -240,3 +240,33 @@ func TestAPIHistoryReturnsVisibleConversationInChronologicalOrder(t *testing.T) 
 		t.Fatalf("history wrong: %+v", decoded.Events)
 	}
 }
+
+func TestDebugTraceJoinsEventsAndTurnByCorrelationID(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	model.QueueText("我在。")
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	result, err := runtime.HandleMessage(context.Background(), brain.IncomingMessage{
+		RequestKey: "trace-me", ConversationID: "local", Channel: "web", ActorID: "owner", PeerID: "owner", Content: "你好",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := NewAPI(runtime, model, "secret")
+	req := httptest.NewRequest(http.MethodGet, "/v3/debug/trace?correlation_id="+result.Turn.CorrelationID, nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	response := httptest.NewRecorder()
+	api.Handler().ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("trace status=%d body=%s", response.Code, response.Body.String())
+	}
+	var body struct {
+		Events []store.SourceEvent      `json:"events"`
+		Turns  []store.ConversationTurn `json:"turns"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Events) < 2 || len(body.Turns) != 1 || body.Turns[0].TurnID != result.Turn.TurnID {
+		t.Fatalf("trace incomplete: %+v", body)
+	}
+}
