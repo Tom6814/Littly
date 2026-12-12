@@ -36,6 +36,8 @@ func main() {
 	addr := flag.String("addr", envDefault("LITTLY_V3_ADDR", "127.0.0.1:18081"), "local HTTP listen address")
 	postgresDSN := flag.String("postgres-dsn", os.Getenv("LITTLY_V3_POSTGRES_DSN"), "PostgreSQL DSN for v3 source events; empty uses local SQLite")
 	ownerToken := flag.String("owner-token", os.Getenv("LITTLY_V3_OWNER_TOKEN"), "owner bearer token for the local API")
+	webhookURL := flag.String("webhook-url", os.Getenv("LITTLY_V3_WEBHOOK_URL"), "generic outbound webhook URL for non-local channels")
+	webhookSecret := flag.String("webhook-secret", os.Getenv("LITTLY_V3_WEBHOOK_SECRET"), "optional HMAC secret for outbound webhook delivery")
 	flag.Parse()
 
 	format := envDefault("LITTLY_FORMAT", "openai")
@@ -49,7 +51,16 @@ func main() {
 	model := server.LLMAdapter{Client: client}
 	var channel brain.Channel = stdoutChannel{}
 	if *serve {
-		channel = server.NewLocalChannel(kernel.RealClock{})
+		localChannel := server.NewLocalChannel(kernel.RealClock{})
+		channel = localChannel
+		if strings.TrimSpace(*webhookURL) != "" {
+			webhook, err := server.NewWebhookChannel(*webhookURL, *webhookSecret, 10*time.Second, kernel.RealClock{})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "configure webhook channel: %v\n", err)
+				os.Exit(1)
+			}
+			channel = server.RoutedChannel{Local: localChannel, External: webhook}
+		}
 	}
 	runtime, err := server.OpenRuntime(server.RuntimeConfig{
 		DataDir: *dataDir, PostgresDSN: *postgresDSN,

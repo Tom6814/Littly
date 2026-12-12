@@ -85,7 +85,7 @@ func (o *Outbox) deliverTurn(ctx context.Context, turn store.ConversationTurn) (
 		return turn, fmt.Errorf("assistant event %q missing or inactive", turn.AssistantEventID)
 	}
 	receipt, sendErr := o.channel.Send(ctx, OutboundMessage{
-		DeliveryID: "delivery_" + turn.TurnID, ConversationID: turn.ConversationID,
+		DeliveryID: "delivery_" + turn.TurnID, ConversationID: turn.ConversationID, Channel: turn.Channel,
 		Body: event.Content, CorrelationID: turn.CorrelationID,
 	})
 	if sendErr != nil {

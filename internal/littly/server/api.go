@@ -511,8 +511,13 @@ func (a *API) handleHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleChannelPoll(w http.ResponseWriter, r *http.Request) {
-	channel, ok := a.runtime.Channel.(*LocalChannel)
-	if !ok {
+	var channel *LocalChannel
+	if direct, ok := a.runtime.Channel.(*LocalChannel); ok {
+		channel = direct
+	} else if routed, ok := a.runtime.Channel.(RoutedChannel); ok {
+		channel, _ = routed.Local.(*LocalChannel)
+	}
+	if channel == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"messages": []brain.OutboundMessage{}, "next": 0})
 		return
 	}

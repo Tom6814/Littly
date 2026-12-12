@@ -19,6 +19,7 @@ const (
 type OutboundMessage struct {
 	DeliveryID     string            `json:"delivery_id"`
 	ConversationID string            `json:"conversation_id"`
+	Channel        string            `json:"channel,omitempty"`
 	Body           string            `json:"body"`
 	ReplyTo        string            `json:"reply_to,omitempty"`
 	CorrelationID  string            `json:"correlation_id,omitempty"`
