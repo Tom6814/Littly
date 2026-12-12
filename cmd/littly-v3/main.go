@@ -34,6 +34,7 @@ func main() {
 	growth := flag.Bool("growth", false, "run one growth shadow proposal")
 	serve := flag.Bool("serve", false, "serve local HTTP API")
 	addr := flag.String("addr", envDefault("LITTLY_V3_ADDR", "127.0.0.1:18081"), "local HTTP listen address")
+	postgresDSN := flag.String("postgres-dsn", os.Getenv("LITTLY_V3_POSTGRES_DSN"), "PostgreSQL DSN for v3 source events; empty uses local SQLite")
 	ownerToken := flag.String("owner-token", os.Getenv("LITTLY_V3_OWNER_TOKEN"), "owner bearer token for the local API")
 	flag.Parse()
 
@@ -51,7 +52,7 @@ func main() {
 		channel = server.NewLocalChannel(kernel.RealClock{})
 	}
 	runtime, err := server.OpenRuntime(server.RuntimeConfig{
-		DataDir: *dataDir,
+		DataDir: *dataDir, PostgresDSN: *postgresDSN,
 		Identity: brain.StaticIdentity{
 			Name: "Littly", Nature: "一个连续存在的数字人",
 			Values:     []string{"珍惜真实的关系", "诚实面对不知道和做不到"},

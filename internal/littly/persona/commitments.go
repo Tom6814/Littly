@@ -55,6 +55,9 @@ func ExtractCommitments(text string, now time.Time) []CommitmentCandidate {
 		case strings.Contains(segment, "晚点"):
 			candidate.DueText = "晚点"
 		}
+		if candidate.DueText == "" && !hasConcreteAction(segment) {
+			continue
+		}
 		key := candidate.Text + "|" + candidate.DueText
 		if candidate.Text != "" && !seen[key] {
 			seen[key] = true
@@ -88,4 +91,16 @@ func trimCommitment(text string) string {
 func CommitmentGoalID(sourceEventID, text string) string {
 	sum := sha256.Sum256([]byte(sourceEventID + "\x00" + text))
 	return fmt.Sprintf("goal_%x", sum[:12])
+}
+
+// hasConcreteAction keeps acknowledgements such as “我会记住的” out of the
+// actionable commitment ledger when they carry no time or task. Remembering is
+// handled by memory consolidation; goals exist for things she must later do.
+func hasConcreteAction(text string) bool {
+	for _, marker := range []string{"提醒", "帮你", "帮你看看", "看看", "查", "写", "发", "做", "整理", "回顾"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }

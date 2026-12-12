@@ -20,8 +20,12 @@ func (localClient) Chat(ctx context.Context, req Request) (Response, error) {
 	}
 	joined := ""
 	hasToolResult := false
+	lastUser := ""
 	for _, message := range req.Messages {
 		joined += message.Content + "\n"
+		if message.Role == RoleUser {
+			lastUser = message.Content
+		}
 		if message.Role == RoleTool {
 			hasToolResult = true
 		}
@@ -32,13 +36,13 @@ func (localClient) Chat(ctx context.Context, req Request) (Response, error) {
 			return Response{ToolCalls: []ToolCall{call}, Usage: Usage{PromptTokens: len(joined) / 4, TotalTokens: len(joined) / 4}, Model: "local-dev"}, nil
 		}
 	}
-	content := localReply(joined)
+	content := localReply(joined, lastUser)
 	return Response{Content: content, Usage: Usage{PromptTokens: len(joined) / 4, CompletionTokens: len(content) / 4, TotalTokens: (len(joined) + len(content)) / 4}, Model: "local-dev"}, nil
 }
 
 var eventIDPattern = regexp.MustCompile(`\[[A-Za-z0-9_-]+\]`)
 
-func localReply(input string) string {
+func localReply(input, lastUser string) string {
 	if strings.Contains(input, "只输出 JSON") && strings.Contains(input, "source_event_ids") {
 		ids := eventIDPattern.FindAllString(input, 2)
 		for i := range ids {
@@ -57,7 +61,11 @@ func localReply(input string) string {
 		}
 		return `{"summary":"本地开发影子提案","public_self_draft":"我会珍惜真实发生过的相处。","private_notes":"offline development","evidence_event_ids":["` + id + `"]}`
 	}
-	lines := strings.Split(strings.TrimSpace(input), "\n")
+	semanticInput := strings.TrimSpace(lastUser)
+	if semanticInput == "" {
+		semanticInput = input
+	}
+	lines := strings.Split(semanticInput, "\n")
 	last := ""
 	for i := len(lines) - 1; i >= 0; i-- {
 		if strings.TrimSpace(lines[i]) != "" {

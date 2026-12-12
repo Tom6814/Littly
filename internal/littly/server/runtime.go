@@ -24,10 +24,11 @@ import (
 )
 
 type RuntimeConfig struct {
-	DataDir    string
-	InstanceID string
-	Identity   brain.StaticIdentity
-	SelfBase   string
+	DataDir     string
+	InstanceID  string
+	Identity    brain.StaticIdentity
+	SelfBase    string
+	PostgresDSN string
 }
 
 type Runtime struct {
@@ -64,26 +65,48 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	if err := os.MkdirAll(config.DataDir, 0o700); err != nil {
 		return nil, err
 	}
-	events, err := store.OpenSQLiteEventStore(filepath.Join(config.DataDir, "events.db"))
+	var events store.EventStore
+	var err error
+	if strings.TrimSpace(config.PostgresDSN) != "" {
+		events, err = store.OpenPostgresEventStore(config.PostgresDSN)
+	} else {
+		events, err = store.OpenSQLiteEventStore(filepath.Join(config.DataDir, "events.db"))
+	}
 	if err != nil {
 		return nil, err
 	}
-	projections, err := memory.OpenSQLiteProjectionStore(filepath.Join(config.DataDir, "memory.db"))
+	usePostgres := strings.TrimSpace(config.PostgresDSN) != ""
+	var projections memory.ProjectionStore
+	if usePostgres {
+		projections, err = memory.OpenPostgresProjectionStore(config.PostgresDSN)
+	} else {
+		projections, err = memory.OpenSQLiteProjectionStore(filepath.Join(config.DataDir, "memory.db"))
+	}
 	if err != nil {
-		_ = events.Close()
+		_ = closeEventStore(events)
 		return nil, err
 	}
-	personaStore, err := persona.OpenSQLiteStore(filepath.Join(config.DataDir, "persona.db"))
+	var personaStore persona.Store
+	if usePostgres {
+		personaStore, err = persona.OpenPostgresStore(config.PostgresDSN)
+	} else {
+		personaStore, err = persona.OpenSQLiteStore(filepath.Join(config.DataDir, "persona.db"))
+	}
 	if err != nil {
-		_ = events.Close()
-		_ = projections.Close()
+		_ = closeEventStore(events)
+		_ = closeAnyStore(projections)
 		return nil, err
 	}
-	socialStore, err := social.OpenSQLiteStore(filepath.Join(config.DataDir, "social.db"))
+	var socialStore social.Store
+	if usePostgres {
+		socialStore, err = social.OpenPostgresStore(config.PostgresDSN)
+	} else {
+		socialStore, err = social.OpenSQLiteStore(filepath.Join(config.DataDir, "social.db"))
+	}
 	if err != nil {
-		_ = events.Close()
-		_ = projections.Close()
-		_ = personaStore.Close()
+		_ = closeEventStore(events)
+		_ = closeAnyStore(projections)
+		_ = closeAnyStore(personaStore)
 		return nil, err
 	}
 	nowService := persona.NewNowService(personaStore, clock, config.InstanceID)
@@ -97,10 +120,10 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	}
 	selfState, err := selfService.EnsureSeeded(context.Background(), selfBase)
 	if err != nil {
-		_ = events.Close()
-		_ = projections.Close()
-		_ = personaStore.Close()
-		_ = socialStore.Close()
+		_ = closeEventStore(events)
+		_ = closeAnyStore(projections)
+		_ = closeAnyStore(personaStore)
+		_ = closeAnyStore(socialStore)
 		return nil, err
 	}
 	registry := tools.NewRegistry()
@@ -124,6 +147,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	conversation.SetPersonaStore(personaStore)
 	conversation.SetKnowledgeStore(projections)
 	conversation.SetSituationProvider(socialSituationProvider{social: socialStore, clock: clock})
+	conversation.SetToolSelector(lazyToolSelector{registry: registry, core: []string{"update_now"}, max: 4})
 	proactive := brain.NewProactiveService(events, model, channel, clock, conversationConfig)
 	outbox := brain.NewOutbox(events, channel, clock)
 	activity := life.NewActivityController(clock, life.DefaultActivityConfig())
@@ -145,8 +169,30 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		Life: lifeLoop, Activity: activity, Budget: budget,
 		Now: nowService, Tools: registry, ACP: acpCoordinator, Clock: clock,
 		Social: socialStore, Self: selfService, Channel: channel,
-		closers: []interface{ Close() error }{events, projections, personaStore, socialStore},
+		closers: []interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}},
 	}, nil
+}
+
+type eventStoreCloser struct{ events store.EventStore }
+
+func (c eventStoreCloser) Close() error { return closeEventStore(c.events) }
+
+func closeEventStore(events store.EventStore) error {
+	if closer, ok := events.(interface{ Close() error }); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
+type storeCloser struct{ store any }
+
+func (c storeCloser) Close() error { return closeAnyStore(c.store) }
+
+func closeAnyStore(store any) error {
+	if closer, ok := store.(interface{ Close() error }); ok {
+		return closer.Close()
+	}
+	return nil
 }
 
 func (r *Runtime) Close() error {

@@ -100,6 +100,9 @@ func TestExtractCommitmentsIsConservative(t *testing.T) {
 	if got := ExtractCommitments("你明天要加油", now); len(got) != 0 {
 		t.Fatalf("user obligation became her commitment: %+v", got)
 	}
+	if got := ExtractCommitments("我会记住的", now); len(got) != 0 {
+		t.Fatalf("bare acknowledgement became actionable commitment: %+v", got)
+	}
 }
 
 func TestNowServiceAppliesPatchAtomicallyWithInjectedClock(t *testing.T) {
