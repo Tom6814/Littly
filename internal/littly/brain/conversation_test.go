@@ -286,3 +286,38 @@ func TestConflictingRequestKeyWritesNeitherEventNorTurn(t *testing.T) {
 		t.Fatalf("conflicting request reached model/channel")
 	}
 }
+
+func TestTurnRecoveryMarksOnlyExpiredProcessingTurnsInterrupted(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	clock := testClock()
+	started := clock.Now()
+	for _, turnID := range []string{"old-turn", "fresh-turn"} {
+		turn := store.ConversationTurn{
+			TurnID: turnID, PersonID: "littly", ConversationID: "conv-a", Status: store.TurnProcessing,
+			StartedAt: started, DeliveryState: store.DeliveryNotAttempted,
+		}
+		if turnID == "fresh-turn" {
+			turn.StartedAt = started.Add(90 * time.Second)
+		}
+		if err := eventStore.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutTurn(turn) }); err != nil {
+			t.Fatalf("put turn: %v", err)
+		}
+	}
+	clock.Advance(2 * time.Minute)
+	recovered, err := NewTurnRecovery(eventStore, clock, time.Minute).RecoverInterrupted(ctx, "littly", 10)
+	if err != nil {
+		t.Fatalf("recover interrupted: %v", err)
+	}
+	if recovered != 1 {
+		t.Fatalf("expected one expired turn, recovered %d", recovered)
+	}
+	oldTurn, _, _ := eventStore.Turn(ctx, "old-turn")
+	freshTurn, _, _ := eventStore.Turn(ctx, "fresh-turn")
+	if oldTurn.Status != store.TurnInterrupted || oldTurn.FailureClass != store.FailureCancelled {
+		t.Fatalf("old turn not interrupted correctly: %+v", oldTurn)
+	}
+	if freshTurn.Status != store.TurnProcessing {
+		t.Fatalf("fresh turn was incorrectly interrupted: %+v", freshTurn)
+	}
+}
