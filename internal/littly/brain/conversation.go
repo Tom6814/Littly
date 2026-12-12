@@ -363,6 +363,16 @@ func (s *ConversationService) recallMemory(ctx context.Context, request store.So
 	})
 }
 
+func sourceRefs(item memory.RecallItem) []string {
+	if len(item.SourceEventIDs) > 0 {
+		return append([]string(nil), item.SourceEventIDs...)
+	}
+	if item.SourceEventID != "" {
+		return []string{item.SourceEventID}
+	}
+	return nil
+}
+
 func memoryCues(items []memory.RecallItem) []MemoryCue {
 	out := make([]MemoryCue, 0, len(items))
 	for _, item := range items {
@@ -372,7 +382,7 @@ func memoryCues(items []memory.RecallItem) []MemoryCue {
 		}
 		out = append(out, MemoryCue{
 			Text: item.Text, When: when, Uncertain: item.Uncertain,
-			SourceRefs: []string{item.SourceEventID}, Audience: item.AudienceScope,
+			SourceRefs: sourceRefs(item), Audience: item.AudienceScope,
 		})
 	}
 	return out
