@@ -1,11 +1,15 @@
 package life
 
 import (
+	"context"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/felinics/memoh/internal/littly/store"
 )
 
 func TestActivityLadderDriftsDownAndUserPreempts(t *testing.T) {
@@ -151,5 +155,164 @@ func TestGapTrackerReportsLongSleepOnce(t *testing.T) {
 	gap, detected = tracker.Observe(start.Add(10*time.Hour + time.Second))
 	if detected {
 		t.Fatalf("second observation repeated gap: (%v, %v)", gap, detected)
+	}
+}
+
+type fakeActuator struct {
+	calls  []ActRequest
+	result ActResult
+	err    error
+}
+
+func (f *fakeActuator) Act(ctx context.Context, request ActRequest) (ActResult, error) {
+	f.calls = append(f.calls, request)
+	if f.err != nil {
+		return ActResult{}, f.err
+	}
+	return f.result, nil
+}
+
+func testLoopClock() (*kernel.VirtualClock, *ActivityController) {
+	clock := kernel.NewVirtualClock(time.Date(2026, 3, 8, 15, 0, 0, 0, time.UTC))
+	activity := NewActivityController(clock, DefaultActivityConfig())
+	activity.RestoreLastUserActivity(clock.Now().Add(-time.Minute))
+	return clock, activity
+}
+
+func TestLoopCommitsAtMostOneIntentionPerTick(t *testing.T) {
+	clock, activity := testLoopClock()
+	tracker := NewInterruptTracker(clock)
+	budget := NewBudgetLedger(clock, 1000)
+	gate := NewInterruptGate(clock, 0.8, 3, QuietHours{})
+	actuator := &fakeActuator{result: ActResult{Acted: true, Tokens: 20, Summary: "完成了一件事"}}
+	loop := NewLoop(clock, activity, gate, tracker, budget, actuator, nil, 0.4)
+	result, err := loop.Tick(context.Background(), []Intention{
+		{ID: "low", Kind: "restless", Score: 0.5},
+		{ID: "high", Kind: "goal", Score: 0.9},
+	})
+	if err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if !result.Acted || len(actuator.calls) != 1 || actuator.calls[0].Intention.ID != "high" {
+		t.Fatalf("loop did not commit exactly one best intention: result=%+v calls=%+v", result, actuator.calls)
+	}
+	if budget.Spent() != 20 {
+		t.Fatalf("budget not charged once: %d", budget.Spent())
+	}
+}
+
+func TestLoopQuietHoursSuppressInterruptionButNotSilentWork(t *testing.T) {
+	clock, activity := testLoopClock()
+	clock.Set(time.Date(2026, 3, 8, 23, 30, 0, 0, time.UTC))
+	activity.RestoreLastUserActivity(clock.Now().Add(-time.Minute))
+	tracker := NewInterruptTracker(clock)
+	budget := NewBudgetLedger(clock, 1000)
+	gate := NewInterruptGate(clock, 0.8, 3, QuietHours{Enabled: true, StartHour: 22, EndHour: 8})
+	actuator := &fakeActuator{result: ActResult{Acted: true, Delivered: false, Summary: "安静地做完"}}
+	loop := NewLoop(clock, activity, gate, tracker, budget, actuator, nil, 0.4)
+	result, err := loop.Tick(context.Background(), []Intention{{
+		ID: "reach", Kind: "reach_out", Score: 0.95, RequiresInterrupt: true, CanActSilently: true,
+	}})
+	if err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if result.Gate.Allowed {
+		t.Fatalf("quiet hours allowed interruption: %+v", result.Gate)
+	}
+	if len(actuator.calls) != 1 || actuator.calls[0].InterruptAllowed {
+		t.Fatalf("silent work did not respect gate: %+v", actuator.calls)
+	}
+	if tracker.Count() != 0 {
+		t.Fatalf("suppressed interruption consumed daily attention: %d", tracker.Count())
+	}
+}
+
+func TestLoopRefusesInterruptOnlyIntentionDuringQuietHours(t *testing.T) {
+	clock, activity := testLoopClock()
+	clock.Set(time.Date(2026, 3, 8, 23, 30, 0, 0, time.UTC))
+	activity.RestoreLastUserActivity(clock.Now().Add(-time.Minute))
+	tracker := NewInterruptTracker(clock)
+	budget := NewBudgetLedger(clock, 1000)
+	gate := NewInterruptGate(clock, 0.8, 3, QuietHours{Enabled: true, StartHour: 22, EndHour: 8})
+	actuator := &fakeActuator{result: ActResult{Acted: true}}
+	loop := NewLoop(clock, activity, gate, tracker, budget, actuator, nil, 0.4)
+	result, err := loop.Tick(context.Background(), []Intention{{
+		ID: "reach", Kind: "reach_out", Score: 0.95, RequiresInterrupt: true,
+	}})
+	if err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if result.Acted || len(actuator.calls) != 0 {
+		t.Fatalf("interrupt-only work reached actuator during quiet hours: %+v", actuator.calls)
+	}
+}
+
+func TestLoopBudgetPressureSuppressesNonessentialBackgroundWork(t *testing.T) {
+	clock, activity := testLoopClock()
+	tracker := NewInterruptTracker(clock)
+	budget := NewBudgetLedger(clock, 100)
+	budget.Charge(100)
+	gate := NewInterruptGate(clock, 0.8, 3, QuietHours{})
+	actuator := &fakeActuator{result: ActResult{Acted: true}}
+	loop := NewLoop(clock, activity, gate, tracker, budget, actuator, nil, 0.4)
+	result, err := loop.Tick(context.Background(), []Intention{{ID: "optional", Score: 0.99}})
+	if err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if result.Acted || len(actuator.calls) != 0 {
+		t.Fatalf("nonessential work ran despite exhausted budget: %+v", result)
+	}
+}
+
+func TestLoopRecordsActedHeartbeatAsPrivateFact(t *testing.T) {
+	clock, activity := testLoopClock()
+	tracker := NewInterruptTracker(clock)
+	budget := NewBudgetLedger(clock, 1000)
+	gate := NewInterruptGate(clock, 0.8, 3, QuietHours{})
+	actuator := &fakeActuator{result: ActResult{Acted: true, Tokens: 3, Summary: "整理了记忆"}}
+	eventStore := openLifeEventStore(t)
+	loop := NewLoop(clock, activity, gate, tracker, budget, actuator, eventStore, 0.4)
+	result, err := loop.Tick(context.Background(), []Intention{{ID: "dreamish", Kind: "dream", Score: 0.8}})
+	if err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if result.EventID == "" {
+		t.Fatalf("acted tick did not record heartbeat: %+v", result)
+	}
+	event, found, err := eventStore.CurrentEvent(context.Background(), result.EventID)
+	if err != nil || !found {
+		t.Fatalf("heartbeat missing: found=%v err=%v", found, err)
+	}
+	if event.AudienceScope != store.AudienceAgentPrivate || event.Kind != store.EventKindHeartbeat || event.CorrelationID == "" {
+		t.Fatalf("heartbeat is not private traceable fact: %+v", event)
+	}
+}
+
+func openLifeEventStore(t *testing.T) *store.SQLiteEventStore {
+	t.Helper()
+	eventStore, err := store.OpenSQLiteEventStore(filepath.Join(t.TempDir(), "life.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = eventStore.Close() })
+	return eventStore
+}
+
+func TestIntentionsFromGoalsOnlySurfaceDueOpenCommitments(t *testing.T) {
+	now := time.Date(2026, 3, 9, 10, 0, 0, 0, time.UTC)
+	goals := []persona.Goal{
+		{ID: "future", Status: persona.GoalOpen, DueAt: now.Add(time.Hour)},
+		{ID: "due", Status: persona.GoalOpen, DueAt: now.Add(-time.Hour)},
+		{ID: "done", Status: persona.GoalDone, DueAt: now.Add(-time.Hour)},
+		{ID: "vague", Status: persona.GoalOpen, DueText: "稍后", CreatedAt: now.Add(-3 * time.Hour)},
+	}
+	intentions := IntentionsFromGoals(goals, now)
+	if len(intentions) != 2 {
+		t.Fatalf("unexpected due intentions: %+v", intentions)
+	}
+	for _, intention := range intentions {
+		if !intention.RequiresInterrupt || !intention.Essential {
+			t.Fatalf("commitment intention does not preserve importance/interrupt semantics: %+v", intention)
+		}
 	}
 }

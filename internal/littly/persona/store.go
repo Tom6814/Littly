@@ -1,0 +1,215 @@
+package persona
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+type GoalQuery struct {
+	InstanceID string
+	Status     string
+	DueBefore  time.Time
+	Limit      int
+}
+
+type Store interface {
+	Now(ctx context.Context, instanceID string) (NowState, bool, error)
+	PutNow(ctx context.Context, state NowState) error
+	PutGoal(ctx context.Context, goal Goal) error
+	Goal(ctx context.Context, id string) (Goal, bool, error)
+	Goals(ctx context.Context, query GoalQuery) ([]Goal, error)
+}
+
+type SQLiteStore struct {
+	db *sql.DB
+}
+
+func OpenSQLiteStore(path string) (*SQLiteStore, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	store := &SQLiteStore{db: db}
+	if err := store.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+func (s *SQLiteStore) Close() error { return s.db.Close() }
+
+func (s *SQLiteStore) migrate() error {
+	statements := []string{
+		`PRAGMA busy_timeout = 5000`,
+		`CREATE TABLE IF NOT EXISTS v3_now_states (
+			instance_id TEXT PRIMARY KEY,
+			doing TEXT NOT NULL,
+			feeling TEXT NOT NULL,
+			situation TEXT NOT NULL,
+			open_loops TEXT NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS v3_goals (
+			id TEXT PRIMARY KEY,
+			instance_id TEXT NOT NULL,
+			text TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			status TEXT NOT NULL,
+			source_event_id TEXT NOT NULL,
+			due_text TEXT NOT NULL,
+			due_at INTEGER NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			completed_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_v3_goals_instance_status ON v3_goals(instance_id, status, due_at)`,
+	}
+	for _, statement := range statements {
+		if _, err := s.db.Exec(statement); err != nil {
+			return fmt.Errorf("persona migrate: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteStore) Now(ctx context.Context, instanceID string) (NowState, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT doing, feeling, situation, open_loops, updated_at FROM v3_now_states WHERE instance_id = ?`, instanceID)
+	var state NowState
+	var situation, openLoops string
+	var updatedAt int64
+	state.InstanceID = instanceID
+	err := row.Scan(&state.Doing, &state.Feeling, &situation, &openLoops, &updatedAt)
+	if err == sql.ErrNoRows {
+		return NowState{}, false, nil
+	}
+	if err != nil {
+		return NowState{}, false, err
+	}
+	state.Situation = decodeLines(situation)
+	state.OpenLoops = decodeLines(openLoops)
+	state.UpdatedAt = nanoTime(updatedAt)
+	return state, true, nil
+}
+
+func (s *SQLiteStore) PutNow(ctx context.Context, state NowState) error {
+	if err := ValidateNowState(state); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_now_states(instance_id, doing, feeling, situation, open_loops, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(instance_id) DO UPDATE SET doing=excluded.doing, feeling=excluded.feeling,
+		situation=excluded.situation, open_loops=excluded.open_loops, updated_at=excluded.updated_at`,
+		state.InstanceID, state.Doing, state.Feeling, encodeLines(state.Situation), encodeLines(state.OpenLoops), unixNano(state.UpdatedAt))
+	return err
+}
+
+func (s *SQLiteStore) PutGoal(ctx context.Context, goal Goal) error {
+	if goal.Status == "" {
+		goal.Status = GoalOpen
+	}
+	if goal.Kind == "" {
+		goal.Kind = "intention"
+	}
+	if err := ValidateGoal(goal); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_goals(id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET text=excluded.text, kind=excluded.kind, status=excluded.status,
+		source_event_id=excluded.source_event_id, due_text=excluded.due_text, due_at=excluded.due_at, updated_at=excluded.updated_at, completed_at=excluded.completed_at`,
+		goal.ID, goal.InstanceID, goal.Text, goal.Kind, goal.Status, goal.SourceEventID, goal.DueText,
+		unixNano(goal.DueAt), unixNano(goal.CreatedAt), unixNano(goal.UpdatedAt), unixNano(goal.CompletedAt))
+	return err
+}
+
+func (s *SQLiteStore) Goal(ctx context.Context, id string) (Goal, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE id = ?`, id)
+	goal, err := scanGoal(row)
+	if err == sql.ErrNoRows {
+		return Goal{}, false, nil
+	}
+	return goal, err == nil, err
+}
+
+func (s *SQLiteStore) Goals(ctx context.Context, query GoalQuery) ([]Goal, error) {
+	if query.InstanceID == "" {
+		query.InstanceID = "littly"
+	}
+	if query.Limit <= 0 {
+		query.Limit = 50
+	}
+	sqlText := `SELECT id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE instance_id = ?`
+	args := []any{query.InstanceID}
+	if query.Status != "" {
+		sqlText += ` AND status = ?`
+		args = append(args, query.Status)
+	}
+	if !query.DueBefore.IsZero() {
+		sqlText += ` AND due_at > 0 AND due_at <= ?`
+		args = append(args, unixNano(query.DueBefore))
+	}
+	sqlText += ` ORDER BY CASE WHEN due_at = 0 THEN 1 ELSE 0 END, due_at ASC, created_at ASC LIMIT ?`
+	args = append(args, query.Limit)
+	rows, err := s.db.QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Goal{}
+	for rows.Next() {
+		goal, err := scanGoal(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, goal)
+	}
+	return out, rows.Err()
+}
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanGoal(row scanner) (Goal, error) {
+	var goal Goal
+	var dueAt, createdAt, updatedAt, completedAt int64
+	err := row.Scan(&goal.ID, &goal.InstanceID, &goal.Text, &goal.Kind, &goal.Status, &goal.SourceEventID, &goal.DueText,
+		&dueAt, &createdAt, &updatedAt, &completedAt)
+	goal.DueAt = nanoTime(dueAt)
+	goal.CreatedAt = nanoTime(createdAt)
+	goal.UpdatedAt = nanoTime(updatedAt)
+	goal.CompletedAt = nanoTime(completedAt)
+	return goal, err
+}
+
+func encodeLines(lines []string) string {
+	raw, _ := json.Marshal(cleanLines(lines))
+	return string(raw)
+}
+
+func decodeLines(raw string) []string {
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	return cleanLines(out)
+}
+
+func unixNano(value time.Time) int64 {
+	if value.IsZero() {
+		return 0
+	}
+	return value.UTC().UnixNano()
+}
+
+func nanoTime(value int64) time.Time {
+	if value == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, value).UTC()
+}
