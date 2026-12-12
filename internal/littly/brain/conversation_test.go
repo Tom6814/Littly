@@ -11,6 +11,7 @@ import (
 
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/store"
 	"github.com/felinics/memoh/internal/littly/tools"
 )
@@ -319,5 +320,31 @@ func TestTurnRecoveryMarksOnlyExpiredProcessingTurnsInterrupted(t *testing.T) {
 	}
 	if freshTurn.Status != store.TurnProcessing {
 		t.Fatalf("fresh turn was incorrectly interrupted: %+v", freshTurn)
+	}
+}
+
+func TestConversationSuccessfulReplyExtractsHerCommitments(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	personaStore, err := persona.OpenSQLiteStore(filepath.Join(t.TempDir(), "persona.db"))
+	if err != nil {
+		t.Fatalf("open persona store: %v", err)
+	}
+	defer personaStore.Close()
+	model := &FakeChatModel{}
+	model.QueueText("我会明天提醒你面试。")
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliverySent}}}
+	service := newConversationService(eventStore, model, channel, testClock(), nil, nil)
+	service.SetPersonaStore(personaStore)
+	result, err := service.HandleMessage(ctx, incoming("req-commitment", "明天面试好紧张"))
+	if err != nil {
+		t.Fatalf("handle commitment turn: %v", err)
+	}
+	goals, err := personaStore.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen})
+	if err != nil {
+		t.Fatalf("query goals: %v", err)
+	}
+	if len(goals) != 1 || goals[0].SourceEventID != result.AssistantEvent.ID || goals[0].DueText != "明天" {
+		t.Fatalf("commitment missing provenance/due evidence: %+v", goals)
 	}
 }

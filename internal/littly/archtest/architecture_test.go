@@ -30,7 +30,7 @@ func TestV3DomainDoesNotImportLegacyMemohCore(t *testing.T) {
 		modulePrefix + "internal/session",
 		modulePrefix + "internal/workspace",
 	}
-	for _, pkg := range []string{"life", "brain", "memory", "tools"} {
+	for _, pkg := range []string{"life", "brain", "memory", "persona", "tools"} {
 		for _, imported := range packageImports(t, "internal/littly/"+pkg) {
 			for _, prefix := range forbidden {
 				if strings.HasPrefix(imported, prefix) {
@@ -43,10 +43,11 @@ func TestV3DomainDoesNotImportLegacyMemohCore(t *testing.T) {
 
 func TestV3DomainDependencyDirection(t *testing.T) {
 	allowed := map[string][]string{
-		"life":   {"internal/littly/kernel", "internal/littly/store", "internal/littly/memory"},
-		"brain":  {"internal/littly/kernel", "internal/littly/store", "internal/littly/memory", "internal/littly/tools"},
-		"memory": {"internal/littly/kernel", "internal/littly/store"},
-		"tools":  {"internal/littly/kernel", "internal/littly/store"},
+		"life":    {"internal/littly/kernel", "internal/littly/store", "internal/littly/memory", "internal/littly/persona"},
+		"brain":   {"internal/littly/kernel", "internal/littly/store", "internal/littly/memory", "internal/littly/persona", "internal/littly/tools"},
+		"persona": {"internal/littly/kernel", "internal/littly/store"},
+		"memory":  {"internal/littly/kernel", "internal/littly/store"},
+		"tools":   {"internal/littly/kernel", "internal/littly/store"},
 	}
 	for pkg, allowedPrefixes := range allowed {
 		for _, imported := range packageImports(t, "internal/littly/"+pkg) {
@@ -69,7 +70,7 @@ func TestV3DomainDependencyDirection(t *testing.T) {
 
 func TestDomainLogicDoesNotReadWallClockDirectly(t *testing.T) {
 	root := repoRoot(t)
-	for _, pkg := range []string{"life", "brain", "memory", "tools"} {
+	for _, pkg := range []string{"life", "brain", "memory", "persona", "tools"} {
 		dir := filepath.Join(root, "internal", "littly", pkg)
 		entries, err := os.ReadDir(dir)
 		if err != nil {

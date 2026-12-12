@@ -11,6 +11,7 @@ import (
 
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/store"
 	"github.com/felinics/memoh/internal/littly/tools"
 )
@@ -85,16 +86,17 @@ type ConversationResult struct {
 // uses the slow life loop only as an observer, and never lets a failed model
 // turn invent a memory.
 type ConversationService struct {
-	store     store.EventStore
-	model     ChatModel
-	prompts   PromptBuilder
-	recall    Recaller
-	toolExec  ToolExecutor
-	approver  ToolApprover
-	toolSpecs []tools.Spec
-	channel   Channel
-	clock     kernel.Clock
-	config    ConversationConfig
+	store        store.EventStore
+	model        ChatModel
+	prompts      PromptBuilder
+	recall       Recaller
+	toolExec     ToolExecutor
+	approver     ToolApprover
+	toolSpecs    []tools.Spec
+	channel      Channel
+	clock        kernel.Clock
+	personaStore persona.Store
+	config       ConversationConfig
 }
 
 func NewConversationService(
@@ -129,6 +131,12 @@ func NewConversationService(
 		toolExec: toolExec, approver: approver, toolSpecs: append([]tools.Spec(nil), toolSpecs...),
 		channel: channel, clock: clock, config: config,
 	}
+}
+
+// SetPersonaStore connects commitment persistence. It is optional so tests and
+// degraded runtimes can keep the reactive fast path working without persona state.
+func (s *ConversationService) SetPersonaStore(personaStore persona.Store) {
+	s.personaStore = personaStore
 }
 
 func (s *ConversationService) HandleMessage(ctx context.Context, input IncomingMessage) (ConversationResult, error) {
@@ -317,12 +325,31 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 	if err != nil {
 		return ConversationResult{}, store.FailurePersistence, err.Error()
 	}
+	s.recordCommitments(ctx, assistantEvent)
 
 	updated, _ := NewOutbox(s.store, s.channel, s.clock).deliverTurn(ctx, turn)
 	if updated.TurnID != "" {
 		turn = updated
 	}
 	return ConversationResult{Turn: turn, AssistantEvent: assistantEvent, Response: final, ToolCalls: toolResults, PromptStaticHash: built.StaticHash}, "", ""
+}
+
+func (s *ConversationService) recordCommitments(ctx context.Context, assistantEvent store.SourceEvent) {
+	if s.personaStore == nil {
+		return
+	}
+	now := s.clock.Now()
+	for _, candidate := range persona.ExtractCommitments(assistantEvent.Content, now) {
+		goal := persona.Goal{
+			ID: persona.CommitmentGoalID(assistantEvent.ID, candidate.Text), InstanceID: assistantEvent.PersonID,
+			Text: candidate.Text, Kind: "commitment", Status: persona.GoalOpen,
+			SourceEventID: assistantEvent.ID, DueText: candidate.DueText, DueAt: candidate.DueAt,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		// A commitment write failure must not retract or corrupt the already
+		// recorded utterance; recovery can derive it again from the assistant event.
+		_ = s.personaStore.PutGoal(ctx, goal)
+	}
 }
 
 func (s *ConversationService) conversationMessages(ctx context.Context, request store.SourceEvent) ([]Message, time.Time, error) {

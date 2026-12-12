@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/felinics/memoh/internal/littly/store"
+	_ "modernc.org/sqlite"
 )
 
 // SQLiteProjectionStore persists rebuildable memory/knowledge projections.

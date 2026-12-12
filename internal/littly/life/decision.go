@@ -5,8 +5,18 @@ package life
 // commits to acting.
 type Intention struct {
 	ID                string
+	Kind              string
 	Score             float64
 	RequiresInterrupt bool
+	// CanActSilently means the work itself may proceed even when Gate 2 refuses
+	// to spend a person's attention; the outward interruption remains suppressed.
+	CanActSilently bool
+	// Essential work may continue under budget pressure. User-initiated
+	// conversation never depends on this background budget path.
+	Essential bool
+	// AllowedActivities optionally constrains when this work may run. Empty means
+	// every activity state may consider it.
+	AllowedActivities []Activity
 }
 
 type Decision struct {
