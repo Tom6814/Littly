@@ -7,8 +7,8 @@
   <style>
     :root { color-scheme: light; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#f6f1e8; color:#2b2520; }
     body { margin:0; min-height:100vh; display:grid; place-items:center; }
-    main { width:min(920px, calc(100vw - 32px)); height:min(760px, calc(100vh - 32px)); display:grid; grid-template-columns: 1fr 280px; gap:16px; }
-    section, aside { background:rgba(255,255,255,.82); border:1px solid #e1d8ca; border-radius:20px; box-shadow:0 12px 40px rgba(74,53,31,.08); }
+    main { width:min(1080px, calc(100vw - 32px)); height:min(780px, calc(100vh - 32px)); display:grid; grid-template-columns: 1fr 340px; gap:16px; }
+    section, aside { background:rgba(255,255,255,.84); border:1px solid #e1d8ca; border-radius:20px; box-shadow:0 12px 40px rgba(74,53,31,.08); }
     section { display:flex; flex-direction:column; overflow:hidden; }
     header { padding:18px 20px 10px; }
     h1 { font-size:22px; margin:0; font-weight:650; }
@@ -17,21 +17,27 @@
     .me { margin-left:auto; background:#dfece1; border-bottom-right-radius:5px; }
     .her { background:#fff; border:1px solid #e8dfd2; border-bottom-left-radius:5px; }
     form { display:flex; gap:8px; padding:14px; border-top:1px solid #eadfd1; }
-    input, textarea, button { font:inherit; }
+    input, textarea, button, select { font:inherit; }
     #text { flex:1; border:1px solid #d8cbbb; border-radius:13px; padding:11px 12px; background:#fffaf3; }
-    button { border:0; border-radius:13px; padding:0 16px; background:#6e5b43; color:white; cursor:pointer; }
+    button { border:0; border-radius:13px; padding:9px 14px; background:#6e5b43; color:white; cursor:pointer; }
+    button.secondary { background:#e5d9c7; color:#4b3d2e; }
     aside { padding:16px; overflow:auto; }
-    aside h2 { font-size:14px; color:#776754; margin:0 0 8px; }
+    aside h2 { font-size:14px; color:#776754; margin:14px 0 8px; }
+    aside h2:first-child { margin-top:0; }
     #now { font-size:13px; line-height:1.6; white-space:pre-wrap; color:#4e4236; }
-    #token { width:100%; box-sizing:border-box; border:1px solid #d8cbbb; border-radius:10px; padding:8px; margin-bottom:12px; background:#fffaf3; }
+    #token, .panel input, .panel textarea, .panel select { width:100%; box-sizing:border-box; border:1px solid #d8cbbb; border-radius:10px; padding:8px; margin:4px 0 8px; background:#fffaf3; }
+    .panel textarea { min-height:64px; resize:vertical; }
     .hint { font-size:12px; color:#8b7b67; line-height:1.5; }
-    @media(max-width:720px){ main{grid-template-columns:1fr} aside{display:none} }
+    .status { font-size:12px; color:#55704f; min-height:18px; margin-top:6px; }
+    details { border-top:1px solid #eadfd1; padding:9px 0; }
+    summary { cursor:pointer; font-size:13px; color:#5e5042; font-weight:600; }
+    @media(max-width:760px){ main{grid-template-columns:1fr} aside{display:none} }
   </style>
 </head>
 <body>
 <main>
   <section>
-    <header><h1>Littly</h1><div class="hint">本地 v3 最小生活界面</div></header>
+    <header><h1>Littly</h1><div class="hint">本地 v3 生活界面</div></header>
     <div id="log"></div>
     <form id="chat"><input id="text" autocomplete="off" placeholder="对她说点什么…"><button>发送</button></form>
   </section>
@@ -40,6 +46,44 @@
     <input id="token" placeholder="如果启动时设置了 token，填在这里">
     <h2>她此刻</h2>
     <div id="now">还没有状态。</div>
+    <div id="presenceStatus" class="hint"></div>
+
+    <details class="panel" open>
+      <summary>Owner 绑定</summary>
+      <div class="hint">第一次使用时，把你在这个本地网页里的身份绑定为稳定的人。未绑定的外部身份不会被静默当成 owner。</div>
+      <input id="ownerName" placeholder="你的称呼，例如 Silver">
+      <button id="bindOwner">创建并绑定 owner</button>
+      <div id="bindStatus" class="status"></div>
+    </details>
+
+    <details class="panel">
+      <summary>给她一张纸 / 一个做法</summary>
+      <select id="workspaceKind"><option value="note">纸条 note</option><option value="draft">草稿 draft</option><option value="skill">做法 skill</option></select>
+      <input id="workspaceTitle" placeholder="标题">
+      <textarea id="workspaceBody" placeholder="内容"></textarea>
+      <button id="saveWorkspace">保存到 workspace</button>
+      <div id="workspaceStatus" class="status"></div>
+    </details>
+
+    <details class="panel">
+      <summary>添加外部知识</summary>
+      <input id="knowledgeTitle" placeholder="标题">
+      <input id="knowledgeDoc" placeholder="文档 id，例如 book-1">
+      <input id="knowledgeSpan" placeholder="span，例如 p12">
+      <textarea id="knowledgeText" placeholder="她从外部材料知道的内容；不是亲身经历"></textarea>
+      <button id="saveKnowledge">保存知识</button>
+      <div id="knowledgeStatus" class="status"></div>
+    </details>
+
+    <details class="panel">
+      <summary>委托一件长程任务（ACP）</summary>
+      <input id="acpGoal" placeholder="目标，例如整理这个目录里的笔记">
+      <input id="acpArtifact" placeholder="产出文件，例如 notes-summary.md">
+      <select id="acpRisk"><option value="sandbox">sandbox</option><option value="network">network（需审批）</option><option value="publish">publish（需审批）</option><option value="credential">credential（需审批）</option><option value="delete">delete（需审批）</option></select>
+      <button id="submitACP">提交任务</button>
+      <div id="acpStatus" class="status"></div>
+    </details>
+
     <p class="hint">主动消息会出现在左侧；刷新页面后当前 feed 只保留运行期间的新消息，持久事实仍在 v3 store。</p>
   </aside>
 </main>
@@ -49,6 +93,8 @@ const text = document.getElementById('text');
 const tokenInput = document.getElementById('token');
 tokenInput.value = localStorage.getItem('littly-owner-token') || '';
 let cursor = 0;
+let ownerReady = false;
+let lastTypingSent = 0;
 function add(role, body) {
   const div = document.createElement('div');
   div.className = 'msg ' + (role === 'me' ? 'me' : 'her');
@@ -63,22 +109,39 @@ function headers(json=true) {
   if (token) h.authorization = 'Bearer ' + token;
   return h;
 }
+async function api(path, body) {
+  const resp = await fetch(path, {method: body ? 'POST' : 'GET', headers:headers(!!body), body: body ? JSON.stringify(body) : undefined});
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || data.message || ('HTTP ' + resp.status));
+  return data;
+}
+function setStatus(id, message, bad=false) {
+  const el = document.getElementById(id);
+  el.textContent = message;
+  el.style.color = bad ? '#a24435' : '#55704f';
+}
 async function refreshNow() {
   try {
-    const resp = await fetch('/v3/now', {headers: headers(false)});
-    if (!resp.ok) return;
-    const now = await resp.json();
+    const now = await api('/v3/now');
     document.getElementById('now').textContent = [now.doing, now.feeling, ...(now.situation||[]), ...(now.open_loops||[])].filter(Boolean).join('\n') || '还没有状态。';
   } catch {}
 }
+async function refreshOwner() {
+  try {
+    const data = await api('/v3/people');
+    ownerReady = (data.people || []).some(p => p.id === 'owner');
+    document.getElementById('presenceStatus').textContent = ownerReady ? 'owner 已绑定；网页会自动报告在线/输入/离开。' : 'owner 尚未绑定。';
+  } catch { ownerReady = false; }
+}
+async function sendPresence(state) {
+  if (!ownerReady) return;
+  try { await api('/v3/presence', {person_id:'owner', channel:'web', conversation_id:'local', state}); } catch {}
+}
 async function poll() {
   try {
-    const resp = await fetch('/v3/channel/poll?since=' + cursor, {headers: headers(false)});
-    if (resp.ok) {
-      const data = await resp.json();
-      cursor = data.next;
-      for (const msg of data.messages || []) add('her', msg.body);
-    }
+    const data = await api('/v3/channel/poll?since=' + cursor);
+    cursor = data.next;
+    for (const msg of data.messages || []) add('her', msg.body);
   } catch {}
 }
 document.getElementById('chat').addEventListener('submit', async (ev) => {
@@ -88,16 +151,55 @@ document.getElementById('chat').addEventListener('submit', async (ev) => {
   localStorage.setItem('littly-owner-token', tokenInput.value.trim());
   text.value = '';
   add('me', content);
+  sendPresence('online');
   try {
-    const resp = await fetch('/v3/chat', {method:'POST', headers:headers(), body:JSON.stringify({
-      request_key: crypto.randomUUID(), conversation_id:'local', conversation_type:'private', channel:'web', actor_id:'owner', peer_id:'owner', content
-    })});
-    const data = await resp.json();
-    if (!resp.ok) add('her', '（出错了）' + (data.error || resp.status));
-  } catch (err) { add('her', '（连接失败）'); }
+    await api('/v3/chat', {request_key: crypto.randomUUID(), conversation_id:'local', conversation_type:'private', channel:'web', actor_id:'owner', peer_id:'owner', content});
+  } catch (err) { add('her', '（出错了）' + err.message); }
 });
-refreshNow(); poll();
-setInterval(refreshNow, 10000); setInterval(poll, 2000);
+text.addEventListener('input', () => {
+  const now = Date.now();
+  if (now - lastTypingSent > 3000) { lastTypingSent = now; sendPresence('typing'); }
+});
+document.getElementById('bindOwner').addEventListener('click', async () => {
+  const name = document.getElementById('ownerName').value.trim() || 'Silver';
+  try {
+    await api('/v3/people', {id:'owner', display_name:name, tier:'intimate', relationship:'owner', important:true});
+    await api('/v3/accounts/bind', {person_id:'owner', channel:'web', external_id:'owner', conversation_id:'local', verified:true});
+    ownerReady = true;
+    setStatus('bindStatus', '已绑定。');
+    sendPresence('online');
+  } catch (err) { setStatus('bindStatus', err.message, true); }
+});
+document.getElementById('saveWorkspace').addEventListener('click', async () => {
+  try {
+    await api('/v3/workspace', {kind:workspaceKind.value, title:workspaceTitle.value.trim(), body:workspaceBody.value.trim()});
+    setStatus('workspaceStatus', '已保存。');
+    workspaceTitle.value = workspaceBody.value = '';
+  } catch (err) { setStatus('workspaceStatus', err.message, true); }
+});
+document.getElementById('saveKnowledge').addEventListener('click', async () => {
+  try {
+    await api('/v3/knowledge', {title:knowledgeTitle.value.trim(), text:knowledgeText.value.trim(), origin:'document', document_id:knowledgeDoc.value.trim(), span:knowledgeSpan.value.trim(), audience_scope:'dyad_private', audience_people_ids:['owner'], audience_conversation_id:'local'});
+    setStatus('knowledgeStatus', '已保存。');
+    knowledgeTitle.value = knowledgeText.value = knowledgeDoc.value = knowledgeSpan.value = '';
+  } catch (err) { setStatus('knowledgeStatus', err.message, true); }
+});
+document.getElementById('submitACP').addEventListener('click', async () => {
+  try {
+    const risk = acpRisk.value;
+    const task = await api('/v3/acp/tasks', {goal:acpGoal.value.trim(), output_artifact:acpArtifact.value.trim(), done_when:['产出文件存在且内容非空'], budget_tokens:4000, max_steps:4, risk, approved:risk==='sandbox', idempotency_key:crypto.randomUUID()});
+    setStatus('acpStatus', '已提交：' + (task.id || task.ID || 'task'));
+    acpGoal.value = acpArtifact.value = '';
+  } catch (err) { setStatus('acpStatus', err.message, true); }
+});
+document.addEventListener('visibilitychange', () => sendPresence(document.hidden ? 'away' : 'online'));
+window.addEventListener('beforeunload', () => {
+  if (!ownerReady) return;
+  const token = tokenInput.value.trim();
+  fetch('/v3/presence', {method:'POST', keepalive:true, headers:headers(), body:JSON.stringify({person_id:'owner',channel:'web',conversation_id:'local',state:'offline'})}).catch(()=>{});
+});
+refreshNow(); refreshOwner().then(() => sendPresence('online')); poll();
+setInterval(refreshNow, 10000); setInterval(refreshOwner, 30000); setInterval(poll, 2000);
 </script>
 </body>
 </html>

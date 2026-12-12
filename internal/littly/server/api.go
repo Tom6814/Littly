@@ -44,6 +44,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/chat", a.withAuth(a.handleChat))
 	mux.HandleFunc("GET /v3/now", a.withAuth(a.handleNow))
 	mux.HandleFunc("POST /v3/people", a.withAuth(a.handlePutPerson))
+	mux.HandleFunc("GET /v3/people", a.withAuth(a.handlePeople))
 	mux.HandleFunc("POST /v3/accounts/bind", a.withAuth(a.handleBindAccount))
 	mux.HandleFunc("POST /v3/presence", a.withAuth(a.handlePutPresence))
 	mux.HandleFunc("GET /v3/channel/poll", a.withAuth(a.handleChannelPoll))
@@ -105,6 +106,18 @@ func (a *API) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (a *API) handlePeople(w http.ResponseWriter, r *http.Request) {
+	people, err := a.runtime.Social.People(r.Context(), "littly", 100)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if people == nil {
+		people = []social.Person{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"people": people})
 }
 
 type personAPIRequest struct {

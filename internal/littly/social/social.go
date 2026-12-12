@@ -19,17 +19,17 @@ const (
 )
 
 type Person struct {
-	ID           string
-	InstanceID   string
-	DisplayName  string
-	Nickname     string
-	Timezone     string
-	Tier         string
-	Relationship string
-	Important    bool
-	Brief        string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID           string    `json:"id"`
+	InstanceID   string    `json:"instance_id"`
+	DisplayName  string    `json:"display_name"`
+	Nickname     string    `json:"nickname"`
+	Timezone     string    `json:"timezone"`
+	Tier         string    `json:"tier"`
+	Relationship string    `json:"relationship"`
+	Important    bool      `json:"important"`
+	Brief        string    `json:"brief"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 func ValidatePerson(person Person) error {
@@ -91,15 +91,15 @@ func ValidatePresence(presence Presence) error {
 }
 
 type ChannelAccount struct {
-	ID             string
-	InstanceID     string
-	PersonID       string
-	Channel        string
-	ExternalID     string
-	ConversationID string
-	Verified       bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID             string    `json:"id"`
+	InstanceID     string    `json:"instance_id"`
+	PersonID       string    `json:"person_id"`
+	Channel        string    `json:"channel"`
+	ExternalID     string    `json:"external_id"`
+	ConversationID string    `json:"conversation_id"`
+	Verified       bool      `json:"verified"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 func ValidateChannelAccount(account ChannelAccount) error {
