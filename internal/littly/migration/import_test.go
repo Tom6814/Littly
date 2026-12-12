@@ -68,3 +68,44 @@ func TestImportV2StateImportsOnlyEvidenceBackedData(t *testing.T) {
 		t.Fatalf("imported binding wrong: %+v found=%v err=%v", account, found, err)
 	}
 }
+
+func TestImportV2StateRerunSkipsIdenticalEvidenceInsteadOfDuplicating(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)
+	state := store.State{
+		People:   []store.Person{{ID: "owner", DisplayName: "Silver", Channel: "web", ExternalID: "owner", Tier: "intimate", Relationship: "owner", Important: true, CreatedAt: at, UpdatedAt: at}},
+		Messages: []store.Message{{ID: "m1", ConversationID: "c1", ConversationType: "private", Channel: "web", PeopleID: "owner", Role: "user", Content: "明天面试", At: at}},
+	}
+	events, err := store.OpenSQLiteEventStore(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer events.Close()
+	projections, err := memory.OpenSQLiteProjectionStore(filepath.Join(t.TempDir(), "memory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer projections.Close()
+	socialStore, err := social.OpenSQLiteStore(filepath.Join(t.TempDir(), "social.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socialStore.Close()
+	clock := kernel.NewVirtualClock(time.Date(2026, 3, 9, 0, 0, 0, 0, time.UTC))
+	first, err := ImportV2State(ctx, state, events, projections, socialStore, clock)
+	if err != nil || first.ImportedEvents != 1 {
+		t.Fatalf("first import: %+v err=%v", first, err)
+	}
+	clock.Advance(time.Minute)
+	second, err := ImportV2State(ctx, state, events, projections, socialStore, clock)
+	if err != nil {
+		t.Fatalf("rerun import: %v", err)
+	}
+	if second.ImportedEvents != 0 {
+		t.Fatalf("rerun duplicated imported events: %+v", second)
+	}
+	all, err := events.CurrentEvents(ctx, store.EventQuery{Limit: 10})
+	if err != nil || len(all) != 1 {
+		t.Fatalf("rerun changed source fact count: %+v err=%v", all, err)
+	}
+}

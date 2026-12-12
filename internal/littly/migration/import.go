@@ -108,13 +108,29 @@ func importPlan(ctx context.Context, state store.State, plan store.MigrationPlan
 			Content: diary.Content, Payload: map[string]any{"migration_legacy_id": diary.ID, "day": diary.Day, "mood": diary.Mood},
 			OccurredAt: at, RecordedAt: at, TimePrecision: precision, CorrelationID: corrID,
 		})
-		result.ImportedDiaries++
 	}
-	if len(sourceEvents) > 0 {
-		if _, err := events.AppendEvents(ctx, sourceEvents...); err != nil {
+	pending := []store.SourceEvent{}
+	for _, event := range sourceEvents {
+		existing, found, err := events.CurrentEvent(ctx, event.ID)
+		if err != nil {
 			return result, err
 		}
-		result.ImportedEvents = len(sourceEvents)
+		if found {
+			if sameMigratedEvent(existing, event) {
+				continue
+			}
+			return result, fmt.Errorf("migration event %q conflicts with existing v3 event", event.ID)
+		}
+		if event.Kind == store.EventKindDiary {
+			result.ImportedDiaries++
+		}
+		pending = append(pending, event)
+	}
+	if len(pending) > 0 {
+		if _, err := events.AppendEvents(ctx, pending...); err != nil {
+			return result, err
+		}
+		result.ImportedEvents = len(pending)
 	}
 	if err := importLegacyPeople(ctx, state, plan, socialStore, corrID, &result); err != nil {
 		return result, err
@@ -157,6 +173,21 @@ func importPlan(ctx context.Context, state store.State, plan store.MigrationPlan
 	}
 	result.ImportedMemories = imported
 	return result, nil
+}
+
+func sameMigratedEvent(existing, candidate store.SourceEvent) bool {
+	if existing.LifecycleStatus != "" && existing.LifecycleStatus != store.EventActive {
+		return false
+	}
+	// Correlation ids name each migration run, not the historical fact itself;
+	// everything that makes the migrated evidence the same evidence must match.
+	existing.CorrelationID = ""
+	candidate.CorrelationID = ""
+	return existing.ID == candidate.ID && existing.PersonID == candidate.PersonID &&
+		existing.ConversationID == candidate.ConversationID && existing.Channel == candidate.Channel &&
+		existing.ActorID == candidate.ActorID && existing.PeerID == candidate.PeerID &&
+		existing.Role == candidate.Role && existing.Kind == candidate.Kind &&
+		existing.Content == candidate.Content && existing.OccurredAt.Equal(candidate.OccurredAt)
 }
 
 func importLegacyPeople(ctx context.Context, state store.State, plan store.MigrationPlan, socialStore social.Store, corrID string, result *ImportResult) error {
