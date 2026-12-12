@@ -55,7 +55,7 @@ func main() {
 	defer runtime.Close()
 	ctx := context.Background()
 	if *dream {
-		result, err := runtime.DreamRunner(model).Run(ctx, life.DreamRequest{InstanceID: "littly"})
+		result, err := runtime.DreamRunner(model).RunNext(ctx, life.DreamRequest{InstanceID: "littly"})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "dream failed: %v\n", err)
 			os.Exit(1)

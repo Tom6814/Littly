@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,5 +138,50 @@ func TestDreamRunnerMalformedJSONFailsWithoutWritingMemory(t *testing.T) {
 	contract, found, _ := eventStore.WorkContract(ctx, "dream-bad")
 	if !found || contract.Status != store.WorkFailed {
 		t.Fatalf("failure contract missing: %+v found=%v", contract, found)
+	}
+}
+
+func TestDreamHighWatermarkAndRunNextResumeCursor(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	projections := openDreamProjections(t)
+	model := &brain.FakeChatModel{}
+	late := store.SourceEvent{ID: "dream-late", PersonID: "littly", ConversationID: "conv-a", ConversationType: "private", Channel: "test", ActorID: "person-a", PeerID: "person-a", ParticipantIDs: []string{"person-a"}, AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"person-a"}, Role: "user", Kind: store.EventKindMessage, Content: "刚刚又补充了一句", OccurredAt: time.Date(2026, 3, 8, 21, 5, 0, 0, time.UTC), RecordedAt: time.Date(2026, 3, 8, 21, 5, 0, 0, time.UTC)}
+	model.Handler = func(ctx context.Context, req brain.ChatRequest) (brain.ChatResponse, error) {
+		var transcript strings.Builder
+		for _, message := range req.Messages {
+			transcript.WriteString(message.Content)
+		}
+		if strings.Contains(transcript.String(), "dream-late") {
+			return brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, Content: dreamModelOutput(t, []string{"dream-late"})}}, nil
+		}
+		if _, err := eventStore.AppendEvents(ctx, late); err != nil {
+			return brain.ChatResponse{}, err
+		}
+		return brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, Content: dreamModelOutput(t, []string{"dream-u1"})}}, nil
+	}
+	runner := NewDreamRunner(eventStore, projections, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC)))
+	before, err := eventStore.LatestChangeSeq(ctx)
+	if err != nil {
+		t.Fatalf("latest change seq: %v", err)
+	}
+	first, err := runner.RunNext(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-first"})
+	if err != nil {
+		t.Fatalf("first dream: %v", err)
+	}
+	if len(first.InputEventIDs) != 2 {
+		t.Fatalf("late event leaked into high-watermark batch: %+v", first.InputEventIDs)
+	}
+	cursor, err := LatestDreamCursor(ctx, eventStore)
+	if err != nil || cursor != before {
+		t.Fatalf("success cursor wrong: cursor=%d before=%d err=%v", cursor, before, err)
+	}
+	second, err := runner.RunNext(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-second"})
+	if err != nil {
+		t.Fatalf("second dream: %v", err)
+	}
+	if len(second.InputEventIDs) != 1 || second.InputEventIDs[0] != "dream-late" {
+		t.Fatalf("dream did not resume after proven cursor: %+v", second.InputEventIDs)
 	}
 }
