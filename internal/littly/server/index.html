@@ -42,73 +42,73 @@
     <form id="chat"><input id="text" autocomplete="off" placeholder="对她说点什么…"><button>发送</button></form>
   </section>
   <aside>
-    <h2>Owner token</h2>
-    <input id="token" placeholder="如果启动时设置了 token，填在这里">
+    <h2>主人令牌</h2>
+    <input id="token" placeholder="如果启动时设置了访问令牌，填在这里">
     <h2>她此刻</h2>
     <div id="now">还没有状态。</div>
     <div id="presenceStatus" class="hint"></div>
     <div id="lifeStatus" class="hint"></div>
 
     <details class="panel" open>
-      <summary>Owner 绑定</summary>
-      <div class="hint">第一次使用时，把你在这个本地网页里的身份绑定为稳定的人。未绑定的外部身份不会被静默当成 owner。</div>
+      <summary>绑定主人身份</summary>
+      <div class="hint">第一次使用时，把你在这个本地网页里的身份绑定为稳定的人。没有确认过的外部身份不会被静默当成你。</div>
       <input id="ownerName" placeholder="你的称呼，例如 Silver">
-      <button id="bindOwner">创建并绑定 owner</button>
+      <button id="bindOwner">创建并绑定</button>
       <div id="bindStatus" class="status"></div>
     </details>
 
 
     <details class="panel">
       <summary>添加联系人 / 绑定渠道身份</summary>
-      <input id="personID" placeholder="person id，例如 alice">
+      <input id="personID" placeholder="联系人代号，例如 alice">
       <input id="personName" placeholder="称呼">
-      <select id="personTier"><option value="stranger">stranger</option><option value="acquaintance">acquaintance</option><option value="friend">friend</option><option value="intimate">intimate</option><option value="blocked">blocked</option><option value="archived">archived</option></select>
-      <input id="personChannel" placeholder="channel，例如 telegram">
-      <input id="personExternal" placeholder="external id">
-      <input id="personConversation" placeholder="conversation id">
+      <select id="personTier"><option value="stranger">陌生</option><option value="acquaintance">相识</option><option value="friend">朋友</option><option value="intimate">亲密</option><option value="blocked">屏蔽</option><option value="archived">归档</option></select>
+      <input id="personChannel" placeholder="渠道，例如 telegram">
+      <input id="personExternal" placeholder="渠道里的账号标识">
+      <input id="personConversation" placeholder="会话标识">
       <button id="savePerson">保存并绑定</button>
       <div id="personStatus" class="status"></div>
     </details>
 
     <details class="panel">
       <summary>给她一张纸 / 一个做法</summary>
-      <select id="workspaceKind"><option value="note">纸条 note</option><option value="draft">草稿 draft</option><option value="skill">做法 skill</option></select>
+      <select id="workspaceKind"><option value="note">纸条</option><option value="draft">草稿</option><option value="skill">做法</option></select>
       <input id="workspaceTitle" placeholder="标题">
       <textarea id="workspaceBody" placeholder="内容"></textarea>
-      <button id="saveWorkspace">保存到 workspace</button>
+      <button id="saveWorkspace">保存到她的工作面</button>
       <div id="workspaceStatus" class="status"></div>
     </details>
 
     <details class="panel">
       <summary>添加外部知识</summary>
       <input id="knowledgeTitle" placeholder="标题">
-      <input id="knowledgeDoc" placeholder="文档 id，例如 book-1">
-      <input id="knowledgeSpan" placeholder="span，例如 p12">
+      <input id="knowledgeDoc" placeholder="资料编号，例如 book-1">
+      <input id="knowledgeSpan" placeholder="位置，例如第 12 段">
       <textarea id="knowledgeText" placeholder="她从外部材料知道的内容；不是亲身经历"></textarea>
       <button id="saveKnowledge">保存知识</button>
       <div id="knowledgeStatus" class="status"></div>
     </details>
 
     <details class="panel">
-      <summary>委托一件长程任务（ACP）</summary>
+      <summary>委托一件长程任务</summary>
       <input id="acpGoal" placeholder="目标，例如整理这个目录里的笔记">
       <input id="acpArtifact" placeholder="产出文件，例如 notes-summary.md">
-      <select id="acpRisk"><option value="sandbox">sandbox</option><option value="network">network（需审批）</option><option value="publish">publish（需审批）</option><option value="credential">credential（需审批）</option><option value="delete">delete（需审批）</option></select>
+      <select id="acpRisk"><option value="sandbox">只在安全工作区</option><option value="network">需要联网（需审批）</option><option value="publish">会向外发布（需审批）</option><option value="credential">会用凭据（需审批）</option><option value="delete">会删除内容（需审批）</option></select>
       <button id="submitACP">提交任务</button>
       <div id="acpStatus" class="status"></div>
     </details>
 
 
     <details class="panel">
-      <summary>成长提案（shadow）</summary>
-      <div class="hint">Growth 先形成有证据的提案；只有这里明确应用，才会改变她的 public self。</div>
-      <button id="runGrowth" class="secondary">生成一次 shadow 提案</button>
+      <summary>成长提案</summary>
+      <div class="hint">她会先拿出有证据的成长提案；只有你明确同意，才会改变她对外的自我描述。</div>
+      <button id="runGrowth" class="secondary">观察一次可能的成长</button>
       <button id="refreshGrowth" class="secondary">刷新列表</button>
       <div id="growthList" class="hint"></div>
       <div id="growthStatus" class="status"></div>
     </details>
 
-    <p class="hint">对话历史会从 v3 store 恢复；主动消息会出现在左侧。</p>
+    <p class="hint">对话历史会从本地档案恢复；她主动开口时也会出现在左侧。</p>
   </aside>
 </main>
 <script>
@@ -171,10 +171,14 @@ async function refreshNow() {
     document.getElementById('now').textContent = [now.doing, now.feeling, ...(now.situation||[]), ...(now.open_loops||[])].filter(Boolean).join('\n') || '还没有状态。';
   } catch {}
 }
+function activityLabel(activity) {
+  return {ENGAGED:'正在相处', IDLE:'安静独处', DORMANT:'休眠', DREAM:'整理记忆'}[activity] || activity || '未知';
+}
 async function refreshStatus() {
   try {
     const status = await api('/v3/status');
-    document.getElementById('lifeStatus').textContent = `活动 ${status.activity} · 后台 ${status.background_tokens_today}/${status.background_token_limit} tokens · dream cursor ${status.dream_cursor}/${status.latest_change_seq}`;
+    const growth = status.pending_growth_proposals ? ` · 待决定成长 ${status.pending_growth_proposals} 条` : '';
+    document.getElementById('lifeStatus').textContent = `${activityLabel(status.activity)} · 后台花费 ${status.background_tokens_today}/${status.background_token_limit} · 记忆整理进度 ${status.dream_cursor}/${status.latest_change_seq}${growth}`;
   } catch {}
 }
 async function refreshOwner() {
@@ -278,7 +282,8 @@ async function refreshGrowth() {
       const row = document.createElement('div');
       row.style.margin = '8px 0';
       const title = document.createElement('div');
-      title.textContent = `${proposal.status} · ${proposal.summary || proposal.public_self_draft || proposal.id}`;
+      const statusLabel = {shadow:'待你决定', applied:'已生效', rejected:'已放下'}[proposal.status] || proposal.status;
+      title.textContent = `${statusLabel} · ${proposal.summary || proposal.public_self_draft || '一份成长提案'}`;
       row.appendChild(title);
       if (proposal.status === 'shadow') {
         const button = document.createElement('button');
@@ -307,7 +312,17 @@ document.getElementById('runGrowth').addEventListener('click', async () => {
     refreshGrowth();
   } catch (err) { setStatus('growthStatus', friendlyError(err), true); }
 });
-document.addEventListener('visibilitychange', () => sendPresence(document.hidden ? 'away' : 'online'));
+let awayTimer = null;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(awayTimer);
+    awayTimer = setTimeout(() => sendPresence('away'), 1500);
+  } else {
+    clearTimeout(awayTimer);
+    awayTimer = null;
+    sendPresence('online');
+  }
+});
 function sendOffline() {
   if (!ownerReady) return;
   fetch('/v3/presence', {method:'POST', keepalive:true, headers:headers(), body:JSON.stringify({person_id:'owner',channel:'web',conversation_id:'local',state:'offline',last_active_at:new Date().toISOString()})}).catch(()=>{});

@@ -125,7 +125,7 @@ func TestDeliveredProactiveMessagesTodayCountsOnlySuccessfulAttentionSpend(t *te
 			t.Fatal(err)
 		}
 	}
-	if got := deliveredProactiveMessagesToday(ctx, runtime.Events, "littly", runtime.Clock); got != 1 {
+	if got := countDeliveredProactiveToday(ctx, runtime.Events, "littly", runtime.Clock); got != 1 {
 		t.Fatalf("delivered proactive count=%d", got)
 	}
 }
@@ -197,4 +197,24 @@ func TestVerifiedBindingCollapsesStableExternalAliasAtRecallTime(t *testing.T) {
 
 func memoryNewLexical(events store.EventStore) memory.RecallSource {
 	return memory.NewLexicalRecaller(events)
+}
+
+func TestBackgroundTokensTodayIncludesWorkReceipts(t *testing.T) {
+	ctx := context.Background()
+	runtime := openGoldenRuntime(t, &brain.FakeChatModel{}, &captureChannel{})
+	now := runtime.Clock.Now()
+	contract := store.WorkContract{ID: "work-budget-restore", Kind: "growth_shadow", Goal: "observe growth", Status: store.WorkSucceeded, CreatedAt: now, UpdatedAt: now}
+	receipt := store.ChangeReceipt{ID: "receipt-budget-restore", WorkUnitID: contract.ID, Outcome: store.WorkSucceeded, CostTokens: 198, CreatedAt: now}
+	err := runtime.Events.WithTx(ctx, func(tx store.StoreTx) error {
+		if err := tx.PutWorkContract(contract); err != nil {
+			return err
+		}
+		return tx.AppendWorkReceipt(receipt)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := backgroundTokensToday(ctx, runtime.Events, "littly", runtime.Clock); got != 198 {
+		t.Fatalf("background tokens restored=%d", got)
+	}
 }
