@@ -168,3 +168,46 @@ func ValidateGoal(goal Goal) error {
 	}
 	return nil
 }
+
+const (
+	GrowthShadow   = "shadow"
+	GrowthApplied  = "applied"
+	GrowthRejected = "rejected"
+)
+
+// GrowthProposal is a shadow-mode personality change proposal. It is evidence
+// and a draft, never an automatic overwrite of who she is.
+type GrowthProposal struct {
+	ID               string
+	InstanceID       string
+	Summary          string
+	PublicSelfDraft  string
+	PrivateNotes     string
+	EvidenceEventIDs []string
+	Status           string
+	CreatedAt        time.Time
+}
+
+func ValidateGrowthProposal(proposal GrowthProposal) error {
+	if strings.TrimSpace(proposal.ID) == "" || strings.TrimSpace(proposal.InstanceID) == "" {
+		return fmt.Errorf("growth proposal id and instance id are required")
+	}
+	if len(proposal.EvidenceEventIDs) == 0 {
+		return fmt.Errorf("growth proposal %q requires evidence", proposal.ID)
+	}
+	if strings.TrimSpace(proposal.PublicSelfDraft) == "" {
+		return fmt.Errorf("growth proposal %q public self draft is required", proposal.ID)
+	}
+	if containsMachineNoise(proposal.PublicSelfDraft) {
+		return fmt.Errorf("growth proposal %q contains machine language", proposal.ID)
+	}
+	switch proposal.Status {
+	case GrowthShadow, GrowthApplied, GrowthRejected:
+	default:
+		return fmt.Errorf("growth proposal %q status %q is invalid", proposal.ID, proposal.Status)
+	}
+	if proposal.CreatedAt.IsZero() {
+		return fmt.Errorf("growth proposal %q created time is required", proposal.ID)
+	}
+	return nil
+}

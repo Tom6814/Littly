@@ -51,6 +51,8 @@ const (
 	EventKindToolResult = "tool_result"
 	// EventKindWhisper is one of her own private thoughts.
 	EventKindWhisper = "whisper"
+	// EventKindDiary is a first-person daily projection derived from source events.
+	EventKindDiary = "diary"
 	// EventKindHeartbeat is a wake decision and what it did.
 	EventKindHeartbeat = "heartbeat"
 	// EventKindActivity is an activity she started or finished.
