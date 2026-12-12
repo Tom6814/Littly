@@ -3,6 +3,7 @@ package social
 import (
 	"context"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -25,7 +26,7 @@ func TestPostgresSocialStorePersistsPeopleAccountsAndPresence(t *testing.T) {
 	store := openPostgresSocialStoreForTest(t)
 	ctx := context.Background()
 	now := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
-	suffix := now.Format("150405")
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	instance := "pg_social_" + suffix
 	person := Person{ID: "owner", InstanceID: instance, DisplayName: "Silver", Tier: TierIntimate, Relationship: "owner", Important: true, CreatedAt: now, UpdatedAt: now}
 	if err := store.PutPerson(ctx, person); err != nil {
