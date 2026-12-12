@@ -156,7 +156,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	proactive := brain.NewProactiveService(events, model, channel, clock, conversationConfig)
 	outbox := brain.NewOutbox(events, channel, clock)
 	activity := life.NewActivityController(clock, life.DefaultActivityConfig())
-	gate := life.NewInterruptGate(clock, 0.75, 3, life.QuietHours{})
+	gate := life.NewInterruptGate(clock, 0.75, 3, life.QuietHours{Enabled: true, StartHour: 23, EndHour: 7})
 	budget := life.NewBudgetLedger(clock, 100000)
 	budget.Charge(backgroundTokensToday(context.Background(), events, config.InstanceID, clock))
 	actuator := &commitmentActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock}
