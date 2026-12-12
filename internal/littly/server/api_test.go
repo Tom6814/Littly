@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,6 +76,36 @@ func TestAPINowEndpoint(t *testing.T) {
 	}
 	if decoded["InstanceID"] != "littly" && decoded["instance_id"] != "littly" {
 		t.Fatalf("unexpected now payload: %+v", decoded)
+	}
+}
+
+func TestAPIUnverifiedExternalIdentityCannotImpersonatePerson(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	model.QueueText("我还在认识你。")
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	server := httptest.NewServer(NewAPI(runtime, model, "").Handler())
+	defer server.Close()
+	resp, err := http.Post(server.URL+"/v3/chat", "application/json", bytes.NewReader([]byte(`{"request_key":"unverified-chat","conversation_id":"local","channel":"web","actor_id":"owner","peer_id":"owner","content":"你好"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("chat status=%d", resp.StatusCode)
+	}
+	events, err := runtime.Events.CurrentEvents(context.Background(), store.EventQuery{ConversationID: "local", Limit: 10})
+	if err != nil || len(events) == 0 {
+		t.Fatalf("events missing: %+v err=%v", events, err)
+	}
+	for _, event := range events {
+		if event.Role == "user" {
+			if event.ActorID == "owner" {
+				t.Fatalf("unverified external id silently impersonated owner: %+v", event)
+			}
+			if !strings.HasPrefix(event.ActorID, "external_") {
+				t.Fatalf("unverified actor was not stabilized as stranger: %+v", event)
+			}
+		}
 	}
 }
 

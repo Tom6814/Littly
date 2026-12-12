@@ -45,9 +45,9 @@ func TestV3DomainDependencyDirection(t *testing.T) {
 	allowed := map[string][]string{
 		"life":    {"internal/littly/kernel", "internal/littly/store", "internal/littly/memory", "internal/littly/persona", "internal/littly/brain"},
 		"brain":   {"internal/littly/kernel", "internal/littly/store", "internal/littly/memory", "internal/littly/persona", "internal/littly/tools"},
-		"persona": {"internal/littly/kernel", "internal/littly/store"},
-		"social":  {"internal/littly/kernel", "internal/littly/store"},
-		"memory":  {"internal/littly/kernel", "internal/littly/store"},
+		"persona": {"internal/littly/kernel", "internal/littly/store", "internal/littly/storeutil"},
+		"social":  {"internal/littly/kernel", "internal/littly/store", "internal/littly/storeutil"},
+		"memory":  {"internal/littly/kernel", "internal/littly/store", "internal/littly/storeutil"},
 		"tools":   {"internal/littly/kernel", "internal/littly/store"},
 	}
 	for pkg, allowedPrefixes := range allowed {
@@ -57,7 +57,7 @@ func TestV3DomainDependencyDirection(t *testing.T) {
 			}
 			ok := false
 			for _, prefix := range allowedPrefixes {
-				if strings.HasPrefix(imported, modulePrefix+prefix) {
+				if packageWithin(imported, modulePrefix+prefix) {
 					ok = true
 					break
 				}
@@ -103,29 +103,35 @@ func TestStoreDoesNotImportUpperLayers(t *testing.T) {
 	}
 }
 
-func TestSQLiteSourceEventsHaveNoCoveringWrite(t *testing.T) {
+func TestSourceEventsHaveNoCoveringWrite(t *testing.T) {
 	root := repoRoot(t)
-	path := filepath.Join(root, "internal", "littly", "store", "sqlite_eventstore.go")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+	for _, name := range []string{"sqlite_eventstore.go", "postgres_eventstore.go"} {
+		path := filepath.Join(root, "internal", "littly", "store", name)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		text := string(raw)
+		if strings.Contains(text, "UPDATE v3_source_events") {
+			t.Fatalf("%s mutates v3_source_events; append revisions instead", path)
+		}
+		start := strings.Index(text, "INSERT INTO v3_source_events")
+		if start < 0 {
+			t.Fatalf("%s does not contain the source-event insert", path)
+		}
+		end := strings.Index(text[start:], "return err")
+		if end < 0 {
+			t.Fatalf("%s source-event insert is not bounded as expected", path)
+		}
+		insert := text[start : start+end]
+		if strings.Contains(insert, "ON CONFLICT") {
+			t.Fatalf("%s source-event insert uses upsert semantics", path)
+		}
 	}
-	text := string(raw)
-	if strings.Contains(text, "UPDATE v3_source_events") {
-		t.Fatalf("%s mutates v3_source_events; append revisions instead", path)
-	}
-	start := strings.Index(text, "INSERT INTO v3_source_events")
-	if start < 0 {
-		t.Fatalf("%s does not contain the source-event insert", path)
-	}
-	end := strings.Index(text[start:], "return err")
-	if end < 0 {
-		t.Fatalf("%s source-event insert is not bounded as expected", path)
-	}
-	insert := text[start : start+end]
-	if strings.Contains(insert, "ON CONFLICT") {
-		t.Fatalf("%s source-event insert uses upsert semantics", path)
-	}
+}
+
+func packageWithin(imported, prefix string) bool {
+	return imported == prefix || strings.HasPrefix(imported, prefix+"/")
 }
 
 func packageImports(t *testing.T, rel string) []string {

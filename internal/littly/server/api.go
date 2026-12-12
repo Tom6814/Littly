@@ -228,7 +228,10 @@ func (a *API) resolvePersonID(r *http.Request, channel, externalOrPersonID strin
 	if err == nil && found && account.Verified {
 		return account.PersonID
 	}
-	return externalOrPersonID
+	// Unverified channel identities are stable strangers, never silent person
+	// impersonation. Binding is the only path that may collapse an external id
+	// into a natural person because that collapse controls memory audience.
+	return stableAPIID("external", channel+"\x00"+externalOrPersonID)
 }
 
 type acpTaskAPIRequest struct {
