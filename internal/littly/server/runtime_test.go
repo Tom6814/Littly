@@ -288,3 +288,35 @@ func TestACPPlannerStepWritesContractedArtifactInWorkspace(t *testing.T) {
 		t.Fatalf("acp receipt missing cost: %+v err=%v", receipts, err)
 	}
 }
+
+func TestPresenceEntersAssembledConversationPrompt(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	model.QueueText("我在。")
+	clock := kernel.NewVirtualClock(time.Date(2026, 4, 2, 12, 0, 0, 0, time.UTC))
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	now := clock.Now()
+	if err := runtime.Social.PutPerson(ctx, social.Person{ID: "owner", InstanceID: "littly", DisplayName: "Silver", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Social.PutPresence(ctx, social.Presence{InstanceID: "littly", PersonID: "owner", Channel: "web", ConversationID: "local", State: social.PresenceOnline, LastActiveAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.HandleMessage(ctx, brain.IncomingMessage{RequestKey: "presence-prompt", ConversationID: "local", Channel: "web", ActorID: "owner", PeerID: "owner", Content: "你在吗"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.Requests) != 1 {
+		t.Fatalf("model requests=%d", len(model.Requests))
+	}
+	joined := ""
+	for _, message := range model.Requests[0].Messages {
+		joined += message.Content + "\n"
+	}
+	if !strings.Contains(joined, "Silver 此刻在这里") {
+		t.Fatalf("presence missing from assembled prompt: %s", joined)
+	}
+}
