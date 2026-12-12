@@ -191,3 +191,33 @@ func TestToolExecutionLeavesAppendOnlyAuditEvent(t *testing.T) {
 		t.Fatalf("audit leaked arguments or missing hash: %+v", events[0])
 	}
 }
+
+func TestPromptBuildLeavesMetadataOnlyAuditEvent(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	model.QueueText("我在。")
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	_, err := runtime.Conversation.HandleMessage(ctx, brain.IncomingMessage{
+		RequestKey: "audit-prompt", ConversationID: "local", ConversationType: "private",
+		Channel: "cli", ActorID: "owner", PeerID: "owner", Content: "这是一句不应进入审计的话",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := runtime.Events.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", Kinds: []string{store.EventKindAudit}, Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range events {
+		if event.Payload["trace"] == "prompt_build" {
+			found = true
+			if event.Payload["static_hash"] == "" || strings.Contains(event.Content, "不应进入审计") {
+				t.Fatalf("bad prompt audit: %+v", event)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("prompt audit missing: %+v", events)
+	}
+}

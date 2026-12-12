@@ -321,13 +321,14 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 		MaxContextChars: s.config.MaxContextChars,
 	})
 	modelMessages := built.Messages()
+	selectedSpecs := s.toolSpecs
+	if s.toolSelector != nil {
+		selectedSpecs = s.toolSelector.SelectTools(ctx, requestInputForMessage(request))
+	}
+	s.recordPromptAudit(ctx, request, turn, built, len(modelMessages), selectedSpecs)
 	var final ChatResponse
 	toolResults := []tools.Result{}
 	for round := 0; round <= s.config.MaxToolRounds; round++ {
-		selectedSpecs := s.toolSpecs
-		if s.toolSelector != nil {
-			selectedSpecs = s.toolSelector.SelectTools(ctx, requestInputForMessage(request))
-		}
 		final, err = s.model.Chat(ctx, ChatRequest{
 			Route: "conversation", Messages: modelMessages, Tools: toolSchemas(selectedSpecs),
 			Metadata: map[string]string{"phase": "act", "correlation_id": turn.CorrelationID},
@@ -527,6 +528,35 @@ func memoryCues(items []memory.RecallItem) []MemoryCue {
 		})
 	}
 	return out
+}
+
+func (s *ConversationService) recordPromptAudit(ctx context.Context, request store.SourceEvent, turn store.ConversationTurn, built BuiltPrompt, messageCount int, selected []tools.Spec) {
+	blockKinds := make([]string, 0, len(built.Blocks))
+	for _, block := range built.Blocks {
+		blockKinds = append(blockKinds, block.Kind)
+	}
+	toolNames := make([]string, 0, len(selected))
+	for _, spec := range selected {
+		toolNames = append(toolNames, spec.Name)
+	}
+	now := s.clock.Now()
+	event := store.SourceEvent{
+		ID: stableID("evt_prompt", turn.TurnID), PersonID: request.PersonID,
+		ConversationID: "internal", ConversationType: "internal", Channel: "internal",
+		ActorID: s.config.InstanceID, AudienceScope: store.AudienceAgentPrivate,
+		Role: "system", Kind: store.EventKindAudit,
+		Content: "一次对话上下文已装配",
+		Payload: map[string]any{
+			"trace": "prompt_build", "turn_id": turn.TurnID, "static_hash": built.StaticHash,
+			"block_kinds": blockKinds, "dropped_blocks": append([]string(nil), built.Dropped...),
+			"message_count": messageCount, "selected_tools": toolNames,
+			"max_context_chars": s.config.MaxContextChars,
+		},
+		OccurredAt: now, RecordedAt: now, TurnID: turn.TurnID, CorrelationID: turn.CorrelationID,
+	}
+	// Prompt audit is diagnostic metadata, never semantic evidence. A duplicate
+	// or audit write failure must not change the already accepted human turn.
+	_, _ = s.store.AppendEvents(ctx, event)
 }
 
 func (s *ConversationService) executeTool(ctx context.Context, modelCall ToolCall, request store.SourceEvent, turn store.ConversationTurn) (tools.Result, error) {
