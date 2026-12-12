@@ -1,0 +1,488 @@
+package brain
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/store"
+	"github.com/felinics/memoh/internal/littly/tools"
+)
+
+// Recaller is the narrow seam conversation uses to ask for memory. It does
+// not know whether recall is lexical, embedding-assisted, or backed by a
+// consolidated projection.
+type Recaller interface {
+	Recall(ctx context.Context, query memory.RecallQuery) ([]memory.RecallItem, error)
+}
+
+// ToolExecutor is the executable boundary for model-proposed tool calls. The
+// implementation is expected to enforce policy mechanically.
+type ToolExecutor interface {
+	Execute(ctx context.Context, call tools.Call) (tools.Result, error)
+}
+
+// ToolApprover decides whether a concrete high-risk call has already been
+// approved by the appropriate authority. Conversation never treats model
+// confidence as approval.
+type ToolApprover interface {
+	Approved(ctx context.Context, call tools.Call) (bool, error)
+}
+
+// IncomingMessage is one accepted inbound human message. RequestKey is the
+// transport's stable idempotency key; when absent the request is not retry-safe
+// across process boundaries.
+type IncomingMessage struct {
+	RequestKey        string
+	PersonID          string
+	ConversationID    string
+	ConversationType  string
+	Channel           string
+	ActorID           string
+	PeerID            string
+	ParticipantIDs    []string
+	AudienceScope     string
+	AudiencePeopleIDs []string
+	Content           string
+	OccurredAt        time.Time
+	ExternalID        string
+	ReplyTo           string
+	Metadata          map[string]any
+}
+
+// ConversationConfig carries the stable persona/runtime inputs used to build
+// the fast-path context. Operational details stay outside the model-facing
+// prompt.
+type ConversationConfig struct {
+	InstanceID      string
+	Identity        StaticIdentity
+	SelfPublic      string
+	NowState        string
+	MaxContextChars int
+	MaxToolRounds   int
+	HistoryLimit    int
+	RecallLimit     int
+}
+
+// ConversationResult is the externally useful result of one fast-path turn.
+// It intentionally exposes the generated and delivery state separately.
+type ConversationResult struct {
+	Turn             store.ConversationTurn
+	AssistantEvent   store.SourceEvent
+	Response         ChatResponse
+	ToolCalls        []tools.Result
+	Duplicate        bool
+	PromptStaticHash string
+}
+
+// ConversationService owns the user-facing fast path. It records facts first,
+// uses the slow life loop only as an observer, and never lets a failed model
+// turn invent a memory.
+type ConversationService struct {
+	store     store.EventStore
+	model     ChatModel
+	prompts   PromptBuilder
+	recall    Recaller
+	toolExec  ToolExecutor
+	approver  ToolApprover
+	toolSpecs []tools.Spec
+	channel   Channel
+	clock     kernel.Clock
+	config    ConversationConfig
+}
+
+func NewConversationService(
+	eventStore store.EventStore,
+	model ChatModel,
+	prompts PromptBuilder,
+	recall Recaller,
+	toolExec ToolExecutor,
+	approver ToolApprover,
+	toolSpecs []tools.Spec,
+	channel Channel,
+	clock kernel.Clock,
+	config ConversationConfig,
+) *ConversationService {
+	if eventStore == nil || model == nil || channel == nil || clock == nil {
+		panic("brain: conversation service requires store, model, channel and clock")
+	}
+	if config.InstanceID == "" {
+		config.InstanceID = "littly"
+	}
+	if config.MaxToolRounds <= 0 {
+		config.MaxToolRounds = 4
+	}
+	if config.HistoryLimit <= 0 {
+		config.HistoryLimit = 30
+	}
+	if config.RecallLimit <= 0 {
+		config.RecallLimit = 8
+	}
+	return &ConversationService{
+		store: eventStore, model: model, prompts: prompts, recall: recall,
+		toolExec: toolExec, approver: approver, toolSpecs: append([]tools.Spec(nil), toolSpecs...),
+		channel: channel, clock: clock, config: config,
+	}
+}
+
+func (s *ConversationService) HandleMessage(ctx context.Context, input IncomingMessage) (ConversationResult, error) {
+	input = s.normalizeIncoming(input)
+	if input.PersonID == "" || input.ConversationID == "" || input.ActorID == "" || strings.TrimSpace(input.Content) == "" {
+		return ConversationResult{}, fmt.Errorf("conversation input requires person, conversation, actor and content")
+	}
+	ctx, corrID := kernel.EnsureCorrelationID(ctx)
+	eventID := inputEventID(input)
+	turnID := inputTurnID(input)
+
+	if existing, found, err := s.store.Turn(ctx, turnID); err != nil {
+		return ConversationResult{}, err
+	} else if found {
+		switch existing.Status {
+		case store.TurnCompleted, store.TurnNoReply, store.TurnFailed:
+			result := ConversationResult{Turn: existing, Duplicate: true}
+			if existing.AssistantEventID != "" {
+				if event, ok, err := s.store.CurrentEvent(ctx, existing.AssistantEventID); err == nil && ok {
+					result.AssistantEvent = event
+				}
+			}
+			return result, nil
+		case store.TurnProcessing:
+			return ConversationResult{Turn: existing, Duplicate: true}, nil
+		}
+	}
+
+	now := s.clock.Now()
+	request := store.SourceEvent{
+		ID: eventID, PersonID: input.PersonID, ConversationID: input.ConversationID,
+		ConversationType: input.ConversationType, Channel: input.Channel,
+		ActorID: input.ActorID, PeerID: firstNonEmpty(input.PeerID, input.ActorID),
+		ParticipantIDs: normalizeIDs(input.ParticipantIDs), AudienceScope: input.AudienceScope,
+		AudiencePeopleIDs: normalizeIDs(input.AudiencePeopleIDs), Role: "user",
+		Kind: store.EventKindMessage, Content: input.Content, Payload: cloneMap(input.Metadata),
+		OccurredAt: input.OccurredAt, RecordedAt: now, TurnID: turnID, ReplyTo: input.ReplyTo,
+		ExternalID: input.ExternalID, RequestKey: input.RequestKey, CorrelationID: corrID,
+	}
+	turn := store.ConversationTurn{
+		TurnID: turnID, PersonID: input.PersonID, ConversationID: input.ConversationID,
+		ConversationType: input.ConversationType, Channel: input.Channel,
+		ActorID: input.ActorID, AudienceID: firstNonEmpty(input.PeerID, input.ActorID),
+		RequestEventID: eventID, Status: store.TurnProcessing, StartedAt: now, Attempt: 1,
+		DeliveryState: store.DeliveryNotAttempted, CorrelationID: corrID,
+	}
+	var accepted []store.SourceEvent
+	err := s.store.WithTx(ctx, func(tx store.StoreTx) error {
+		events, err := tx.AppendEvents(request)
+		if err != nil {
+			return err
+		}
+		accepted = events
+		return tx.PutTurn(turn)
+	})
+	if err != nil {
+		return ConversationResult{}, err
+	}
+	if len(accepted) > 0 {
+		request = accepted[0]
+	}
+
+	result, failureClass, failureMessage := s.generate(ctx, request, turn)
+	if failureClass != "" {
+		finished := s.clock.Now()
+		turn.Status = store.TurnFailed
+		turn.FinishedAt = &finished
+		turn.FailureClass = failureClass
+		turn.FailureMessage = failureMessage
+		if err := s.store.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutTurn(turn) }); err != nil {
+			return ConversationResult{}, err
+		}
+		return ConversationResult{Turn: turn}, errors.New(failureMessage)
+	}
+	return result, nil
+}
+
+func (s *ConversationService) normalizeIncoming(input IncomingMessage) IncomingMessage {
+	if input.PersonID == "" {
+		input.PersonID = s.config.InstanceID
+	}
+	if input.ConversationType == "" {
+		input.ConversationType = "private"
+	}
+	if input.OccurredAt.IsZero() {
+		input.OccurredAt = s.clock.Now()
+	}
+	if input.AudienceScope == "" {
+		if input.ConversationType == "group" {
+			input.AudienceScope = store.AudienceGroupShared
+		} else {
+			input.AudienceScope = store.AudienceDyadPrivate
+		}
+	}
+	if len(input.AudiencePeopleIDs) == 0 && input.AudienceScope == store.AudienceDyadPrivate {
+		input.AudiencePeopleIDs = []string{firstNonEmpty(input.PeerID, input.ActorID)}
+	}
+	if len(input.ParticipantIDs) == 0 {
+		input.ParticipantIDs = []string{input.ActorID}
+	}
+	return input
+}
+
+func (s *ConversationService) generate(ctx context.Context, request store.SourceEvent, turn store.ConversationTurn) (ConversationResult, string, string) {
+	messages, prior, err := s.conversationMessages(ctx, request)
+	if err != nil {
+		return ConversationResult{}, store.FailureContext, err.Error()
+	}
+	recallItems, err := s.recallMemory(ctx, request)
+	if err != nil {
+		return ConversationResult{}, store.FailureContext, err.Error()
+	}
+	built := s.prompts.Build(BuildInput{
+		Identity:        s.config.Identity,
+		SelfPublic:      s.config.SelfPublic,
+		NowState:        s.config.NowState,
+		TimePulse:       TimePulse(prior, request.OccurredAt),
+		Memories:        memoryCues(recallItems),
+		Conversation:    messages,
+		MaxContextChars: s.config.MaxContextChars,
+	})
+	modelMessages := built.Messages()
+	var final ChatResponse
+	toolResults := []tools.Result{}
+	for round := 0; round <= s.config.MaxToolRounds; round++ {
+		final, err = s.model.Chat(ctx, ChatRequest{
+			Route: "conversation", Messages: modelMessages, Tools: toolSchemas(s.toolSpecs),
+			Metadata: map[string]string{"phase": "act", "correlation_id": turn.CorrelationID},
+		})
+		if err != nil {
+			return ConversationResult{}, store.FailureModel, err.Error()
+		}
+		if len(final.Message.ToolCalls) == 0 {
+			break
+		}
+		if round == s.config.MaxToolRounds {
+			return ConversationResult{}, store.FailureTool, "tool loop exhausted"
+		}
+		if s.toolExec == nil {
+			return ConversationResult{}, store.FailureTool, "model requested tools but no executor is configured"
+		}
+		assistantMessage := Message{Role: "assistant", Content: final.Message.Content, ToolCalls: append([]ToolCall(nil), final.Message.ToolCalls...)}
+		modelMessages = append(modelMessages, assistantMessage)
+		for _, call := range final.Message.ToolCalls {
+			result, err := s.executeTool(ctx, call, request, turn)
+			if err != nil {
+				return ConversationResult{}, store.FailureTool, err.Error()
+			}
+			toolResults = append(toolResults, result)
+			modelMessages = append(modelMessages, Message{Role: "tool", ToolCallID: call.ID, Name: call.Name, Content: result.Content})
+		}
+	}
+
+	content := strings.TrimSpace(final.Message.Content)
+	now := s.clock.Now()
+	finished := now
+	var assistantEvent store.SourceEvent
+	if content == "" {
+		turn.Status = store.TurnNoReply
+		turn.FinishedAt = &finished
+		if err := s.store.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutTurn(turn) }); err != nil {
+			return ConversationResult{}, store.FailurePersistence, err.Error()
+		}
+		return ConversationResult{Turn: turn, Response: final, ToolCalls: toolResults, PromptStaticHash: built.StaticHash}, "", ""
+	}
+
+	assistantEvent = store.SourceEvent{
+		ID: "evt_assistant_" + turn.TurnID, PersonID: request.PersonID,
+		ConversationID: request.ConversationID, ConversationType: request.ConversationType,
+		Channel: request.Channel, ActorID: s.config.InstanceID, PeerID: request.PeerID,
+		ParticipantIDs: appendUnique(append([]string{}, request.ParticipantIDs...), s.config.InstanceID),
+		AudienceScope:  request.AudienceScope, AudiencePeopleIDs: append([]string(nil), request.AudiencePeopleIDs...),
+		Role: "assistant", Kind: store.EventKindMessage, Content: content,
+		OccurredAt: now, RecordedAt: now, TurnID: turn.TurnID, ReplyTo: request.ID,
+		CorrelationID: turn.CorrelationID,
+	}
+	turn.Status = store.TurnCompleted
+	turn.FinishedAt = &finished
+	turn.AssistantEventID = assistantEvent.ID
+	err = s.store.WithTx(ctx, func(tx store.StoreTx) error {
+		if _, err := tx.AppendEvents(assistantEvent); err != nil {
+			return err
+		}
+		return tx.PutTurn(turn)
+	})
+	if err != nil {
+		return ConversationResult{}, store.FailurePersistence, err.Error()
+	}
+
+	updated, _ := NewOutbox(s.store, s.channel, s.clock).deliverTurn(ctx, turn)
+	if updated.TurnID != "" {
+		turn = updated
+	}
+	return ConversationResult{Turn: turn, AssistantEvent: assistantEvent, Response: final, ToolCalls: toolResults, PromptStaticHash: built.StaticHash}, "", ""
+}
+
+func (s *ConversationService) conversationMessages(ctx context.Context, request store.SourceEvent) ([]Message, time.Time, error) {
+	events, err := s.store.CurrentEvents(ctx, store.EventQuery{
+		PersonID: request.PersonID, ConversationID: request.ConversationID,
+		Roles: []string{"user", "assistant"}, Kinds: []string{store.EventKindMessage},
+		Limit: s.config.HistoryLimit, Ascending: false,
+	})
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	prior := time.Time{}
+	for _, event := range events {
+		if event.ID != request.ID && event.OccurredAt.Before(request.OccurredAt) {
+			prior = event.OccurredAt
+			break
+		}
+	}
+	for i, j := 0, len(events)-1; i < j; i, j = i+1, j-1 {
+		events[i], events[j] = events[j], events[i]
+	}
+	messages := make([]Message, 0, len(events))
+	for _, event := range events {
+		messages = append(messages, Message{Role: event.Role, Content: event.Content, Name: event.ActorID})
+	}
+	return messages, prior, nil
+}
+
+func (s *ConversationService) recallMemory(ctx context.Context, request store.SourceEvent) ([]memory.RecallItem, error) {
+	if s.recall == nil {
+		return nil, nil
+	}
+	return s.recall.Recall(ctx, memory.RecallQuery{
+		InstanceID: request.PersonID,
+		Viewer:     memory.Viewer{PeopleID: request.PeerID, ConversationID: request.ConversationID},
+		Text:       request.Content,
+		Limit:      s.config.RecallLimit,
+	})
+}
+
+func memoryCues(items []memory.RecallItem) []MemoryCue {
+	out := make([]MemoryCue, 0, len(items))
+	for _, item := range items {
+		when := ""
+		if !item.OccurredAt.IsZero() {
+			when = item.OccurredAt.Format("2006-01-02")
+		}
+		out = append(out, MemoryCue{
+			Text: item.Text, When: when, Uncertain: item.Uncertain,
+			SourceRefs: []string{item.SourceEventID}, Audience: item.AudienceScope,
+		})
+	}
+	return out
+}
+
+func (s *ConversationService) executeTool(ctx context.Context, modelCall ToolCall, request store.SourceEvent, turn store.ConversationTurn) (tools.Result, error) {
+	call := tools.Call{
+		ID: modelCall.ID, Name: modelCall.Name, Arguments: modelCall.Arguments,
+		PersonID: request.PersonID, CorrelationID: turn.CorrelationID,
+	}
+	if s.approver != nil {
+		approved, err := s.approver.Approved(ctx, call)
+		if err != nil {
+			return tools.Result{}, err
+		}
+		call.Approved = approved
+	}
+	result, err := s.toolExec.Execute(ctx, call)
+	if err != nil {
+		return tools.Result{}, err
+	}
+	content := result.Content
+	if !result.OK && content == "" {
+		content = result.ErrorMessage
+	}
+	toolEvent := store.SourceEvent{
+		ID: stableID("evt_tool", turn.TurnID+":"+call.ID), PersonID: request.PersonID,
+		ConversationID: request.ConversationID, ConversationType: request.ConversationType,
+		Channel: request.Channel, ActorID: "tool:" + call.Name, PeerID: request.PeerID,
+		ParticipantIDs: appendUnique(append([]string{}, request.ParticipantIDs...), s.config.InstanceID),
+		AudienceScope:  store.AudienceAgentPrivate, Role: "tool", Kind: store.EventKindToolResult,
+		Content: content, Payload: map[string]any{
+			"tool": call.Name, "ok": result.OK, "error_class": result.ErrorClass,
+			"data": result.Data,
+		},
+		OccurredAt: s.clock.Now(), RecordedAt: s.clock.Now(), TurnID: turn.TurnID,
+		CorrelationID: turn.CorrelationID,
+	}
+	if _, err := s.store.AppendEvents(ctx, toolEvent); err != nil {
+		return tools.Result{}, err
+	}
+	return result, nil
+}
+
+func toolSchemas(specs []tools.Spec) []ToolSchema {
+	out := make([]ToolSchema, 0, len(specs))
+	for _, spec := range specs {
+		out = append(out, ToolSchema{Name: spec.Name, Description: spec.Description, Parameters: spec.Parameters})
+	}
+	return out
+}
+
+func inputEventID(input IncomingMessage) string {
+	if input.RequestKey != "" {
+		return stableID("evt", input.RequestKey)
+	}
+	return "evt_" + kernel.NewCorrelationID()
+}
+
+func inputTurnID(input IncomingMessage) string {
+	if input.RequestKey != "" {
+		return stableID("turn", input.RequestKey)
+	}
+	return "turn_" + kernel.NewCorrelationID()
+}
+
+func stableID(prefix, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return fmt.Sprintf("%s_%x", prefix, sum[:12])
+}
+
+func normalizeIDs(ids []string) []string {
+	out := []string{}
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			out = appendUnique(out, id)
+		}
+	}
+	return out
+}
+
+func appendUnique(ids []string, id string) []string {
+	for _, existing := range ids {
+		if existing == id {
+			return ids
+		}
+	}
+	return append(ids, id)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func cloneMap(input map[string]any) map[string]any {
+	if len(input) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return map[string]any{}
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return map[string]any{}
+	}
+	return out
+}
