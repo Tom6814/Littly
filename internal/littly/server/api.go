@@ -52,6 +52,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/presence", a.withAuth(a.handlePutPresence))
 	mux.HandleFunc("GET /v3/channel/poll", a.withAuth(a.handleChannelPoll))
 	mux.HandleFunc("GET /v3/history", a.withAuth(a.handleHistory))
+	mux.HandleFunc("POST /v3/events/revise", a.withAuth(a.handleReviseEvent))
 	mux.HandleFunc("POST /v3/workspace", a.withAuth(a.handlePutWorkspace))
 	mux.HandleFunc("POST /v3/knowledge", a.withAuth(a.handlePutKnowledge))
 	mux.HandleFunc("POST /v3/acp/tasks", a.withAuth(a.handleSubmitACP))
@@ -469,6 +470,30 @@ func (a *API) handleBreakGlass(w http.ResponseWriter, r *http.Request) {
 func stableAPIID(prefix, key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return fmt.Sprintf("%s_%x", prefix, sum[:12])
+}
+
+type revisionAPIRequest struct {
+	EventID string         `json:"event_id"`
+	Kind    string         `json:"kind"`
+	Content string         `json:"content"`
+	Payload map[string]any `json:"payload"`
+	Reason  string         `json:"reason"`
+}
+
+func (a *API) handleReviseEvent(w http.ResponseWriter, r *http.Request) {
+	var input revisionAPIRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	revision, stale, err := a.runtime.ReviseEvent(r.Context(), RevisionInput{
+		EventID: input.EventID, Kind: input.Kind, Content: input.Content, Payload: input.Payload, Reason: input.Reason,
+	})
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revision": revision, "stale_memories": stale})
 }
 
 func (a *API) handleHistory(w http.ResponseWriter, r *http.Request) {

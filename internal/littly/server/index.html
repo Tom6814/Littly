@@ -29,6 +29,7 @@
     .panel textarea { min-height:64px; resize:vertical; }
     .hint { font-size:12px; color:#8b7b67; line-height:1.5; }
     .status { font-size:12px; color:#55704f; min-height:18px; margin-top:6px; }
+    .forget { float:right; border:0; background:transparent; color:#9a8975; padding:0 0 0 8px; font-size:11px; cursor:pointer; }
     details { border-top:1px solid #eadfd1; padding:9px 0; }
     summary { cursor:pointer; font-size:13px; color:#5e5042; font-weight:600; }
     @media(max-width:760px){ main{grid-template-columns:1fr} aside{display:none} }
@@ -135,10 +136,25 @@ tokenInput.value = localStorage.getItem('littly-owner-token') || '';
 let cursor = 0;
 let ownerReady = false;
 let lastTypingSent = 0;
-function add(role, body) {
+function add(role, body, eventID='') {
   const div = document.createElement('div');
   div.className = 'msg ' + (role === 'me' ? 'me' : 'her');
-  div.textContent = body;
+  if (eventID) {
+    const forget = document.createElement('button');
+    forget.className = 'forget';
+    forget.textContent = '忘记';
+    forget.title = '把这条记录从正常记忆和对话里移除';
+    forget.addEventListener('click', async () => {
+      const reason = prompt('为什么要忘记这条记录？', '主人要求忘记');
+      if (!reason) return;
+      try {
+        await api('/v3/events/revise', {event_id: eventID, kind:'tombstone', reason});
+        div.remove();
+      } catch (err) { alert(friendlyError(err)); }
+    });
+    div.appendChild(forget);
+  }
+  div.appendChild(document.createTextNode(body));
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
 }
@@ -197,7 +213,7 @@ async function sendPresence(state) {
 async function loadHistory() {
   try {
     const data = await api('/v3/history?conversation_id=local&limit=80');
-    for (const event of data.events || []) add(event.role === 'user' ? 'me' : 'her', event.content);
+    for (const event of data.events || []) add(event.role === 'user' ? 'me' : 'her', event.content, event.id);
   } catch {}
 }
 async function initializeFeed() {

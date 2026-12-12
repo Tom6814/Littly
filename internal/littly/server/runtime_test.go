@@ -218,3 +218,39 @@ func TestBackgroundTokensTodayIncludesWorkReceipts(t *testing.T) {
 		t.Fatalf("background tokens restored=%d", got)
 	}
 }
+
+func TestReviseEventTombstonesTruthAndStalesDerivedMemory(t *testing.T) {
+	ctx := context.Background()
+	runtime := openGoldenRuntime(t, &brain.FakeChatModel{}, &captureChannel{})
+	now := runtime.Clock.Now()
+	event := store.SourceEvent{ID: "event-to-forget", PersonID: "littly", ConversationID: "local", Channel: "web", ActorID: "owner", PeerID: "owner", AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"owner"}, Role: "user", Kind: store.EventKindMessage, Content: "请忘掉这个秘密", OccurredAt: now, RecordedAt: now}
+	if _, err := runtime.Events.AppendEvents(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	record := memory.MemoryRecord{ID: "memory-to-forget", InstanceID: "littly", Text: "主人说过一个秘密", Kind: "fact", AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"owner"}, SourceEventIDs: []string{event.ID}, SourceHash: "hash", Confidence: 1, Lifecycle: memory.MemoryActive, CreatedAt: now, UpdatedAt: now}
+	if err := runtime.Projections.PutMemory(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	revision, stale, err := runtime.ReviseEvent(ctx, RevisionInput{EventID: event.ID, Kind: store.RevisionTombstone, Reason: "主人要求忘记"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stale != 1 || revision.Kind != store.RevisionTombstone {
+		t.Fatalf("revision result wrong stale=%d revision=%+v", stale, revision)
+	}
+	projected, found, err := runtime.Events.CurrentEvent(ctx, event.ID)
+	if err != nil || !found || projected.LifecycleStatus != store.EventDeleted || projected.Content != "" {
+		t.Fatalf("tombstoned event projection wrong: %+v found=%v err=%v", projected, found, err)
+	}
+	updated, found, err := runtime.Projections.Memory(ctx, record.ID)
+	if err != nil || !found || updated.Lifecycle != memory.MemoryStale {
+		t.Fatalf("derived memory not stale: %+v found=%v err=%v", updated, found, err)
+	}
+	items, err := runtime.Projections.QueryMemories(ctx, memory.MemoryQuery{InstanceID: "littly", Viewer: memory.Viewer{PeopleID: "owner"}, Text: "秘密", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("stale memory still recallable: %+v", items)
+	}
+}
