@@ -161,6 +161,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	budget.Charge(backgroundTokensToday(context.Background(), events, config.InstanceID, clock))
 	actuator := &commitmentActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock}
 	tracker := life.NewInterruptTracker(clock)
+	tracker.Restore(deliveredProactiveMessagesToday(context.Background(), events, config.InstanceID, clock))
 
 	workspaceExecutor, err := acp.NewWorkspaceExecutor(filepath.Join(config.DataDir, "acp-workspace"))
 	if err != nil {
@@ -455,6 +456,33 @@ func (a LLMAdapter) Chat(ctx context.Context, req brain.ChatRequest) (brain.Chat
 		})
 	}
 	return out, nil
+}
+
+func deliveredProactiveMessagesToday(ctx context.Context, events store.EventStore, instanceID string, clock kernel.Clock) int {
+	if events == nil || clock == nil {
+		return 0
+	}
+	now := clock.Now()
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	items, err := events.CurrentEvents(ctx, store.EventQuery{
+		PersonID: instanceID, Roles: []string{"assistant"}, Kinds: []string{store.EventKindMessage},
+		Since: midnight, Limit: 500, Ascending: true,
+	})
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, event := range items {
+		proactive, _ := event.Payload["proactive"].(bool)
+		if !proactive || event.TurnID == "" {
+			continue
+		}
+		turn, found, err := events.Turn(ctx, event.TurnID)
+		if err == nil && found && turn.DeliveryState == store.DeliverySent {
+			count++
+		}
+	}
+	return count
 }
 
 func backgroundTokensToday(ctx context.Context, events store.EventStore, instanceID string, clock kernel.Clock) int64 {

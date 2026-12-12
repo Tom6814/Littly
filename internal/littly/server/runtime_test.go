@@ -99,3 +99,30 @@ func TestUserInterruptCancelsAllBackgroundContexts(t *testing.T) {
 	default:
 	}
 }
+
+func TestDeliveredProactiveMessagesTodayCountsOnlySuccessfulAttentionSpend(t *testing.T) {
+	ctx := context.Background()
+	runtime := openGoldenRuntime(t, &brain.FakeChatModel{}, &captureChannel{})
+	now := runtime.Clock.Now()
+	for _, item := range []struct {
+		id    string
+		state string
+	}{
+		{"sent", store.DeliverySent},
+		{"failed", store.DeliveryFailed},
+	} {
+		event := store.SourceEvent{ID: "proactive-" + item.id, PersonID: "littly", ConversationID: "local", Channel: "test", ActorID: "littly", PeerID: "owner", AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"owner"}, Role: "assistant", Kind: store.EventKindMessage, Content: "主动开口", Payload: map[string]any{"proactive": true}, OccurredAt: now, RecordedAt: now, TurnID: "turn-proactive-" + item.id}
+		if _, err := runtime.Events.AppendEvents(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+		finished := now
+		if err := runtime.Events.WithTx(ctx, func(tx store.StoreTx) error {
+			return tx.PutTurn(store.ConversationTurn{TurnID: event.TurnID, PersonID: "littly", ConversationID: "local", Channel: "test", AssistantEventID: event.ID, Status: store.TurnCompleted, StartedAt: now, FinishedAt: &finished, DeliveryState: item.state})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := deliveredProactiveMessagesToday(ctx, runtime.Events, "littly", runtime.Clock); got != 1 {
+		t.Fatalf("delivered proactive count=%d", got)
+	}
+}
