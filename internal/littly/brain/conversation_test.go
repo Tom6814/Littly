@@ -376,3 +376,57 @@ func TestOutboxChannelFailureDoesNotBlockOtherPendingMessages(t *testing.T) {
 		t.Fatalf("pending scan wrong delivered=%d sent=%+v", delivered, channel.Sent)
 	}
 }
+
+func TestInterruptedTurnRetriesSameRequestWithoutDuplicatingHumanEvent(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	clock := testClock()
+	input := incoming("req-interrupted-retry", "刚才断掉了吗")
+	started := clock.Now()
+	input.OccurredAt = started
+	normalized := input
+	normalized.AudienceScope = store.AudienceDyadPrivate
+	normalized.AudiencePeopleIDs = []string{"person-a"}
+	normalized.ParticipantIDs = []string{"person-a"}
+	request := store.SourceEvent{
+		ID: inputEventID(normalized), PersonID: normalized.PersonID, ConversationID: normalized.ConversationID,
+		ConversationType: normalized.ConversationType, Channel: normalized.Channel,
+		ActorID: normalized.ActorID, PeerID: normalized.PeerID, ParticipantIDs: normalized.ParticipantIDs,
+		AudienceScope: normalized.AudienceScope, AudiencePeopleIDs: normalized.AudiencePeopleIDs,
+		Role: "user", Kind: store.EventKindMessage, Content: normalized.Content,
+		OccurredAt: started, RecordedAt: started, TurnID: inputTurnID(normalized), RequestKey: normalized.RequestKey,
+	}
+	if _, err := eventStore.AppendEvents(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	finished := started.Add(time.Minute)
+	turn := store.ConversationTurn{
+		TurnID: inputTurnID(normalized), PersonID: normalized.PersonID, ConversationID: normalized.ConversationID,
+		ConversationType: normalized.ConversationType, Channel: normalized.Channel,
+		ActorID: normalized.ActorID, AudienceID: normalized.PeerID, RequestEventID: request.ID,
+		Status: store.TurnInterrupted, StartedAt: started, FinishedAt: &finished, Attempt: 1,
+		DeliveryState: store.DeliveryNotAttempted,
+	}
+	if err := eventStore.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutTurn(turn) }); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(3 * time.Minute)
+	model := &FakeChatModel{}
+	model.QueueText("我还在，刚才只是断了一下。")
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliverySent}}}
+	service := newConversationService(eventStore, model, channel, clock, nil, nil)
+	result, err := service.HandleMessage(ctx, input)
+	if err != nil {
+		t.Fatalf("retry interrupted turn: %v", err)
+	}
+	if result.Turn.Status != store.TurnCompleted || result.Turn.Attempt != 2 || len(channel.Sent) != 1 {
+		t.Fatalf("interrupted retry wrong: turn=%+v sent=%+v", result.Turn, channel.Sent)
+	}
+	events, err := eventStore.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", ConversationID: "conv-a", Roles: []string{"user"}, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].ID != request.ID {
+		t.Fatalf("retry duplicated human event: %+v", events)
+	}
+}

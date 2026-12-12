@@ -168,6 +168,13 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	}
 	acpCoordinator := acp.NewCoordinator(events, workspaceExecutor, clock)
 	lifeLoop := life.NewLoop(clock, activity, gate, tracker, budget, actuator, events, 0.5)
+	if _, err := brain.NewTurnRecovery(events, clock, 2*time.Minute).RecoverInterrupted(context.Background(), config.InstanceID, 100); err != nil {
+		_ = closeEventStore(events)
+		_ = closeAnyStore(projections)
+		_ = closeAnyStore(personaStore)
+		_ = closeAnyStore(socialStore)
+		return nil, err
+	}
 	return &Runtime{
 		Events: events, Projections: projections, Persona: personaStore,
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,

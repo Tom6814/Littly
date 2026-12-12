@@ -200,37 +200,66 @@ func (s *ConversationService) HandleMessage(ctx context.Context, input IncomingM
 	}
 
 	now := s.clock.Now()
-	request := store.SourceEvent{
-		ID: eventID, PersonID: input.PersonID, ConversationID: input.ConversationID,
-		ConversationType: input.ConversationType, Channel: input.Channel,
-		ActorID: input.ActorID, PeerID: firstNonEmpty(input.PeerID, input.ActorID),
-		ParticipantIDs: normalizeIDs(input.ParticipantIDs), AudienceScope: input.AudienceScope,
-		AudiencePeopleIDs: normalizeIDs(input.AudiencePeopleIDs), Role: "user",
-		Kind: store.EventKindMessage, Content: input.Content, Payload: cloneMap(input.Metadata),
-		OccurredAt: input.OccurredAt, RecordedAt: now, TurnID: turnID, ReplyTo: input.ReplyTo,
-		ExternalID: input.ExternalID, RequestKey: input.RequestKey, CorrelationID: corrID,
-	}
-	turn := store.ConversationTurn{
-		TurnID: turnID, PersonID: input.PersonID, ConversationID: input.ConversationID,
-		ConversationType: input.ConversationType, Channel: input.Channel,
-		ActorID: input.ActorID, AudienceID: firstNonEmpty(input.PeerID, input.ActorID),
-		RequestEventID: eventID, Status: store.TurnProcessing, StartedAt: now, Attempt: 1,
-		DeliveryState: store.DeliveryNotAttempted, CorrelationID: corrID,
-	}
-	var accepted []store.SourceEvent
-	err := s.store.WithTx(ctx, func(tx store.StoreTx) error {
-		events, err := tx.AppendEvents(request)
-		if err != nil {
-			return err
-		}
-		accepted = events
-		return tx.PutTurn(turn)
-	})
-	if err != nil {
+	var request store.SourceEvent
+	var turn store.ConversationTurn
+	retryInterrupted := false
+	if existing, found, err := s.store.Turn(ctx, turnID); err != nil {
 		return ConversationResult{}, err
+	} else if found && existing.Status == store.TurnInterrupted {
+		retryInterrupted = true
+		var ok bool
+		request, ok, err = s.store.CurrentEvent(ctx, existing.RequestEventID)
+		if err != nil {
+			return ConversationResult{}, err
+		}
+		if !ok {
+			return ConversationResult{}, fmt.Errorf("interrupted turn %q request event missing", turnID)
+		}
+		turn = existing
+		turn.Status = store.TurnProcessing
+		turn.Attempt++
+		turn.FinishedAt = nil
+		turn.FailureClass = ""
+		turn.FailureMessage = ""
+		turn.DeliveryState = store.DeliveryNotAttempted
+		turn.DeliveryError = ""
+		if err := s.store.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutTurn(turn) }); err != nil {
+			return ConversationResult{}, err
+		}
 	}
-	if len(accepted) > 0 {
-		request = accepted[0]
+	if !retryInterrupted {
+		request = store.SourceEvent{
+			ID: eventID, PersonID: input.PersonID, ConversationID: input.ConversationID,
+			ConversationType: input.ConversationType, Channel: input.Channel,
+			ActorID: input.ActorID, PeerID: firstNonEmpty(input.PeerID, input.ActorID),
+			ParticipantIDs: normalizeIDs(input.ParticipantIDs), AudienceScope: input.AudienceScope,
+			AudiencePeopleIDs: normalizeIDs(input.AudiencePeopleIDs), Role: "user",
+			Kind: store.EventKindMessage, Content: input.Content, Payload: cloneMap(input.Metadata),
+			OccurredAt: input.OccurredAt, RecordedAt: now, TurnID: turnID, ReplyTo: input.ReplyTo,
+			ExternalID: input.ExternalID, RequestKey: input.RequestKey, CorrelationID: corrID,
+		}
+		turn = store.ConversationTurn{
+			TurnID: turnID, PersonID: input.PersonID, ConversationID: input.ConversationID,
+			ConversationType: input.ConversationType, Channel: input.Channel,
+			ActorID: input.ActorID, AudienceID: firstNonEmpty(input.PeerID, input.ActorID),
+			RequestEventID: eventID, Status: store.TurnProcessing, StartedAt: now, Attempt: 1,
+			DeliveryState: store.DeliveryNotAttempted, CorrelationID: corrID,
+		}
+		var accepted []store.SourceEvent
+		err := s.store.WithTx(ctx, func(tx store.StoreTx) error {
+			events, err := tx.AppendEvents(request)
+			if err != nil {
+				return err
+			}
+			accepted = events
+			return tx.PutTurn(turn)
+		})
+		if err != nil {
+			return ConversationResult{}, err
+		}
+		if len(accepted) > 0 {
+			request = accepted[0]
+		}
 	}
 
 	result, failureClass, failureMessage := s.generate(ctx, request, turn)
