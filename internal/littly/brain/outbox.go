@@ -44,11 +44,14 @@ func (o *Outbox) DeliverPending(ctx context.Context, personID string, limit int)
 			continue
 		}
 		updated, err := o.deliverTurn(ctx, turn)
-		if err != nil {
-			return delivered, err
-		}
 		if updated.DeliveryState == store.DeliverySent {
 			delivered++
+		}
+		if err != nil && updated.DeliveryState == turn.DeliveryState {
+			// Store/projection failures are fatal to the scan; ordinary channel
+			// failures are already recorded on the mutable turn projection and
+			// must not prevent other queued messages from trying.
+			return delivered, err
 		}
 	}
 	return delivered, nil

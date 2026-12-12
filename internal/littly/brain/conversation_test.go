@@ -348,3 +348,31 @@ func TestConversationSuccessfulReplyExtractsHerCommitments(t *testing.T) {
 		t.Fatalf("commitment missing provenance/due evidence: %+v", goals)
 	}
 }
+
+func TestOutboxChannelFailureDoesNotBlockOtherPendingMessages(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	clock := testClock()
+	now := clock.Now()
+	for _, id := range []string{"a", "b"} {
+		assistant := store.SourceEvent{ID: "assistant-" + id, PersonID: "littly", ConversationID: "conv", Channel: "test", ActorID: "littly", AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"owner"}, Role: "assistant", Kind: store.EventKindMessage, Content: "message " + id, OccurredAt: now, RecordedAt: now, TurnID: "turn-" + id}
+		if _, err := eventStore.AppendEvents(ctx, assistant); err != nil {
+			t.Fatal(err)
+		}
+		finished := now
+		if err := eventStore.WithTx(ctx, func(tx store.StoreTx) error {
+			return tx.PutTurn(store.ConversationTurn{TurnID: "turn-" + id, PersonID: "littly", ConversationID: "conv", Channel: "test", RequestEventID: "request-" + id, AssistantEventID: assistant.ID, Status: store.TurnCompleted, StartedAt: now, FinishedAt: &finished, DeliveryState: store.DeliveryNotAttempted})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliveryFailed, Error: "down"}, {State: ChannelDeliverySent}}}
+	outbox := NewOutbox(eventStore, channel, clock)
+	delivered, err := outbox.DeliverPending(ctx, "littly", 10)
+	if err != nil {
+		t.Fatalf("channel failure blocked pending scan: %v", err)
+	}
+	if delivered != 1 || len(channel.Sent) != 2 {
+		t.Fatalf("pending scan wrong delivered=%d sent=%+v", delivered, channel.Sent)
+	}
+}
