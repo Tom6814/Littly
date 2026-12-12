@@ -1,0 +1,75 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/felinics/memoh/internal/littly/brain"
+	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/felinics/memoh/internal/littly/store"
+)
+
+type captureChannel struct{ messages []brain.OutboundMessage }
+
+func (c *captureChannel) Send(ctx context.Context, msg brain.OutboundMessage) (brain.DeliveryReceipt, error) {
+	c.messages = append(c.messages, msg)
+	return brain.DeliveryReceipt{State: brain.ChannelDeliverySent, ReceivedAt: time.Now().UTC()}, nil
+}
+
+func TestRuntimeHandlesLocalConversationAndPersistsAcrossReopen(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	channel := &captureChannel{}
+	model := &brain.FakeChatModel{}
+	model.QueueText("我记得你，我们慢慢来。")
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: dir}, model, channel, kernel.NewVirtualClock(time.Date(2026, 3, 8, 20, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	result, err := runtime.Conversation.HandleMessage(ctx, brain.IncomingMessage{
+		RequestKey: "runtime-1", ConversationID: "local", ConversationType: "private", Channel: "cli", ActorID: "owner", PeerID: "owner", Content: "你好",
+	})
+	if err != nil {
+		t.Fatalf("handle message: %v", err)
+	}
+	if result.Turn.Status != store.TurnCompleted || len(channel.messages) != 1 {
+		t.Fatalf("conversation/delivery wrong: %+v / %+v", result.Turn, channel.messages)
+	}
+	_ = runtime.Close()
+
+	reopened, err := OpenRuntime(RuntimeConfig{DataDir: dir}, model, channel, kernel.RealClock{})
+	if err != nil {
+		t.Fatalf("reopen runtime: %v", err)
+	}
+	defer reopened.Close()
+	turn, found, err := reopened.Events.Turn(ctx, result.Turn.TurnID)
+	if err != nil || !found || turn.Status != store.TurnCompleted {
+		t.Fatalf("turn not durable: %+v err=%v", turn, err)
+	}
+}
+
+func TestUpdateNowToolChangesOnlyStructuredNowState(t *testing.T) {
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, &brain.FakeChatModel{}, &captureChannel{}, kernel.NewVirtualClock(time.Now().UTC()))
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer runtime.Close()
+	result, err := runUpdateNow(context.Background(), runtime.Now, json.RawMessage(`{"doing":"整理今天的记忆","feeling":"有点累，但安下心来了","open_loops":["明天提醒面试"],"replace_open_loops":true}`))
+	if err != nil || !result.OK {
+		t.Fatalf("update_now: %+v err=%v", result, err)
+	}
+	state, found, err := runtime.Persona.Now(context.Background(), "littly")
+	if err != nil || !found {
+		t.Fatalf("get now: %v found=%v", err, found)
+	}
+	if state.Doing != "整理今天的记忆" || len(state.OpenLoops) != 1 {
+		t.Fatalf("now state wrong: %+v", state)
+	}
+	if strings.Contains(persona.RenderNow(state), "corr_id") {
+		t.Fatalf("now render leaks machine language: %s", persona.RenderNow(state))
+	}
+}
