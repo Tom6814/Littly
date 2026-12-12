@@ -5,6 +5,7 @@ package migration
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -34,8 +35,22 @@ func ImportV2State(ctx context.Context, state store.State, events store.EventSto
 	now := clock.Now()
 	plan := store.AnalyzeV2State(state, now)
 	ctx, corrID := kernel.EnsureCorrelationID(ctx)
+	fingerprint, err := json.Marshal(state)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	contractID := stableMigrationID("migration_v2", string(fingerprint))
+	if existing, found, err := events.WorkContract(ctx, contractID); err != nil {
+		return ImportResult{}, err
+	} else if found && existing.Status == store.WorkSucceeded {
+		result := ImportResult{Plan: plan, WorkContract: existing}
+		if receipts, err := events.WorkReceipts(ctx, contractID); err == nil && len(receipts) > 0 {
+			result.Receipt = receipts[len(receipts)-1]
+		}
+		return result, nil
+	}
 	contract := store.WorkContract{
-		ID: "migration_v2_" + now.UTC().Format("20060102T150405Z"), Kind: "migration",
+		ID: contractID, Kind: "migration",
 		Goal: "把 v2 导出中有证据的数据迁移到 v3", OutputArtifact: "v3 source events and memory projections",
 		DoneWhen: []string{"importable evidence appended or conflict reported"}, RetryCap: 0,
 		Status: store.WorkRunning, CorrelationID: corrID, CreatedAt: now, UpdatedAt: now,
@@ -53,8 +68,12 @@ func ImportV2State(ctx context.Context, state store.State, events store.EventSto
 		contract.Status = store.WorkSucceeded
 	}
 	result.WorkContract = contract
+	receiptSeq := 1
+	if receipts, err := events.WorkReceipts(ctx, contract.ID); err == nil {
+		receiptSeq = len(receipts) + 1
+	}
 	result.Receipt = store.ChangeReceipt{
-		ID: "receipt_" + contract.ID, WorkUnitID: contract.ID, CorrelationID: corrID,
+		ID: fmt.Sprintf("receipt_%s_%d", contract.ID, receiptSeq), WorkUnitID: contract.ID, CorrelationID: corrID,
 		ContextSources: plan.MessageEventIDs, ModelRoute: "none", ArtifactRef: "v2 migration",
 		Outcome: contract.Status, FailureReason: errorString(runErr), CreatedAt: finished,
 		Verification: map[string]any{

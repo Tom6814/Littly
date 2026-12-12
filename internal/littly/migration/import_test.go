@@ -104,6 +104,9 @@ func TestImportV2StateRerunSkipsIdenticalEvidenceInsteadOfDuplicating(t *testing
 	if second.ImportedEvents != 0 {
 		t.Fatalf("rerun duplicated imported events: %+v", second)
 	}
+	if second.WorkContract.ID != first.WorkContract.ID {
+		t.Fatalf("same evidence produced a new migration contract: first=%+v second=%+v", first.WorkContract, second.WorkContract)
+	}
 	all, err := events.CurrentEvents(ctx, store.EventQuery{Limit: 10})
 	if err != nil || len(all) != 1 {
 		t.Fatalf("rerun changed source fact count: %+v err=%v", all, err)
