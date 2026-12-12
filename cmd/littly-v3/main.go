@@ -77,7 +77,7 @@ func main() {
 	defer runtime.Close()
 	ctx := context.Background()
 	if *serve {
-		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, *ownerToken).Handler()}
+		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, *ownerToken).WithWebhookSecret(*webhookSecret).Handler()}
 		signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		go func() {

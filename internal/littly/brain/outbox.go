@@ -82,6 +82,9 @@ func (o *Outbox) DeliverOne(ctx context.Context, turnID string) (store.Conversat
 	if !found {
 		return store.ConversationTurn{}, fmt.Errorf("turn %q not found", turnID)
 	}
+	if turn.NextDeliveryAt != nil && o.clock.Now().Before(*turn.NextDeliveryAt) {
+		return turn, nil
+	}
 	return o.deliverTurn(ctx, turn)
 }
 

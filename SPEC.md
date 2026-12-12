@@ -461,6 +461,10 @@ Channel adapter MUST 实现统一 inbound/outbound 接口，并声明能力：�
 
 主动消息落入无人房间时 SHOULD 进入可见 inbox/未读语义，而不是消耗打扰机会后消失。
 
+### §13.4 通用 webhook 边缘
+
+平台适配器 SHOULD 收敛到一个通用 inbound webhook 协议：签名 MUST 覆盖精确请求体和新鲜时间戳；过期请求 MUST 拒绝；重放 MUST 依靠稳定 request key 幂等；签名只证明来自适配器，不证明外部账号属于某个 Person。外部身份仍 MUST 经过已验证绑定才能合并。
+
 ---
 
 ## §14 — 工具、插件与 ACP

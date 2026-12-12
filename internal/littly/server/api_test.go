@@ -3,9 +3,13 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -349,5 +353,57 @@ func TestAPIACPTaskListAndPlannerRun(t *testing.T) {
 	}
 	if len(listed.Tasks) != 1 || listed.Tasks[0].ID != submitted.ID || listed.Tasks[0].Status != "succeeded" {
 		t.Fatalf("task list wrong: %+v", listed)
+	}
+}
+
+func TestAPIInboundWebhookRequiresFreshSignatureAndIsIdempotent(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	model.QueueText("我收到你了。")
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	server := httptest.NewServer(NewAPI(runtime, model, "").WithWebhookSecret("hook-secret").Handler())
+	defer server.Close()
+	body := []byte(`{"request_key":"hook-1","conversation_id":"wechat-owner","channel":"wechat","actor_id":"wx-owner","peer_id":"wx-owner","content":" webhook 你好 "}`)
+	timestamp := strconv.FormatInt(runtime.Clock.Now().Unix(), 10)
+	sign := func(raw []byte) string {
+		mac := hmac.New(sha256.New, []byte("hook-secret"))
+		_, _ = mac.Write([]byte(timestamp + "." + string(raw)))
+		return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	}
+	post := func(signature string) *http.Response {
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/v3/webhook/inbound", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("x-littly-timestamp", timestamp)
+		req.Header.Set("x-littly-signature", signature)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	resp := post("sha256=bad")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("bad signature status=%d", resp.StatusCode)
+	}
+	resp = post(sign(body))
+	var first struct {
+		Duplicate bool `json:"duplicate"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&first) != nil || first.Duplicate {
+		t.Fatalf("valid webhook status=%d duplicate=%v", resp.StatusCode, first.Duplicate)
+	}
+	_ = resp.Body.Close()
+	resp = post(sign(body))
+	var retry struct {
+		Duplicate bool `json:"duplicate"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&retry) != nil || !retry.Duplicate {
+		t.Fatalf("replayed webhook was not idempotent: status=%d duplicate=%v", resp.StatusCode, retry.Duplicate)
+	}
+	_ = resp.Body.Close()
+	if model.CallCount() != 1 {
+		t.Fatalf("idempotent webhook caused duplicate model calls: %d", model.CallCount())
 	}
 }

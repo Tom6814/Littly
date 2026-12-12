@@ -1,10 +1,13 @@
 package server
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,13 +30,22 @@ import (
 var localIndexHTML string
 
 type API struct {
-	runtime    *Runtime
-	model      brain.ChatModel
-	ownerToken string
+	runtime       *Runtime
+	model         brain.ChatModel
+	ownerToken    string
+	webhookSecret string
 }
 
 func NewAPI(runtime *Runtime, model brain.ChatModel, ownerToken string) *API {
 	return &API{runtime: runtime, model: model, ownerToken: ownerToken}
+}
+
+// WithWebhookSecret enables the generic signed inbound webhook surface. The
+// secret never becomes an implicit identity proof: external actor ids still
+// resolve only through verified channel bindings.
+func (a *API) WithWebhookSecret(secret string) *API {
+	a.webhookSecret = secret
+	return a
 }
 
 func (a *API) Handler() http.Handler {
@@ -43,6 +55,7 @@ func (a *API) Handler() http.Handler {
 		_, _ = w.Write([]byte(localIndexHTML))
 	})
 	mux.HandleFunc("POST /v3/chat", a.withAuth(a.handleChat))
+	mux.HandleFunc("POST /v3/webhook/inbound", a.handleInboundWebhook)
 	mux.HandleFunc("GET /v3/now", a.withAuth(a.handleNow))
 	mux.HandleFunc("GET /v3/status", a.withAuth(a.handleStatus))
 	mux.HandleFunc("POST /v3/people", a.withAuth(a.handlePutPerson))
@@ -101,6 +114,10 @@ func (a *API) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	a.handleChatInput(w, r, input)
+}
+
+func (a *API) handleChatInput(w http.ResponseWriter, r *http.Request, input chatAPIRequest) {
 	if strings.TrimSpace(input.RequestKey) == "" {
 		writeError(w, http.StatusBadRequest, "request_key is required")
 		return
@@ -118,6 +135,57 @@ func (a *API) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// handleInboundWebhook is the generic platform edge. Adapters sign the exact
+// body as hex HMAC-SHA256(secret, timestamp + "." + body), where timestamp is
+// the x-littly-timestamp header. Freshness plus request_key make retries safe
+// without trusting the external id as a verified person.
+func (a *API) handleInboundWebhook(w http.ResponseWriter, r *http.Request) {
+	if a.webhookSecret == "" {
+		writeError(w, http.StatusForbidden, "inbound webhook is not configured")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	timestampText := strings.TrimSpace(r.Header.Get("x-littly-timestamp"))
+	timestamp, err := parseWebhookTimestamp(timestampText)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid webhook timestamp")
+		return
+	}
+	now := a.runtime.Clock.Now()
+	if timestamp.After(now.Add(5*time.Minute)) || timestamp.Before(now.Add(-5*time.Minute)) {
+		writeError(w, http.StatusUnauthorized, "stale webhook timestamp")
+		return
+	}
+	mac := hmac.New(sha256.New, []byte(a.webhookSecret))
+	_, _ = mac.Write([]byte(timestampText + "." + string(raw)))
+	expected := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(expected), []byte(strings.TrimSpace(r.Header.Get("x-littly-signature")))) {
+		writeError(w, http.StatusUnauthorized, "invalid webhook signature")
+		return
+	}
+	var input chatAPIRequest
+	if err := json.Unmarshal(raw, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	a.handleChatInput(w, r, input)
+}
+
+func parseWebhookTimestamp(raw string) (time.Time, error) {
+	if unixSeconds, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return time.Unix(unixSeconds, 0).UTC(), nil
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parsed.UTC(), nil
 }
 
 func (a *API) handlePeople(w http.ResponseWriter, r *http.Request) {
