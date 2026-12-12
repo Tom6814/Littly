@@ -44,6 +44,7 @@ func (a *API) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v3/chat", a.withAuth(a.handleChat))
 	mux.HandleFunc("GET /v3/now", a.withAuth(a.handleNow))
+	mux.HandleFunc("GET /v3/status", a.withAuth(a.handleStatus))
 	mux.HandleFunc("POST /v3/people", a.withAuth(a.handlePutPerson))
 	mux.HandleFunc("GET /v3/people", a.withAuth(a.handlePeople))
 	mux.HandleFunc("POST /v3/accounts/bind", a.withAuth(a.handleBindAccount))
@@ -194,6 +195,28 @@ func (a *API) handleLookupAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"found": true, "account": account})
+}
+
+func (a *API) handleStatus(w http.ResponseWriter, r *http.Request) {
+	latestSeq, seqErr := a.runtime.Events.LatestChangeSeq(r.Context())
+	dreamCursor, dreamErr := life.LatestDreamCursor(r.Context(), a.runtime.Events)
+	proposals, growthErr := a.runtime.Persona.GrowthProposals(r.Context(), "littly", 5)
+	if seqErr != nil || dreamErr != nil || growthErr != nil {
+		writeError(w, http.StatusInternalServerError, "status projection unavailable")
+		return
+	}
+	pending := 0
+	for _, proposal := range proposals {
+		if proposal.Status == persona.GrowthShadow {
+			pending++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"instance_id": "littly", "activity": a.runtime.Activity.Current(),
+		"background_tokens_today": a.runtime.Budget.Spent(), "background_token_limit": a.runtime.Budget.DailyLimit,
+		"background_budget_pressure": a.runtime.Budget.Pressure(), "latest_change_seq": latestSeq,
+		"dream_cursor": dreamCursor, "pending_growth_proposals": pending,
+	})
 }
 
 func (a *API) handleNow(w http.ResponseWriter, r *http.Request) {

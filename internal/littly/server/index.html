@@ -47,6 +47,7 @@
     <h2>她此刻</h2>
     <div id="now">还没有状态。</div>
     <div id="presenceStatus" class="hint"></div>
+    <div id="lifeStatus" class="hint"></div>
 
     <details class="panel" open>
       <summary>Owner 绑定</summary>
@@ -141,6 +142,12 @@ async function refreshNow() {
     document.getElementById('now').textContent = [now.doing, now.feeling, ...(now.situation||[]), ...(now.open_loops||[])].filter(Boolean).join('\n') || '还没有状态。';
   } catch {}
 }
+async function refreshStatus() {
+  try {
+    const status = await api('/v3/status');
+    document.getElementById('lifeStatus').textContent = `活动 ${status.activity} · 后台 ${status.background_tokens_today}/${status.background_token_limit} tokens · dream cursor ${status.dream_cursor}/${status.latest_change_seq}`;
+  } catch {}
+}
 async function refreshOwner() {
   try {
     const data = await api('/v3/people');
@@ -230,7 +237,7 @@ function sendOffline() {
 window.addEventListener('pagehide', sendOffline);
 window.addEventListener('beforeunload', sendOffline);
 refreshNow(); refreshOwner().then(() => sendPresence('online')); initializeFeed();
-setInterval(refreshNow, 10000); setInterval(refreshOwner, 30000); setInterval(poll, 2000);
+refreshStatus(); setInterval(refreshStatus, 15000); setInterval(refreshNow, 10000); setInterval(refreshOwner, 30000); setInterval(poll, 2000);
 </script>
 </body>
 </html>
