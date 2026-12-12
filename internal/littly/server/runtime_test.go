@@ -73,3 +73,29 @@ func TestUpdateNowToolChangesOnlyStructuredNowState(t *testing.T) {
 		t.Fatalf("now render leaks machine language: %s", persona.RenderNow(state))
 	}
 }
+
+func TestUserInterruptCancelsAllBackgroundContexts(t *testing.T) {
+	runtime := openGoldenRuntime(t, &brain.FakeChatModel{}, &captureChannel{})
+	first, releaseFirst := runtime.backgroundContext(context.Background())
+	defer releaseFirst()
+	second, releaseSecond := runtime.backgroundContext(context.Background())
+	defer releaseSecond()
+	runtime.InterruptBackground()
+	select {
+	case <-first.Done():
+	default:
+		t.Fatal("first background context was not interrupted")
+	}
+	select {
+	case <-second.Done():
+	default:
+		t.Fatal("second background context was not interrupted")
+	}
+	fresh, releaseFresh := runtime.backgroundContext(context.Background())
+	defer releaseFresh()
+	select {
+	case <-fresh.Done():
+		t.Fatal("interrupt leaked into a later background generation")
+	default:
+	}
+}

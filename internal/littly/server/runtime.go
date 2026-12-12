@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/felinics/memoh/internal/littly/acp"
@@ -50,6 +51,10 @@ type Runtime struct {
 	Channel      brain.Channel
 
 	closers []interface{ Close() error }
+
+	backgroundMu      sync.Mutex
+	backgroundSeq     int
+	backgroundCancels map[int]context.CancelFunc
 }
 
 func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Channel, clock kernel.Clock) (*Runtime, error) {
@@ -208,6 +213,7 @@ func (r *Runtime) Close() error {
 // HandleMessage is the runtime fast path. It records real human activity for
 // the life cost ladder after the conversational fact path has accepted it.
 func (r *Runtime) HandleMessage(ctx context.Context, input brain.IncomingMessage) (brain.ConversationResult, error) {
+	r.InterruptBackground()
 	result, err := r.Conversation.HandleMessage(ctx, input)
 	if err == nil {
 		r.Activity.OnUserActivity()
@@ -215,10 +221,47 @@ func (r *Runtime) HandleMessage(ctx context.Context, input brain.IncomingMessage
 	return result, err
 }
 
+// InterruptBackground asks in-flight slow-loop model work to yield to a real
+// person. Cancellation is deliberately outside the model: silence or waiting
+// is a harness decision, not wording she must remember to use.
+func (r *Runtime) InterruptBackground() {
+	r.backgroundMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(r.backgroundCancels))
+	for _, cancel := range r.backgroundCancels {
+		cancels = append(cancels, cancel)
+	}
+	r.backgroundCancels = nil
+	r.backgroundMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (r *Runtime) backgroundContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	r.backgroundMu.Lock()
+	if r.backgroundCancels == nil {
+		r.backgroundCancels = map[int]context.CancelFunc{}
+	}
+	r.backgroundSeq++
+	id := r.backgroundSeq
+	r.backgroundCancels[id] = cancel
+	r.backgroundMu.Unlock()
+	release := func() {
+		r.backgroundMu.Lock()
+		delete(r.backgroundCancels, id)
+		r.backgroundMu.Unlock()
+		cancel()
+	}
+	return ctx, release
+}
+
 // TickLife runs one deterministic slow-loop tick. Candidate generation stays
 // cheap: only open commitments become proactive intentions in this minimal
 // runtime, and Gate 2 still decides whether attention may be spent.
 func (r *Runtime) TickLife(ctx context.Context) (life.TickResult, error) {
+	ctx, cancel := r.backgroundContext(ctx)
+	defer cancel()
 	goals, err := r.Persona.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen, Limit: 50})
 	if err != nil {
 		return life.TickResult{}, err
@@ -251,6 +294,8 @@ func (r *Runtime) RunDreamIfDue(ctx context.Context, model brain.ChatModel) (lif
 }
 
 func (r *Runtime) RunDream(ctx context.Context, model brain.ChatModel, request life.DreamRequest) (life.DreamResult, error) {
+	ctx, cancel := r.backgroundContext(ctx)
+	defer cancel()
 	if request.InstanceID == "" {
 		request.InstanceID = "littly"
 	}
@@ -262,6 +307,8 @@ func (r *Runtime) RunDream(ctx context.Context, model brain.ChatModel, request l
 }
 
 func (r *Runtime) RunGrowth(ctx context.Context, model brain.ChatModel, request life.GrowthRequest) (life.GrowthResult, error) {
+	ctx, cancel := r.backgroundContext(ctx)
+	defer cancel()
 	if request.InstanceID == "" {
 		request.InstanceID = "littly"
 	}
