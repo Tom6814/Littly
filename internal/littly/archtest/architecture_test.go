@@ -72,6 +72,39 @@ func TestLifeDoesNotReadWallClockDirectly(t *testing.T) {
 	}
 }
 
+func TestStoreDoesNotImportUpperLayers(t *testing.T) {
+	for _, imported := range packageImports(t, "internal/littly/store") {
+		if strings.HasPrefix(imported, modulePrefix+"internal/") {
+			t.Fatalf("store must stay below Littly domain layers; imports %s", imported)
+		}
+	}
+}
+
+func TestSQLiteSourceEventsHaveNoCoveringWrite(t *testing.T) {
+	root := repoRoot(t)
+	path := filepath.Join(root, "internal", "littly", "store", "sqlite_eventstore.go")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "UPDATE v3_source_events") {
+		t.Fatalf("%s mutates v3_source_events; append revisions instead", path)
+	}
+	start := strings.Index(text, "INSERT INTO v3_source_events")
+	if start < 0 {
+		t.Fatalf("%s does not contain the source-event insert", path)
+	}
+	end := strings.Index(text[start:], "return err")
+	if end < 0 {
+		t.Fatalf("%s source-event insert is not bounded as expected", path)
+	}
+	insert := text[start : start+end]
+	if strings.Contains(insert, "ON CONFLICT") {
+		t.Fatalf("%s source-event insert uses upsert semantics", path)
+	}
+}
+
 func packageImports(t *testing.T, rel string) []string {
 	t.Helper()
 	root := repoRoot(t)
