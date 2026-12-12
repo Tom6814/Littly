@@ -179,6 +179,13 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		_ = closeAnyStore(socialStore)
 		return nil, err
 	}
+	if err := reconcileDeliveredCommitments(context.Background(), events, personaStore, config.InstanceID); err != nil {
+		_ = closeEventStore(events)
+		_ = closeAnyStore(projections)
+		_ = closeAnyStore(personaStore)
+		_ = closeAnyStore(socialStore)
+		return nil, err
+	}
 	return &Runtime{
 		Events: events, Projections: projections, Persona: personaStore,
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
@@ -207,6 +214,35 @@ func (c storeCloser) Close() error { return closeAnyStore(c.store) }
 func closeAnyStore(store any) error {
 	if closer, ok := store.(interface{ Close() error }); ok {
 		return closer.Close()
+	}
+	return nil
+}
+
+// reconcileDeliveredCommitments repairs the intentional cross-store boundary:
+// speech and delivery receipts live in the event store, while commitments are
+// derived persona state. Replay is safe because projection keys are stable and
+// existing owner decisions are never overwritten.
+func reconcileDeliveredCommitments(ctx context.Context, events store.EventStore, personaStore persona.Store, instanceID string) error {
+	turns, err := events.Turns(ctx, store.TurnQuery{PersonID: instanceID, Status: store.TurnCompleted, Limit: 1000, Ascending: false})
+	if err != nil {
+		return err
+	}
+	for _, turn := range turns {
+		if turn.DeliveryState != store.DeliverySent || turn.AssistantEventID == "" {
+			continue
+		}
+		event, found, err := events.CurrentEvent(ctx, turn.AssistantEventID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			continue
+		}
+		when := event.OccurredAt
+		if when.IsZero() {
+			when = turn.StartedAt
+		}
+		brain.RecordCommitments(ctx, personaStore, event, when)
 	}
 	return nil
 }

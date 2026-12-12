@@ -441,8 +441,14 @@ func RecordCommitments(ctx context.Context, personaStore persona.Store, assistan
 		return
 	}
 	for _, candidate := range persona.ExtractCommitments(assistantEvent.Content, now) {
+		id := persona.CommitmentGoalID(assistantEvent.ID, candidate.Text)
+		if _, found, err := personaStore.Goal(ctx, id); err != nil || found {
+			// Projection is idempotent. In particular, recovery must never
+			// resurrect a goal the owner already completed or cancelled.
+			continue
+		}
 		goal := persona.Goal{
-			ID: persona.CommitmentGoalID(assistantEvent.ID, candidate.Text), InstanceID: assistantEvent.PersonID,
+			ID: id, InstanceID: assistantEvent.PersonID,
 			Text: candidate.Text, Kind: "commitment", Status: persona.GoalOpen,
 			SourceEventID: assistantEvent.ID, DueText: candidate.DueText, DueAt: candidate.DueAt,
 			CreatedAt: now, UpdatedAt: now,

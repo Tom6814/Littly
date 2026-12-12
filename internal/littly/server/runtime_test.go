@@ -320,3 +320,51 @@ func TestPresenceEntersAssembledConversationPrompt(t *testing.T) {
 		t.Fatalf("presence missing from assembled prompt: %s", joined)
 	}
 }
+
+func TestRestartReconcilesDeliveredCommitmentsWithoutResurrectingOwnerDecision(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	clock := kernel.NewVirtualClock(time.Date(2026, 4, 3, 20, 0, 0, 0, time.UTC))
+	open := func() *Runtime {
+		runtime, err := OpenRuntime(RuntimeConfig{DataDir: dir}, &brain.FakeChatModel{}, &captureChannel{}, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runtime
+	}
+	first := open()
+	now := clock.Now()
+	event := store.SourceEvent{ID: "commitment_evt_restart", PersonID: "littly", ConversationID: "local", Channel: "web", ActorID: "littly", PeerID: "owner", Role: "assistant", Kind: store.EventKindMessage, Content: "明天我会提醒你面试。", OccurredAt: now, RecordedAt: now}
+	turn := store.ConversationTurn{TurnID: "commitment_turn_restart", PersonID: "littly", ConversationID: "local", Channel: "web", ActorID: "littly", AudienceID: "owner", AssistantEventID: event.ID, Status: store.TurnCompleted, StartedAt: now, FinishedAt: &now, DeliveryState: store.DeliverySent}
+	if err := first.Events.WithTx(ctx, func(tx store.StoreTx) error {
+		if _, err := tx.AppendEvents(event); err != nil {
+			return err
+		}
+		return tx.PutTurn(turn)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second := open()
+	goalID := persona.CommitmentGoalID(event.ID, "明天我会提醒你面试")
+	goal, found, err := second.Persona.Goal(ctx, goalID)
+	if err != nil || !found || goal.Status != persona.GoalOpen {
+		t.Fatalf("restart did not reconcile commitment: %+v found=%v err=%v", goal, found, err)
+	}
+	goal.Status = persona.GoalCancelled
+	goal.UpdatedAt = clock.Now()
+	if err := second.Persona.PutGoal(ctx, goal); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	third := open()
+	defer third.Close()
+	goal, found, err = third.Persona.Goal(ctx, goalID)
+	if err != nil || !found || goal.Status != persona.GoalCancelled {
+		t.Fatalf("restart resurrected owner-cancelled commitment: %+v found=%v err=%v", goal, found, err)
+	}
+}
