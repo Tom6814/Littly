@@ -203,3 +203,40 @@ func TestAPIBreakGlassIsAuditedBoundedAndRequiresOwnerToken(t *testing.T) {
 		t.Fatalf("audit event wrong: %+v found=%v err=%v", audit, found, err)
 	}
 }
+
+func TestAPIHistoryReturnsVisibleConversationInChronologicalOrder(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	now := time.Date(2026, 4, 2, 10, 0, 0, 0, time.UTC)
+	events := []store.SourceEvent{
+		{ID: "h1", PersonID: "littly", ConversationID: "local", Channel: "web", ActorID: "owner", PeerID: "owner", ParticipantIDs: []string{"owner"}, AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"owner"}, Role: "user", Kind: store.EventKindMessage, Content: "第一句", OccurredAt: now, RecordedAt: now},
+		{ID: "h2", PersonID: "littly", ConversationID: "local", Channel: "web", ActorID: "littly", PeerID: "owner", ParticipantIDs: []string{"owner"}, AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"owner"}, Role: "assistant", Kind: store.EventKindMessage, Content: "第二句", OccurredAt: now.Add(time.Minute), RecordedAt: now.Add(time.Minute)},
+		{ID: "inner", PersonID: "littly", ConversationID: "local", AudienceScope: store.AudienceAgentPrivate, Role: "assistant", Kind: store.EventKindMessage, Content: "内心", OccurredAt: now.Add(2 * time.Minute), RecordedAt: now.Add(2 * time.Minute)},
+	}
+	if _, err := runtime.Events.AppendEvents(context.Background(), events...); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(NewAPI(runtime, model, "").Handler())
+	defer server.Close()
+	resp, err := http.Get(server.URL + "/v3/history?conversation_id=local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("history status=%d", resp.StatusCode)
+	}
+	var decoded struct {
+		Events []struct {
+			ID      string `json:"id"`
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"events"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Events) != 2 || decoded.Events[0].ID != "h1" || decoded.Events[1].ID != "h2" {
+		t.Fatalf("history wrong: %+v", decoded.Events)
+	}
+}

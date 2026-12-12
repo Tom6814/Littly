@@ -50,6 +50,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v3/accounts/lookup", a.withAuth(a.handleLookupAccount))
 	mux.HandleFunc("POST /v3/presence", a.withAuth(a.handlePutPresence))
 	mux.HandleFunc("GET /v3/channel/poll", a.withAuth(a.handleChannelPoll))
+	mux.HandleFunc("GET /v3/history", a.withAuth(a.handleHistory))
 	mux.HandleFunc("POST /v3/workspace", a.withAuth(a.handlePutWorkspace))
 	mux.HandleFunc("POST /v3/knowledge", a.withAuth(a.handlePutKnowledge))
 	mux.HandleFunc("POST /v3/acp/tasks", a.withAuth(a.handleSubmitACP))
@@ -428,6 +429,45 @@ func (a *API) handleBreakGlass(w http.ResponseWriter, r *http.Request) {
 func stableAPIID(prefix, key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return fmt.Sprintf("%s_%x", prefix, sum[:12])
+}
+
+func (a *API) handleHistory(w http.ResponseWriter, r *http.Request) {
+	conversationID := strings.TrimSpace(r.URL.Query().Get("conversation_id"))
+	if conversationID == "" {
+		writeError(w, http.StatusBadRequest, "conversation_id is required")
+		return
+	}
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			limit = parsed
+		}
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	events, err := a.runtime.Events.CurrentEvents(r.Context(), store.EventQuery{
+		PersonID: "littly", ConversationID: conversationID, Kinds: []string{store.EventKindMessage}, Limit: limit,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	viewer := memory.Viewer{PeopleID: "owner", ConversationID: conversationID}
+	items := make([]map[string]any, 0, len(events))
+	for i := len(events) - 1; i >= 0; i-- {
+		event := events[i]
+		if event.Role != "user" && event.Role != "assistant" {
+			continue
+		}
+		if !memory.AudienceVisible(event, viewer) {
+			continue
+		}
+		items = append(items, map[string]any{
+			"id": event.ID, "role": event.Role, "content": event.Content, "occurred_at": event.OccurredAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": items})
 }
 
 func (a *API) handleChannelPoll(w http.ResponseWriter, r *http.Request) {

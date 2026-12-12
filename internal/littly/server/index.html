@@ -84,7 +84,7 @@
       <div id="acpStatus" class="status"></div>
     </details>
 
-    <p class="hint">主动消息会出现在左侧；刷新页面后当前 feed 只保留运行期间的新消息，持久事实仍在 v3 store。</p>
+    <p class="hint">对话历史会从 v3 store 恢复；主动消息会出现在左侧。</p>
   </aside>
 </main>
 <script>
@@ -154,6 +154,19 @@ async function sendPresence(state) {
   if (!ownerReady) return;
   try { await api('/v3/presence', {person_id:'owner', channel:'web', conversation_id:'local', state, last_active_at:new Date().toISOString()}); } catch {}
 }
+async function loadHistory() {
+  try {
+    const data = await api('/v3/history?conversation_id=local&limit=80');
+    for (const event of data.events || []) add(event.role === 'user' ? 'me' : 'her', event.content);
+  } catch {}
+}
+async function initializeFeed() {
+  await loadHistory();
+  try {
+    const data = await api('/v3/channel/poll?since=0');
+    cursor = data.next || 0; // history already contains pre-page-load assistant events
+  } catch {}
+}
 async function poll() {
   try {
     const data = await api('/v3/channel/poll?since=' + cursor);
@@ -216,7 +229,7 @@ function sendOffline() {
 }
 window.addEventListener('pagehide', sendOffline);
 window.addEventListener('beforeunload', sendOffline);
-refreshNow(); refreshOwner().then(() => sendPresence('online')); poll();
+refreshNow(); refreshOwner().then(() => sendPresence('online')); initializeFeed();
 setInterval(refreshNow, 10000); setInterval(refreshOwner, 30000); setInterval(poll, 2000);
 </script>
 </body>
