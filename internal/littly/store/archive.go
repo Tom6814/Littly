@@ -152,9 +152,20 @@ type SourceEvent struct {
 	ReplyTo string `json:"reply_to,omitempty"`
 	// ExternalID is the platform's own message id, when it has one.
 	ExternalID string `json:"external_id,omitempty"`
-	// Seq is the archive-assigned write order. It is the only reliable way
-	// to order events, because two events can share the same instant.
+	// Seq is the archive-assigned write order of the original observation. It
+	// never changes when a later revision is appended.
 	Seq int64 `json:"seq,omitempty"`
+	// ChangeSeq is the archive sequence of the newest original/revision record
+	// affecting the current projection. Incremental consumers use it as their
+	// cursor so edits and tombstones cannot be missed.
+	ChangeSeq int64 `json:"change_seq,omitempty"`
+	// RequestKey is the stable idempotency key supplied by the inbound transport
+	// or work unit. Empty means no request-level deduplication was requested.
+	RequestKey string `json:"request_key,omitempty"`
+	// CorrelationID joins this event to prompts, tool calls, delivery attempts
+	// and job receipts. It is operational metadata and must not be rendered as
+	// part of her first-person experience.
+	CorrelationID string `json:"correlation_id,omitempty"`
 	// PeerID is the conversation partner the event belongs to: the person
 	// who spoke, or the person she was talking to. It is not the actor.
 	PeerID string `json:"peer_id,omitempty"`
@@ -196,6 +207,9 @@ type ConversationTurn struct {
 	DeliveryError string `json:"delivery_error,omitempty"`
 	// DecisionID links the reply decision that produced this turn.
 	DecisionID string `json:"decision_id,omitempty"`
+	// CorrelationID joins the turn to prompts, tool calls, delivery attempts
+	// and receipts. It is operational metadata, not model-facing narrative.
+	CorrelationID string `json:"correlation_id,omitempty"`
 }
 
 // ArchiveQuery selects source events.
