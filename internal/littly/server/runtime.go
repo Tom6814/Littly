@@ -296,10 +296,7 @@ func (r *Runtime) RunDreamIfDue(ctx context.Context, model brain.ChatModel) (lif
 	if high <= cursor {
 		return life.DreamResult{}, false, nil
 	}
-	result, err := r.DreamRunner(model).RunNext(ctx, life.DreamRequest{InstanceID: "littly"})
-	if err == nil && result.CostTokens > 0 {
-		r.Budget.Charge(result.CostTokens)
-	}
+	result, err := r.RunDream(ctx, model, life.DreamRequest{InstanceID: "littly"})
 	return result, err == nil, err
 }
 
