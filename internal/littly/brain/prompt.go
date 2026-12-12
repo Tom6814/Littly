@@ -120,7 +120,7 @@ func (PromptBuilder) Build(input BuildInput) BuiltPrompt {
 // present/memory context is injected immediately before the current user input
 // rather than in front of the immutable conversation: long history remains a
 // stable cache prefix, while changing recall/time facts live at the tail where
-// they are also salient (SPEC §9.5).
+// they are also salient (SPEC §9).
 func (p BuiltPrompt) Messages() []Message {
 	out := []Message{{Role: RoleSystem, Content: p.StaticSystem}}
 	if strings.TrimSpace(p.SemiStatic) != "" {

@@ -88,7 +88,7 @@ const (
 )
 
 // WorkContract is the bounded execution contract for a long-running or
-// externally acting unit of work (SPEC §2.4). It protects the task from silent
+// externally acting unit of work (SPEC §2). It protects the task from silent
 // redefinition: the model may repair a local gap, but only the harness may
 // decide whether another attempt is allowed.
 type WorkContract struct {
@@ -119,7 +119,7 @@ type WorkQuery struct {
 }
 
 // ChangeReceipt is the compact, immutable receipt explaining how one work
-// attempt produced its artifact (SPEC §15.4). Sensitive source material should
+// attempt produced its artifact (SPEC §15). Sensitive source material should
 // be stored by reference/hash rather than copied here.
 type ChangeReceipt struct {
 	ID             string         `json:"id"`
