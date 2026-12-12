@@ -243,7 +243,45 @@ func OpenSQLiteEventStore(path string) (*SQLiteEventStore, error) {
 			return nil, fmt.Errorf("ensure sqlite event store schema: %w", err)
 		}
 	}
+	// v3 is still pre-release, but local data directories are already valuable.
+	// Additive operational columns therefore get a real migration instead of
+	// requiring owners to discard continuity because an early binary created the
+	// table before the column existed.
+	migrations := []struct{ column, definition string }{
+		{"delivery_attempts", "INTEGER NOT NULL DEFAULT 0"},
+		{"next_delivery_at", "INTEGER"},
+	}
+	for _, migration := range migrations {
+		if err := ensureSQLiteColumn(db, "v3_conversation_turns", migration.column, migration.definition); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	return store, nil
+}
+
+func ensureSQLiteColumn(db *sql.DB, table, column, definition string) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return fmt.Errorf("inspect sqlite table %s: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if _, err := db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, definition)); err != nil {
+		return fmt.Errorf("migrate sqlite table %s column %s: %w", table, column, err)
+	}
+	return nil
 }
 
 func (s *SQLiteEventStore) Close() error { return s.db.Close() }

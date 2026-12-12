@@ -227,6 +227,16 @@ func OpenPostgresEventStore(dsn string) (*PostgresEventStore, error) {
 			return nil, fmt.Errorf("ensure postgres event store schema: %w", err)
 		}
 	}
+	migrations := []string{
+		`ALTER TABLE v3_conversation_turns ADD COLUMN IF NOT EXISTS delivery_attempts INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE v3_conversation_turns ADD COLUMN IF NOT EXISTS next_delivery_at BIGINT`,
+	}
+	for _, stmt := range migrations {
+		if _, err := wrapped.ExecContext(context.Background(), stmt); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate postgres event store schema: %w", err)
+		}
+	}
 	return store, nil
 }
 
