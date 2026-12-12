@@ -185,3 +185,39 @@ func TestDreamHighWatermarkAndRunNextResumeCursor(t *testing.T) {
 		t.Fatalf("dream did not resume after proven cursor: %+v", second.InputEventIDs)
 	}
 }
+
+func TestDreamRunnerReplayAfterPartialWriteDoesNotDuplicateDeterministicArtifacts(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	projections := openDreamProjections(t)
+	model := &brain.FakeChatModel{}
+	refs := []string{"dream-u1", "dream-a1"}
+	output := dreamModelOutput(t, refs)
+	model.QueueText(output)
+	clock := kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC))
+	runner := NewDreamRunner(eventStore, projections, model, clock)
+	first, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-replay"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.QueueText(output)
+	second, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-replay"})
+	if err != nil {
+		t.Fatalf("deterministic replay failed: %v", err)
+	}
+	if model.CallCount() != 1 {
+		t.Fatalf("successful dream replay called the model again: %d", model.CallCount())
+	}
+	if first.DiaryEventID != second.DiaryEventID || first.WhisperEventID != second.WhisperEventID {
+		t.Fatalf("artifact ids changed across replay: first=%+v second=%+v", first, second)
+	}
+	diaries, err := eventStore.CurrentEvents(ctx, store.EventQuery{Kinds: []string{store.EventKindDiary}, Limit: 10})
+	if err != nil || len(diaries) != 1 {
+		t.Fatalf("replay duplicated diary: %+v err=%v", diaries, err)
+	}
+	whispers, err := eventStore.CurrentEvents(ctx, store.EventQuery{Kinds: []string{store.EventKindWhisper}, Limit: 10})
+	if err != nil || len(whispers) != 1 {
+		t.Fatalf("replay duplicated whisper: %+v err=%v", whispers, err)
+	}
+}

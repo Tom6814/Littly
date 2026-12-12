@@ -113,6 +113,25 @@ func (r *DreamRunner) Run(ctx context.Context, request DreamRequest) (DreamResul
 	if contractID == "" {
 		contractID = fmt.Sprintf("dream_%s_%d_%d", request.InstanceID, request.SinceChangeSeq, highWatermark)
 	}
+	if existing, found, err := r.events.WorkContract(ctx, contractID); err != nil {
+		return DreamResult{}, err
+	} else if found && existing.Status == store.WorkSucceeded && existing.Metadata["dry_run"] == request.DryRun {
+		receipts, err := r.events.WorkReceipts(ctx, contractID)
+		if err != nil {
+			return DreamResult{}, err
+		}
+		result := DreamResult{Contract: existing, UntilChangeSeq: highWatermark, DryRun: request.DryRun, DiaryEventID: contractID + "_diary", WhisperEventID: contractID + "_whisper"}
+		if len(receipts) > 0 {
+			receipt := receipts[len(receipts)-1]
+			result.Receipt = receipt
+			result.CostTokens = receipt.CostTokens
+			result.InputEventIDs = append([]string(nil), receipt.ContextSources...)
+			if receipt.ArtifactRef != "" {
+				result.MemoryIDs = strings.Split(receipt.ArtifactRef, ",")
+			}
+		}
+		return result, nil
+	}
 	now := r.clock.Now()
 	contract := store.WorkContract{
 		ID: contractID, Kind: "dream", Goal: "把新的真实经历整理成可追溯的记忆、日记和内心片段",
@@ -134,8 +153,12 @@ func (r *DreamRunner) Run(ctx context.Context, request DreamRequest) (DreamResul
 		contract.Status = store.WorkSucceeded
 	}
 	result.Contract = contract
+	receiptSeq := 1
+	if receipts, err := r.events.WorkReceipts(ctx, contract.ID); err == nil {
+		receiptSeq = len(receipts) + 1
+	}
 	receipt := store.ChangeReceipt{
-		ID: "receipt_" + contract.ID, WorkUnitID: contract.ID, CorrelationID: corrID,
+		ID: fmt.Sprintf("receipt_%s_%d", contract.ID, receiptSeq), WorkUnitID: contract.ID, CorrelationID: corrID,
 		ContextSources: result.InputEventIDs, ModelRoute: "dream", CostTokens: result.CostTokens,
 		ArtifactRef: strings.Join(result.MemoryIDs, ","), Outcome: contract.Status,
 		FailureReason: errorString(runErr), CreatedAt: finished,
@@ -327,8 +350,28 @@ func (r *DreamRunner) appendDreamArtifacts(ctx context.Context, contract store.W
 	if len(events) == 0 {
 		return "", "", nil
 	}
-	_, err := r.events.AppendEvents(ctx, events...)
-	return diaryID, whisperID, err
+	pending := []store.SourceEvent{}
+	for _, event := range events {
+		existing, found, err := r.events.CurrentEvent(ctx, event.ID)
+		if err != nil {
+			return "", "", err
+		}
+		if found {
+			if existing.LifecycleStatus == "" && existing.Kind == event.Kind && existing.Content == event.Content {
+				// A retry after a crash between projection and receipt writes is a
+				// replay of the same deterministic artifact, not a new observation.
+				continue
+			}
+			return "", "", fmt.Errorf("dream artifact %q already exists with different content", event.ID)
+		}
+		pending = append(pending, event)
+	}
+	if len(pending) > 0 {
+		if _, err := r.events.AppendEvents(ctx, pending...); err != nil {
+			return "", "", err
+		}
+	}
+	return diaryID, whisperID, nil
 }
 
 func dreamArtifactEvent(id string, contract store.WorkContract, kind, content string, now time.Time, until int64) store.SourceEvent {
