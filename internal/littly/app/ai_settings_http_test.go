@@ -37,7 +37,7 @@ func TestAISettingsOverRealHTTP(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	for _, format := range llm.SupportedFormats() {
+	for _, format := range llm.SupportedProviderFormats() {
 		if code := put(`{"format":"` + format + `","apiKey":"k-` + format + `","chatModel":"m"}`); code != http.StatusOK {
 			t.Fatalf("%s: status %d", format, code)
 		}

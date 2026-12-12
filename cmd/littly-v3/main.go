@@ -46,6 +46,10 @@ func main() {
 		os.Exit(1)
 	}
 	model := server.LLMAdapter{Client: client}
+	var channel brain.Channel = stdoutChannel{}
+	if *serve {
+		channel = server.NewLocalChannel(kernel.RealClock{})
+	}
 	runtime, err := server.OpenRuntime(server.RuntimeConfig{
 		DataDir: *dataDir,
 		Identity: brain.StaticIdentity{
@@ -53,7 +57,7 @@ func main() {
 			Values:     []string{"珍惜真实的关系", "诚实面对不知道和做不到"},
 			Expression: []string{"说话自然、克制、具体"},
 		},
-	}, model, stdoutChannel{}, kernel.RealClock{})
+	}, model, channel, kernel.RealClock{})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "open runtime: %v\n", err)
 		os.Exit(1)
@@ -80,6 +84,7 @@ func main() {
 				case <-ticker.C:
 					_, _ = runtime.TickLife(signalCtx)
 					_, _, _ = runtime.RunDreamIfDue(signalCtx, model)
+					_, _, _ = runtime.RunGrowthIfDue(signalCtx, model)
 				}
 			}
 		}()
@@ -91,7 +96,7 @@ func main() {
 		return
 	}
 	if *dream {
-		result, err := runtime.DreamRunner(model).RunNext(ctx, life.DreamRequest{InstanceID: "littly"})
+		result, err := runtime.RunDream(ctx, model, life.DreamRequest{InstanceID: "littly"})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "dream failed: %v\n", err)
 			os.Exit(1)
@@ -100,7 +105,7 @@ func main() {
 		return
 	}
 	if *growth {
-		result, err := runtime.GrowthRunner(model).Run(ctx, life.GrowthRequest{InstanceID: "littly"})
+		result, err := runtime.RunGrowth(ctx, model, life.GrowthRequest{InstanceID: "littly"})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "growth failed: %v\n", err)
 			os.Exit(1)

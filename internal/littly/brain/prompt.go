@@ -14,6 +14,7 @@ const (
 	DropRankExternal  = 20
 	DropRankMemory    = 30
 	DropRankKnowledge = 40
+	DropRankSkills    = 45
 	DropRankWorkspace = 50
 	DropRankExamples  = 60
 )
@@ -68,6 +69,7 @@ type BuildInput struct {
 	Knowledge      []KnowledgeCue
 	External       []ExternalMaterial
 	WorkspaceNotes []string
+	Skills         []string
 	Examples       []string
 	Conversation   []Message
 	// MaxContextChars bounds dynamic context only. Zero means no explicit cap.
@@ -268,6 +270,17 @@ func renderDynamicBlocks(input BuildInput) []ContextBlock {
 		}
 		if len(lines) > 0 {
 			blocks = append(blocks, ContextBlock{Kind: "workspace", Title: "你手边的草稿", Body: strings.Join(lines, "\n"), DropRank: DropRankWorkspace})
+		}
+	}
+	if len(input.Skills) > 0 {
+		var lines []string
+		for _, skill := range input.Skills {
+			if skill = strings.TrimSpace(skill); skill != "" {
+				lines = append(lines, "- 你会："+skill)
+			}
+		}
+		if len(lines) > 0 {
+			blocks = append(blocks, ContextBlock{Kind: "skills", Title: "你已经学会的做法", Body: strings.Join(lines, "\n"), DropRank: DropRankSkills})
 		}
 	}
 	if len(input.Examples) > 0 {

@@ -21,12 +21,57 @@ const maxNowLineChars = 120
 // NowState is the structured answer to "what is she in the middle of right
 // now". It is deliberately textual rather than a fake numerical emotion state.
 type NowState struct {
+	InstanceID string    `json:"instance_id"`
+	Doing      string    `json:"doing"`
+	Feeling    string    `json:"feeling"`
+	Situation  []string  `json:"situation"`
+	OpenLoops  []string  `json:"open_loops"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+const (
+	WorkspaceNote  = "note"
+	WorkspaceDraft = "draft"
+	WorkspaceSkill = "skill"
+)
+
+// WorkspaceItem is mutable working surface, not memory and not fact. Notes and
+// drafts explain what she is currently shaping; skills describe how she knows
+// to do something. Neither may masquerade as lived experience.
+type WorkspaceItem struct {
+	ID             string    `json:"id"`
+	InstanceID     string    `json:"instance_id"`
+	Kind           string    `json:"kind"`
+	Title          string    `json:"title"`
+	Body           string    `json:"body"`
+	SourceEventIDs []string  `json:"source_event_ids,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+func ValidateWorkspaceItem(item WorkspaceItem) error {
+	if strings.TrimSpace(item.ID) == "" || strings.TrimSpace(item.InstanceID) == "" {
+		return fmt.Errorf("workspace item id and instance id are required")
+	}
+	switch item.Kind {
+	case WorkspaceNote, WorkspaceDraft, WorkspaceSkill:
+	default:
+		return fmt.Errorf("workspace item kind %q is invalid", item.Kind)
+	}
+	if strings.TrimSpace(item.Title) == "" || strings.TrimSpace(item.Body) == "" {
+		return fmt.Errorf("workspace item title and body are required")
+	}
+	if item.CreatedAt.IsZero() || item.UpdatedAt.IsZero() {
+		return fmt.Errorf("workspace item created/updated time is required")
+	}
+	return nil
+}
+
+type WorkspaceQuery struct {
 	InstanceID string
-	Doing      string
-	Feeling    string
-	Situation  []string
-	OpenLoops  []string
-	UpdatedAt  time.Time
+	Kind       string
+	Text       string
+	Limit      int
 }
 
 // NowPatch is the safe update surface exposed to tools. There is no generic

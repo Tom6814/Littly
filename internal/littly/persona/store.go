@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -28,6 +29,8 @@ type Store interface {
 	GrowthProposal(ctx context.Context, id string) (GrowthProposal, bool, error)
 	Self(ctx context.Context, instanceID string) (SelfState, bool, error)
 	PutSelf(ctx context.Context, state SelfState) error
+	PutWorkspaceItem(ctx context.Context, item WorkspaceItem) error
+	WorkspaceItems(ctx context.Context, query WorkspaceQuery) ([]WorkspaceItem, error)
 }
 
 type SQLiteStore struct {
@@ -83,6 +86,17 @@ func (s *SQLiteStore) migrate() error {
 			version INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS v3_workspace_items (
+			id TEXT PRIMARY KEY,
+			instance_id TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			title TEXT NOT NULL,
+			body TEXT NOT NULL,
+			source_event_ids TEXT NOT NULL DEFAULT '[]',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_v3_workspace_items_instance_kind ON v3_workspace_items(instance_id, kind, updated_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS v3_growth_proposals (
 			id TEXT PRIMARY KEY,
 			instance_id TEXT NOT NULL,
@@ -283,6 +297,68 @@ func (s *SQLiteStore) GrowthProposals(ctx context.Context, instanceID string, li
 }
 
 type scanner interface{ Scan(dest ...any) error }
+
+func (s *SQLiteStore) PutWorkspaceItem(ctx context.Context, item WorkspaceItem) error {
+	if err := ValidateWorkspaceItem(item); err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(item.SourceEventIDs)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_workspace_items(id, instance_id, kind, title, body, source_event_ids, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, title=excluded.title, body=excluded.body,
+		source_event_ids=excluded.source_event_ids, updated_at=excluded.updated_at`,
+		item.ID, item.InstanceID, item.Kind, item.Title, item.Body, string(raw), unixNano(item.CreatedAt), unixNano(item.UpdatedAt))
+	return err
+}
+
+func (s *SQLiteStore) WorkspaceItems(ctx context.Context, query WorkspaceQuery) ([]WorkspaceItem, error) {
+	if query.InstanceID == "" {
+		query.InstanceID = "littly"
+	}
+	if query.Limit <= 0 {
+		query.Limit = 20
+	}
+	sqlText := `SELECT id, instance_id, kind, title, body, source_event_ids, created_at, updated_at FROM v3_workspace_items WHERE instance_id = ?`
+	args := []any{query.InstanceID}
+	if query.Kind != "" {
+		sqlText += ` AND kind = ?`
+		args = append(args, query.Kind)
+	}
+	sqlText += ` ORDER BY updated_at DESC LIMIT ?`
+	args = append(args, query.Limit)
+	rows, err := s.db.QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []WorkspaceItem{}
+	needle := strings.ToLower(strings.TrimSpace(query.Text))
+	for rows.Next() {
+		item, err := scanWorkspaceItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(item.Title+"\n"+item.Body), needle) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func scanWorkspaceItem(rows interface{ Scan(...any) error }) (WorkspaceItem, error) {
+	var item WorkspaceItem
+	var raw string
+	var created, updated int64
+	err := rows.Scan(&item.ID, &item.InstanceID, &item.Kind, &item.Title, &item.Body, &raw, &created, &updated)
+	if err != nil {
+		return WorkspaceItem{}, err
+	}
+	_ = json.Unmarshal([]byte(raw), &item.SourceEventIDs)
+	item.CreatedAt = nanoTime(created)
+	item.UpdatedAt = nanoTime(updated)
+	return item, nil
+}
 
 func scanGoal(row scanner) (Goal, error) {
 	var goal Goal

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Littly Life</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#f6f1e8; color:#2b2520; }
+    body { margin:0; min-height:100vh; display:grid; place-items:center; }
+    main { width:min(920px, calc(100vw - 32px)); height:min(760px, calc(100vh - 32px)); display:grid; grid-template-columns: 1fr 280px; gap:16px; }
+    section, aside { background:rgba(255,255,255,.82); border:1px solid #e1d8ca; border-radius:20px; box-shadow:0 12px 40px rgba(74,53,31,.08); }
+    section { display:flex; flex-direction:column; overflow:hidden; }
+    header { padding:18px 20px 10px; }
+    h1 { font-size:22px; margin:0; font-weight:650; }
+    #log { flex:1; overflow:auto; padding:12px 20px; }
+    .msg { max-width:78%; margin:10px 0; padding:10px 13px; border-radius:16px; line-height:1.55; white-space:pre-wrap; }
+    .me { margin-left:auto; background:#dfece1; border-bottom-right-radius:5px; }
+    .her { background:#fff; border:1px solid #e8dfd2; border-bottom-left-radius:5px; }
+    form { display:flex; gap:8px; padding:14px; border-top:1px solid #eadfd1; }
+    input, textarea, button { font:inherit; }
+    #text { flex:1; border:1px solid #d8cbbb; border-radius:13px; padding:11px 12px; background:#fffaf3; }
+    button { border:0; border-radius:13px; padding:0 16px; background:#6e5b43; color:white; cursor:pointer; }
+    aside { padding:16px; overflow:auto; }
+    aside h2 { font-size:14px; color:#776754; margin:0 0 8px; }
+    #now { font-size:13px; line-height:1.6; white-space:pre-wrap; color:#4e4236; }
+    #token { width:100%; box-sizing:border-box; border:1px solid #d8cbbb; border-radius:10px; padding:8px; margin-bottom:12px; background:#fffaf3; }
+    .hint { font-size:12px; color:#8b7b67; line-height:1.5; }
+    @media(max-width:720px){ main{grid-template-columns:1fr} aside{display:none} }
+  </style>
+</head>
+<body>
+<main>
+  <section>
+    <header><h1>Littly</h1><div class="hint">本地 v3 最小生活界面</div></header>
+    <div id="log"></div>
+    <form id="chat"><input id="text" autocomplete="off" placeholder="对她说点什么…"><button>发送</button></form>
+  </section>
+  <aside>
+    <h2>Owner token</h2>
+    <input id="token" placeholder="如果启动时设置了 token，填在这里">
+    <h2>她此刻</h2>
+    <div id="now">还没有状态。</div>
+    <p class="hint">主动消息会出现在左侧；刷新页面后当前 feed 只保留运行期间的新消息，持久事实仍在 v3 store。</p>
+  </aside>
+</main>
+<script>
+const log = document.getElementById('log');
+const text = document.getElementById('text');
+const tokenInput = document.getElementById('token');
+tokenInput.value = localStorage.getItem('littly-owner-token') || '';
+let cursor = 0;
+function add(role, body) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + (role === 'me' ? 'me' : 'her');
+  div.textContent = body;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+function headers(json=true) {
+  const h = {};
+  if (json) h['content-type'] = 'application/json';
+  const token = tokenInput.value.trim();
+  if (token) h.authorization = 'Bearer ' + token;
+  return h;
+}
+async function refreshNow() {
+  try {
+    const resp = await fetch('/v3/now', {headers: headers(false)});
+    if (!resp.ok) return;
+    const now = await resp.json();
+    document.getElementById('now').textContent = [now.doing, now.feeling, ...(now.situation||[]), ...(now.open_loops||[])].filter(Boolean).join('\n') || '还没有状态。';
+  } catch {}
+}
+async function poll() {
+  try {
+    const resp = await fetch('/v3/channel/poll?since=' + cursor, {headers: headers(false)});
+    if (resp.ok) {
+      const data = await resp.json();
+      cursor = data.next;
+      for (const msg of data.messages || []) add('her', msg.body);
+    }
+  } catch {}
+}
+document.getElementById('chat').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const content = text.value.trim();
+  if (!content) return;
+  localStorage.setItem('littly-owner-token', tokenInput.value.trim());
+  text.value = '';
+  add('me', content);
+  try {
+    const resp = await fetch('/v3/chat', {method:'POST', headers:headers(), body:JSON.stringify({
+      request_key: crypto.randomUUID(), conversation_id:'local', conversation_type:'private', channel:'web', actor_id:'owner', peer_id:'owner', content
+    })});
+    const data = await resp.json();
+    if (!resp.ok) add('her', '（出错了）' + (data.error || resp.status));
+  } catch (err) { add('her', '（连接失败）'); }
+});
+refreshNow(); poll();
+setInterval(refreshNow, 10000); setInterval(poll, 2000);
+</script>
+</body>
+</html>

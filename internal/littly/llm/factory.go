@@ -26,11 +26,20 @@ const (
 	FormatAnthropic = "anthropic"
 	// FormatGoogle is the Gemini generateContent API.
 	FormatGoogle = "google"
+	// FormatLocal is the deterministic offline development model.
+	FormatLocal = "local"
 )
 
 // SupportedFormats lists the accepted values, for settings validation and for
 // the UI to render without duplicating the list.
 func SupportedFormats() []string {
+	return []string{FormatOpenAI, FormatResponses, FormatAnthropic, FormatGoogle, FormatLocal}
+}
+
+// SupportedProviderFormats lists remote provider protocols that may be stored
+// in operator/provider settings. The offline local model is a development
+// runtime seam, not a provider protocol.
+func SupportedProviderFormats() []string {
 	return []string{FormatOpenAI, FormatResponses, FormatAnthropic, FormatGoogle}
 }
 
@@ -47,6 +56,8 @@ func NormalizeFormat(raw string) (string, error) {
 		return FormatAnthropic, nil
 	case "google", "gemini", "google-generative-ai", "generatecontent":
 		return FormatGoogle, nil
+	case "local", "offline", "dev", "fake":
+		return FormatLocal, nil
 	default:
 		return "", fmt.Errorf("unsupported model format %q (want one of: %s)",
 			raw, strings.Join(SupportedFormats(), ", "))
@@ -73,7 +84,7 @@ func New(cfg config.Brain) (Client, error) {
 		return nil, err
 	}
 	key := resolveAPIKey(cfg)
-	if key == "" {
+	if key == "" && format != FormatLocal {
 		return nil, ErrMissingKey
 	}
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
@@ -93,6 +104,8 @@ func New(cfg config.Brain) (Client, error) {
 		http:    newHTTPClient(time.Duration(timeout) * time.Second),
 	}
 	switch format {
+	case FormatLocal:
+		return localClient{}, nil
 	case FormatResponses:
 		return &responsesClient{cfg: common}, nil
 	case FormatAnthropic:

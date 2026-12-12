@@ -285,6 +285,10 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 	if err != nil {
 		return ConversationResult{}, store.FailureContext, err.Error()
 	}
+	workspaceNotes, skills, err := s.workspaceContext(ctx, request)
+	if err != nil {
+		return ConversationResult{}, store.FailureContext, err.Error()
+	}
 	built := s.prompts.Build(BuildInput{
 		Identity:        s.config.Identity,
 		SelfPublic:      s.config.SelfPublic,
@@ -293,6 +297,8 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 		Situation:       situation,
 		Memories:        memoryCues(recallItems),
 		Knowledge:       knowledgeCues(knowledgeItems),
+		WorkspaceNotes:  workspaceNotes,
+		Skills:          skills,
 		Conversation:    messages,
 		MaxContextChars: s.config.MaxContextChars,
 	})
@@ -450,6 +456,34 @@ func knowledgeCues(items []memory.KnowledgeRecord) []KnowledgeCue {
 		out = append(out, KnowledgeCue{Text: item.Text, Title: item.Title, Span: item.Span, Origin: item.Origin})
 	}
 	return out
+}
+
+func (s *ConversationService) workspaceContext(ctx context.Context, request store.SourceEvent) ([]string, []string, error) {
+	if s.personaStore == nil {
+		return nil, nil, nil
+	}
+	items, err := s.personaStore.WorkspaceItems(ctx, persona.WorkspaceQuery{InstanceID: request.PersonID, Text: request.Content, Limit: 6})
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(items) == 0 {
+		items, err = s.personaStore.WorkspaceItems(ctx, persona.WorkspaceQuery{InstanceID: request.PersonID, Limit: 3})
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	notes := []string{}
+	skills := []string{}
+	for _, item := range items {
+		line := strings.TrimSpace(item.Title + "：" + item.Body)
+		switch item.Kind {
+		case persona.WorkspaceSkill:
+			skills = append(skills, line)
+		default:
+			notes = append(notes, line)
+		}
+	}
+	return notes, skills, nil
 }
 
 func sourceRefs(item memory.RecallItem) []string {

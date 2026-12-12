@@ -46,6 +46,7 @@ type Runtime struct {
 	Tools        *tools.Registry
 	ACP          *acp.Coordinator
 	Clock        kernel.Clock
+	Channel      brain.Channel
 
 	closers []interface{ Close() error }
 }
@@ -142,7 +143,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
 		Life: lifeLoop, Activity: activity, Budget: budget,
 		Now: nowService, Tools: registry, ACP: acpCoordinator, Clock: clock,
-		Social: socialStore, Self: selfService,
+		Social: socialStore, Self: selfService, Channel: channel,
 		closers: []interface{ Close() error }{events, projections, personaStore, socialStore},
 	}, nil
 }
@@ -222,6 +223,23 @@ func (r *Runtime) RunGrowth(ctx context.Context, model brain.ChatModel, request 
 		r.Budget.Charge(result.Receipt.CostTokens)
 	}
 	return result, err
+}
+
+// RunGrowthIfDue runs at most one shadow proposal per seven days, only in the
+// DREAM cost state. Activation remains explicit even when generation is automatic.
+func (r *Runtime) RunGrowthIfDue(ctx context.Context, model brain.ChatModel) (life.GrowthResult, bool, error) {
+	if r.Activity.Current() != life.ActivityDream {
+		return life.GrowthResult{}, false, nil
+	}
+	contracts, err := r.Events.WorkContracts(ctx, store.WorkQuery{Kind: "growth_shadow", Status: store.WorkSucceeded, Limit: 1})
+	if err != nil {
+		return life.GrowthResult{}, false, err
+	}
+	if len(contracts) > 0 && r.Clock.Now().Sub(contracts[0].CreatedAt) < 7*24*time.Hour {
+		return life.GrowthResult{}, false, nil
+	}
+	result, err := r.RunGrowth(ctx, model, life.GrowthRequest{InstanceID: "littly"})
+	return result, err == nil, err
 }
 
 func (r *Runtime) ApplyGrowthProposal(ctx context.Context, proposalID string) error {

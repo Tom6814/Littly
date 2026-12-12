@@ -2,15 +2,18 @@ package server
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/felinics/memoh/internal/littly/acp"
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/life"
 	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/social"
 	"github.com/felinics/memoh/internal/littly/store"
 )
@@ -18,6 +21,10 @@ import (
 // API is the narrow local HTTP surface for the v3 runtime. It is intentionally
 // small: chat, current state, and explicit background-job triggers. It is not
 // a general administration backend.
+//
+//go:embed index.html
+var localIndexHTML string
+
 type API struct {
 	runtime    *Runtime
 	model      brain.ChatModel
@@ -30,10 +37,16 @@ func NewAPI(runtime *Runtime, model brain.ChatModel, ownerToken string) *API {
 
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(localIndexHTML))
+	})
 	mux.HandleFunc("POST /v3/chat", a.withAuth(a.handleChat))
 	mux.HandleFunc("GET /v3/now", a.withAuth(a.handleNow))
 	mux.HandleFunc("POST /v3/people", a.withAuth(a.handlePutPerson))
 	mux.HandleFunc("POST /v3/accounts/bind", a.withAuth(a.handleBindAccount))
+	mux.HandleFunc("GET /v3/channel/poll", a.withAuth(a.handleChannelPoll))
+	mux.HandleFunc("POST /v3/workspace", a.withAuth(a.handlePutWorkspace))
 	mux.HandleFunc("POST /v3/knowledge", a.withAuth(a.handlePutKnowledge))
 	mux.HandleFunc("POST /v3/acp/tasks", a.withAuth(a.handleSubmitACP))
 	mux.HandleFunc("POST /v3/acp/tasks/approve", a.withAuth(a.handleApproveACP))
@@ -324,6 +337,54 @@ func (a *API) handlePutKnowledge(w http.ResponseWriter, r *http.Request) {
 func stableAPIID(prefix, key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return fmt.Sprintf("%s_%x", prefix, sum[:12])
+}
+
+func (a *API) handleChannelPoll(w http.ResponseWriter, r *http.Request) {
+	channel, ok := a.runtime.Channel.(*LocalChannel)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"messages": []brain.OutboundMessage{}, "next": 0})
+		return
+	}
+	since := 0
+	if raw := r.URL.Query().Get("since"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			since = parsed
+		}
+	}
+	messages, next := channel.MessagesSince(since)
+	if messages == nil {
+		messages = []brain.OutboundMessage{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"messages": messages, "next": next})
+}
+
+type workspaceAPIRequest struct {
+	ID             string   `json:"id"`
+	Kind           string   `json:"kind"`
+	Title          string   `json:"title"`
+	Body           string   `json:"body"`
+	SourceEventIDs []string `json:"source_event_ids"`
+}
+
+func (a *API) handlePutWorkspace(w http.ResponseWriter, r *http.Request) {
+	var input workspaceAPIRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	now := a.runtime.Clock.Now()
+	if input.ID == "" {
+		input.ID = stableAPIID("workspace", input.Kind+"\x00"+input.Title+"\x00"+input.Body)
+	}
+	item := persona.WorkspaceItem{
+		ID: input.ID, InstanceID: "littly", Kind: input.Kind, Title: input.Title, Body: input.Body,
+		SourceEventIDs: input.SourceEventIDs, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := a.runtime.Persona.PutWorkspaceItem(r.Context(), item); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
