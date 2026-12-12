@@ -165,6 +165,9 @@ func (r *GrowthRunner) run(ctx context.Context, request GrowthRequest, contract 
 		PrivateNotes: strings.TrimSpace(output.PrivateNotes), EvidenceEventIDs: evidence,
 		Status: persona.GrowthShadow, CreatedAt: r.clock.Now(),
 	}
+	if echoesPrivateEvidence(proposal.PublicSelfDraft, events) {
+		return GrowthResult{}, fmt.Errorf("growth public self draft echoes private evidence")
+	}
 	if err := persona.ValidateGrowthProposal(proposal); err != nil {
 		return GrowthResult{}, err
 	}
@@ -172,6 +175,33 @@ func (r *GrowthRunner) run(ctx context.Context, request GrowthRequest, contract 
 		return GrowthResult{}, err
 	}
 	return GrowthResult{Proposal: proposal, Receipt: store.ChangeReceipt{CostTokens: response.Usage.TotalTokens}}, nil
+}
+
+// echoesPrivateEvidence is a deliberately conservative mechanical privacy
+// gate. Growth may reason over private material, but the public self must be
+// an abstraction of it, not a portable quote. Sixteen contiguous runes are
+// long enough to catch copied confidences without banning ordinary values
+// language. This is a backstop, not a claim that language privacy is solved.
+func echoesPrivateEvidence(draft string, events []store.SourceEvent) bool {
+	draftRunes := []rune(strings.Join(strings.Fields(draft), ""))
+	if len(draftRunes) < 16 {
+		return false
+	}
+	for _, event := range events {
+		if event.AudienceScope == store.AudienceAgentPublic {
+			continue
+		}
+		source := strings.Join(strings.Fields(event.Content), "")
+		if source == "" {
+			continue
+		}
+		for start := 0; start+16 <= len(draftRunes); start++ {
+			if strings.Contains(source, string(draftRunes[start:start+16])) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func growthMessages(events []store.SourceEvent) []brain.Message {

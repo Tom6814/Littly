@@ -3,6 +3,7 @@ package life
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,5 +98,26 @@ func TestGrowthRunnerSuccessfulReplayUsesExistingShadowProposal(t *testing.T) {
 	proposals, err := personaStore.GrowthProposals(ctx, "littly", 10)
 	if err != nil || len(proposals) != 1 {
 		t.Fatalf("replay duplicated proposal: %+v err=%v", proposals, err)
+	}
+}
+
+func TestGrowthRunnerRejectsPublicSelfThatEchoesPrivateEvidence(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	now := time.Date(2026, 3, 8, 21, 0, 0, 0, time.UTC)
+	if _, err := eventStore.AppendEvents(ctx, store.SourceEvent{ID: "private-confidence", PersonID: "littly", ConversationID: "conv-private", ActorID: "person-a", AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"person-a"}, Role: "user", Kind: store.EventKindMessage, Content: "我明天面试，真的很紧张，怕自己表现不好", OccurredAt: now, RecordedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	personaStore := openGrowthPersonaStore(t)
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"summary":"她听到了对方的紧张","public_self_draft":"我明天面试，真的很紧张，怕自己表现不好","evidence_event_ids":["private-confidence"]}`)
+	runner := NewGrowthRunner(eventStore, personaStore, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 3, 0, 0, 0, time.UTC)))
+	_, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-leak"})
+	if err == nil || !strings.Contains(err.Error(), "echoes private evidence") {
+		t.Fatalf("private echo was not rejected: %v", err)
+	}
+	proposals, _ := personaStore.GrowthProposals(ctx, "littly", 10)
+	if len(proposals) != 0 {
+		t.Fatalf("leaking proposal stored: %+v", proposals)
 	}
 }
