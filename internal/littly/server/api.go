@@ -60,6 +60,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/life/tick", a.withAuth(a.handleLifeTick))
 	mux.HandleFunc("POST /v3/dream", a.withAuth(a.handleDream))
 	mux.HandleFunc("POST /v3/growth", a.withAuth(a.handleGrowth))
+	mux.HandleFunc("GET /v3/growth/proposals", a.withAuth(a.handleGrowthProposals))
 	mux.HandleFunc("POST /v3/growth/apply", a.withAuth(a.handleApplyGrowth))
 	mux.HandleFunc("POST /v3/breakglass", a.withAuth(a.handleBreakGlass))
 	return mux
@@ -244,6 +245,18 @@ func (a *API) handleDream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (a *API) handleGrowthProposals(w http.ResponseWriter, r *http.Request) {
+	proposals, err := a.runtime.Persona.GrowthProposals(r.Context(), "littly", 20)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if proposals == nil {
+		proposals = []persona.GrowthProposal{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"proposals": proposals})
 }
 
 func (a *API) handleGrowth(w http.ResponseWriter, r *http.Request) {

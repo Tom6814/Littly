@@ -223,14 +223,14 @@ const (
 // GrowthProposal is a shadow-mode personality change proposal. It is evidence
 // and a draft, never an automatic overwrite of who she is.
 type GrowthProposal struct {
-	ID               string
-	InstanceID       string
-	Summary          string
-	PublicSelfDraft  string
-	PrivateNotes     string
-	EvidenceEventIDs []string
-	Status           string
-	CreatedAt        time.Time
+	ID               string    `json:"id"`
+	InstanceID       string    `json:"instance_id"`
+	Summary          string    `json:"summary"`
+	PublicSelfDraft  string    `json:"public_self_draft"`
+	PrivateNotes     string    `json:"private_notes"`
+	EvidenceEventIDs []string  `json:"evidence_event_ids"`
+	Status           string    `json:"status"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 func ValidateGrowthProposal(proposal GrowthProposal) error {
@@ -263,12 +263,12 @@ const maxSelfPublicChars = 2400
 // owner; growth may only revise the public addendum through an evidence-bound
 // proposal and never by silently overwriting the base.
 type SelfState struct {
-	InstanceID     string
-	ImmutableBase  string
-	PublicAddendum string
-	PrivateSelf    string
-	Version        int64
-	UpdatedAt      time.Time
+	InstanceID     string    `json:"instance_id"`
+	ImmutableBase  string    `json:"immutable_base"`
+	PublicAddendum string    `json:"public_addendum"`
+	PrivateSelf    string    `json:"private_self"`
+	Version        int64     `json:"version"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 func ValidateSelfState(state SelfState) error {

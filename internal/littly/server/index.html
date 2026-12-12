@@ -85,6 +85,16 @@
       <div id="acpStatus" class="status"></div>
     </details>
 
+
+    <details class="panel">
+      <summary>成长提案（shadow）</summary>
+      <div class="hint">Growth 先形成有证据的提案；只有这里明确应用，才会改变她的 public self。</div>
+      <button id="runGrowth" class="secondary">生成一次 shadow 提案</button>
+      <button id="refreshGrowth" class="secondary">刷新列表</button>
+      <div id="growthList" class="hint"></div>
+      <div id="growthStatus" class="status"></div>
+    </details>
+
     <p class="hint">对话历史会从 v3 store 恢复；主动消息会出现在左侧。</p>
   </aside>
 </main>
@@ -229,6 +239,44 @@ document.getElementById('submitACP').addEventListener('click', async () => {
     acpGoal.value = acpArtifact.value = '';
   } catch (err) { setStatus('acpStatus', friendlyError(err), true); }
 });
+async function refreshGrowth() {
+  try {
+    const data = await api('/v3/growth/proposals');
+    const list = document.getElementById('growthList');
+    list.innerHTML = '';
+    for (const proposal of data.proposals || []) {
+      const row = document.createElement('div');
+      row.style.margin = '8px 0';
+      const title = document.createElement('div');
+      title.textContent = `${proposal.status} · ${proposal.summary || proposal.public_self_draft || proposal.id}`;
+      row.appendChild(title);
+      if (proposal.status === 'shadow') {
+        const button = document.createElement('button');
+        button.textContent = '应用';
+        button.style.marginTop = '4px';
+        button.addEventListener('click', async () => {
+          try {
+            await api('/v3/growth/apply', {proposal_id: proposal.id});
+            setStatus('growthStatus', '已应用。');
+            refreshGrowth();
+          } catch (err) { setStatus('growthStatus', friendlyError(err), true); }
+        });
+        row.appendChild(button);
+      }
+      list.appendChild(row);
+    }
+    if (!(data.proposals || []).length) list.textContent = '还没有提案。';
+  } catch {}
+}
+document.getElementById('refreshGrowth').addEventListener('click', refreshGrowth);
+document.getElementById('runGrowth').addEventListener('click', async () => {
+  try {
+    setStatus('growthStatus', '正在生成…');
+    await api('/v3/growth', {});
+    setStatus('growthStatus', '已生成。');
+    refreshGrowth();
+  } catch (err) { setStatus('growthStatus', friendlyError(err), true); }
+});
 document.addEventListener('visibilitychange', () => sendPresence(document.hidden ? 'away' : 'online'));
 function sendOffline() {
   if (!ownerReady) return;
@@ -237,7 +285,7 @@ function sendOffline() {
 window.addEventListener('pagehide', sendOffline);
 window.addEventListener('beforeunload', sendOffline);
 refreshNow(); refreshOwner().then(() => sendPresence('online')); initializeFeed();
-refreshStatus(); setInterval(refreshStatus, 15000); setInterval(refreshNow, 10000); setInterval(refreshOwner, 30000); setInterval(poll, 2000);
+refreshGrowth(); refreshStatus(); setInterval(refreshStatus, 15000); setInterval(refreshNow, 10000); setInterval(refreshOwner, 30000); setInterval(poll, 2000);
 </script>
 </body>
 </html>
