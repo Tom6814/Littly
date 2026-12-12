@@ -50,7 +50,12 @@ func TestDreamWindowOnlyAfterDormancy(t *testing.T) {
 		DreamEndHour:   6,
 	})
 
-	clock.Advance(3 * time.Hour) // 02:00, three hours after contact
+	controller.OnUserActivity()
+	clock.Advance(2 * time.Hour) // 01:00, already long quiet but outside the dream window
+	if got := controller.Current(); got != ActivityDormant {
+		t.Fatalf("01:00 activity = %s, want %s", got, ActivityDormant)
+	}
+	clock.Advance(time.Hour) // 02:00
 	if got := controller.Current(); got != ActivityDream {
 		t.Fatalf("02:00 activity = %s, want %s", got, ActivityDream)
 	}

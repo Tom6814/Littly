@@ -19,6 +19,9 @@ type BudgetLedger struct {
 }
 
 func NewBudgetLedger(clock kernel.Clock, dailyLimit int64) *BudgetLedger {
+	if clock == nil {
+		panic("life: nil clock")
+	}
 	return &BudgetLedger{clock: clock, DailyLimit: dailyLimit}
 }
 
