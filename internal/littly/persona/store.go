@@ -23,6 +23,8 @@ type Store interface {
 	PutGoal(ctx context.Context, goal Goal) error
 	Goal(ctx context.Context, id string) (Goal, bool, error)
 	Goals(ctx context.Context, query GoalQuery) ([]Goal, error)
+	PutGrowthProposal(ctx context.Context, proposal GrowthProposal) error
+	GrowthProposals(ctx context.Context, instanceID string, limit int) ([]GrowthProposal, error)
 }
 
 type SQLiteStore struct {
@@ -70,6 +72,16 @@ func (s *SQLiteStore) migrate() error {
 			completed_at INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_v3_goals_instance_status ON v3_goals(instance_id, status, due_at)`,
+		`CREATE TABLE IF NOT EXISTS v3_growth_proposals (
+			id TEXT PRIMARY KEY,
+			instance_id TEXT NOT NULL,
+			summary TEXT NOT NULL,
+			public_self_draft TEXT NOT NULL,
+			private_notes TEXT NOT NULL,
+			evidence_event_ids TEXT NOT NULL,
+			status TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
 	}
 	for _, statement := range statements {
 		if _, err := s.db.Exec(statement); err != nil {
@@ -169,6 +181,45 @@ func (s *SQLiteStore) Goals(ctx context.Context, query GoalQuery) ([]Goal, error
 			return nil, err
 		}
 		out = append(out, goal)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) PutGrowthProposal(ctx context.Context, proposal GrowthProposal) error {
+	if err := ValidateGrowthProposal(proposal); err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(proposal.EvidenceEventIDs)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_growth_proposals(id, instance_id, summary, public_self_draft, private_notes, evidence_event_ids, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET summary=excluded.summary, public_self_draft=excluded.public_self_draft,
+		private_notes=excluded.private_notes, evidence_event_ids=excluded.evidence_event_ids, status=excluded.status`,
+		proposal.ID, proposal.InstanceID, proposal.Summary, proposal.PublicSelfDraft, proposal.PrivateNotes, string(raw), proposal.Status, unixNano(proposal.CreatedAt))
+	return err
+}
+
+func (s *SQLiteStore) GrowthProposals(ctx context.Context, instanceID string, limit int) ([]GrowthProposal, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, instance_id, summary, public_self_draft, private_notes, evidence_event_ids, status, created_at
+		FROM v3_growth_proposals WHERE instance_id = ? ORDER BY created_at DESC LIMIT ?`, instanceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []GrowthProposal{}
+	for rows.Next() {
+		var proposal GrowthProposal
+		var evidence string
+		var createdAt int64
+		if err := rows.Scan(&proposal.ID, &proposal.InstanceID, &proposal.Summary, &proposal.PublicSelfDraft,
+			&proposal.PrivateNotes, &evidence, &proposal.Status, &createdAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(evidence), &proposal.EvidenceEventIDs)
+		proposal.CreatedAt = nanoTime(createdAt)
+		out = append(out, proposal)
 	}
 	return out, rows.Err()
 }

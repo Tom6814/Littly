@@ -1,0 +1,337 @@
+package life
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/felinics/memoh/internal/littly/brain"
+	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/store"
+)
+
+// DreamRequest is one resumable consolidation batch. UntilChangeSeq is the
+// high-watermark snapshot: events/revisions appended after it belong to the
+// next batch even if they arrive while this one is running.
+type DreamRequest struct {
+	InstanceID     string
+	SinceChangeSeq int64
+	BatchLimit     int
+	DryRun         bool
+	ContractID     string
+}
+
+type DreamResult struct {
+	Contract       store.WorkContract
+	Receipt        store.ChangeReceipt
+	MemoryIDs      []string
+	DiaryEventID   string
+	WhisperEventID string
+	InputEventIDs  []string
+	UntilChangeSeq int64
+	CostTokens     int64
+	DryRun         bool
+}
+
+// DreamRunner is the only writer allowed to consolidate raw events into
+// semantic memory. Its write scope is explicit: memory projection, diary,
+// whisper and work receipts; it cannot rewrite source events or persona.
+type DreamRunner struct {
+	events      store.EventStore
+	projections memory.ProjectionStore
+	model       brain.ChatModel
+	clock       kernel.Clock
+}
+
+func NewDreamRunner(events store.EventStore, projections memory.ProjectionStore, model brain.ChatModel, clock kernel.Clock) *DreamRunner {
+	if events == nil || projections == nil || model == nil || clock == nil {
+		panic("life: dream runner requires event store, projections, model and clock")
+	}
+	return &DreamRunner{events: events, projections: projections, model: model, clock: clock}
+}
+
+func (r *DreamRunner) Run(ctx context.Context, request DreamRequest) (DreamResult, error) {
+	if request.InstanceID == "" {
+		request.InstanceID = "littly"
+	}
+	if request.BatchLimit <= 0 {
+		request.BatchLimit = 100
+	}
+	ctx, corrID := kernel.EnsureCorrelationID(ctx)
+	highWatermark, err := r.events.LatestChangeSeq(ctx)
+	if err != nil {
+		return DreamResult{}, err
+	}
+	contractID := request.ContractID
+	if contractID == "" {
+		contractID = fmt.Sprintf("dream_%s_%d_%d", request.InstanceID, request.SinceChangeSeq, highWatermark)
+	}
+	now := r.clock.Now()
+	contract := store.WorkContract{
+		ID: contractID, Kind: "dream", Goal: "把新的真实经历整理成可追溯的记忆、日记和内心片段",
+		Inputs:         []string{fmt.Sprintf("after_change_seq=%d", request.SinceChangeSeq), fmt.Sprintf("until_change_seq=%d", highWatermark)},
+		OutputArtifact: "memory projection + diary + whisper", DoneWhen: []string{"validated projection written or dry-run report produced"},
+		RetryCap: 1, Status: store.WorkRunning, CorrelationID: corrID,
+		Metadata: map[string]any{"dry_run": request.DryRun, "until_change_seq": highWatermark}, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := r.events.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutWorkContract(contract) }); err != nil {
+		return DreamResult{}, err
+	}
+	result, runErr := r.runWithContract(ctx, request, contract, highWatermark)
+	finished := r.clock.Now()
+	contract.UpdatedAt = finished
+	contract.CompletedAt = &finished
+	if runErr != nil {
+		contract.Status = store.WorkFailed
+	} else {
+		contract.Status = store.WorkSucceeded
+	}
+	result.Contract = contract
+	receipt := store.ChangeReceipt{
+		ID: "receipt_" + contract.ID, WorkUnitID: contract.ID, CorrelationID: corrID,
+		ContextSources: result.InputEventIDs, ModelRoute: "dream", CostTokens: result.CostTokens,
+		ArtifactRef: strings.Join(result.MemoryIDs, ","), Outcome: contract.Status,
+		FailureReason: errorString(runErr), CreatedAt: finished,
+		Verification: map[string]any{"evidence_refs_validated": true, "dry_run": request.DryRun, "until_change_seq": highWatermark},
+	}
+	_ = r.events.WithTx(ctx, func(tx store.StoreTx) error {
+		if err := tx.PutWorkContract(contract); err != nil {
+			return err
+		}
+		return tx.AppendWorkReceipt(receipt)
+	})
+	result.Receipt = receipt
+	return result, runErr
+}
+
+func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest, contract store.WorkContract, until int64) (DreamResult, error) {
+	events, err := r.events.CurrentEvents(ctx, store.EventQuery{
+		PersonID: request.InstanceID, AfterChangeSeq: request.SinceChangeSeq,
+		Roles: []string{"user", "assistant"}, Kinds: []string{store.EventKindMessage},
+		Limit: request.BatchLimit * 2, Ascending: true,
+	})
+	if err != nil {
+		return DreamResult{}, err
+	}
+	batch := []store.SourceEvent{}
+	for _, event := range events {
+		if event.ChangeSeq <= until {
+			batch = append(batch, event)
+		}
+		if len(batch) >= request.BatchLimit {
+			break
+		}
+	}
+	result := DreamResult{UntilChangeSeq: until, DryRun: request.DryRun}
+	for _, event := range batch {
+		result.InputEventIDs = append(result.InputEventIDs, event.ID)
+	}
+	if len(batch) == 0 {
+		return result, nil
+	}
+	response, err := r.model.Chat(ctx, brain.ChatRequest{
+		Route: "dream", Messages: dreamMessages(batch),
+		Metadata: map[string]string{"phase": "dream", "correlation_id": contract.CorrelationID},
+	})
+	if err != nil {
+		return result, err
+	}
+	result.CostTokens = response.Usage.TotalTokens
+	output, err := parseDreamOutput(response.Message.Content)
+	if err != nil {
+		return result, err
+	}
+	memories := validateDreamMemories(output, batch, contract.ID, r.clock.Now())
+	result.MemoryIDs = memoryIDs(memories)
+	if request.DryRun {
+		return result, nil
+	}
+	for _, record := range memories {
+		if err := r.projections.PutMemory(ctx, record); err != nil {
+			return result, err
+		}
+	}
+	diaryID, whisperID, err := r.appendDreamArtifacts(ctx, contract, output, until)
+	if err != nil {
+		return result, err
+	}
+	result.DiaryEventID = diaryID
+	result.WhisperEventID = whisperID
+	return result, nil
+}
+
+type dreamOutput struct {
+	Memories []struct {
+		Text           string   `json:"text"`
+		SourceEventIDs []string `json:"source_event_ids"`
+		Confidence     float64  `json:"confidence"`
+		Uncertain      bool     `json:"uncertain"`
+	} `json:"memories"`
+	Diary   string `json:"diary"`
+	Whisper string `json:"whisper"`
+}
+
+func dreamMessages(events []store.SourceEvent) []brain.Message {
+	var transcript strings.Builder
+	for _, event := range events {
+		fmt.Fprintf(&transcript, "[%s] %s: %s\n", event.ID, event.Role, event.Content)
+	}
+	return []brain.Message{
+		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。只输出 JSON。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}"},
+		{Role: brain.RoleUser, Content: transcript.String()},
+	}
+}
+
+func parseDreamOutput(raw string) (dreamOutput, error) {
+	raw = strings.TrimSpace(strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(raw), "```"), "```json"))
+	start := strings.Index(raw, "{")
+	end := strings.LastIndex(raw, "}")
+	if start < 0 || end <= start {
+		return dreamOutput{}, fmt.Errorf("dream output is not JSON")
+	}
+	var output dreamOutput
+	if err := json.Unmarshal([]byte(raw[start:end+1]), &output); err != nil {
+		return dreamOutput{}, fmt.Errorf("dream output JSON: %w", err)
+	}
+	return output, nil
+}
+
+func validateDreamMemories(output dreamOutput, batch []store.SourceEvent, contractID string, now time.Time) []memory.MemoryRecord {
+	byID := map[string]store.SourceEvent{}
+	for _, event := range batch {
+		byID[event.ID] = event
+	}
+	out := []memory.MemoryRecord{}
+	seen := map[string]bool{}
+	for _, candidate := range output.Memories {
+		text := strings.TrimSpace(candidate.Text)
+		refs := uniqueStrings(candidate.SourceEventIDs)
+		if text == "" || len(refs) == 0 || seen[text] {
+			continue
+		}
+		evidence := []store.SourceEvent{}
+		valid := true
+		for _, id := range refs {
+			event, ok := byID[id]
+			if !ok {
+				valid = false
+				break
+			}
+			evidence = append(evidence, event)
+		}
+		if !valid {
+			continue
+		}
+		scope, people, conversation := deriveDreamAudience(evidence)
+		confidence := candidate.Confidence
+		if confidence < 0 || confidence > 1 {
+			confidence = 0.5
+		}
+		id := dreamMemoryID(contractID, text, refs)
+		out = append(out, memory.MemoryRecord{
+			ID: id, InstanceID: evidence[0].PersonID, Text: text, Kind: "semantic",
+			AudienceScope: scope, AudiencePeopleIDs: people, AudienceConversationID: conversation,
+			SourceEventIDs: refs, SourceHash: memory.HashSources(evidence), Confidence: confidence,
+			Uncertain: candidate.Uncertain, Lifecycle: memory.MemoryActive, CreatedAt: now, UpdatedAt: now,
+		})
+		seen[text] = true
+	}
+	return out
+}
+
+func deriveDreamAudience(events []store.SourceEvent) (string, []string, string) {
+	if len(events) == 0 {
+		return store.AudienceAgentPrivate, nil, ""
+	}
+	scope := events[0].AudienceScope
+	peopleKey := strings.Join(sortedCopy(events[0].AudiencePeopleIDs), "|")
+	conversation := events[0].ConversationID
+	for _, event := range events[1:] {
+		if event.AudienceScope != scope || strings.Join(sortedCopy(event.AudiencePeopleIDs), "|") != peopleKey || event.ConversationID != conversation {
+			return store.AudienceAgentPrivate, nil, ""
+		}
+	}
+	if scope == store.AudienceDyadPrivate {
+		return scope, sortedCopy(events[0].AudiencePeopleIDs), ""
+	}
+	if scope == store.AudienceGroupShared {
+		return scope, nil, conversation
+	}
+	if scope == store.AudienceAgentPublic {
+		return scope, nil, ""
+	}
+	return store.AudienceAgentPrivate, nil, ""
+}
+
+func (r *DreamRunner) appendDreamArtifacts(ctx context.Context, contract store.WorkContract, output dreamOutput, until int64) (string, string, error) {
+	now := r.clock.Now()
+	diaryID, whisperID := "", ""
+	events := []store.SourceEvent{}
+	if text := strings.TrimSpace(output.Diary); text != "" {
+		diaryID = contract.ID + "_diary"
+		events = append(events, dreamArtifactEvent(diaryID, contract, store.EventKindDiary, text, now, until))
+	}
+	if text := strings.TrimSpace(output.Whisper); text != "" {
+		whisperID = contract.ID + "_whisper"
+		events = append(events, dreamArtifactEvent(whisperID, contract, store.EventKindWhisper, text, now, until))
+	}
+	if len(events) == 0 {
+		return "", "", nil
+	}
+	_, err := r.events.AppendEvents(ctx, events...)
+	return diaryID, whisperID, err
+}
+
+func dreamArtifactEvent(id string, contract store.WorkContract, kind, content string, now time.Time, until int64) store.SourceEvent {
+	return store.SourceEvent{
+		ID: id, PersonID: "littly", ConversationID: "internal", ConversationType: "internal",
+		ActorID: "littly", AudienceScope: store.AudienceAgentPrivate, Role: "assistant", Kind: kind,
+		Content: content, Payload: map[string]any{"work_unit": contract.ID, "until_change_seq": until},
+		OccurredAt: now, RecordedAt: now, CorrelationID: contract.CorrelationID,
+	}
+}
+
+func dreamMemoryID(contractID, text string, refs []string) string {
+	sum := sha256.Sum256([]byte(contractID + "\x00" + text + "\x00" + strings.Join(refs, ",")))
+	return fmt.Sprintf("mem_%x", sum[:12])
+}
+
+func memoryIDs(records []memory.MemoryRecord) []string {
+	out := make([]string, 0, len(records))
+	for _, record := range records {
+		out = append(out, record.ID)
+	}
+	return out
+}
+
+func uniqueStrings(input []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, item := range input {
+		item = strings.TrimSpace(item)
+		if item != "" && !seen[item] {
+			seen[item] = true
+			out = append(out, item)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sortedCopy(input []string) []string {
+	out := append([]string(nil), input...)
+	sort.Strings(out)
+	return out
+}
+
+func errorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
