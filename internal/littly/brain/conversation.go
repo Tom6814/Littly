@@ -421,20 +421,25 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 	if err != nil {
 		return ConversationResult{}, store.FailurePersistence, err.Error()
 	}
-	s.recordCommitments(ctx, assistantEvent)
-
-	updated, _ := NewOutbox(s.store, s.channel, s.clock).deliverTurn(ctx, turn)
+	outbox := NewOutbox(s.store, s.channel, s.clock)
+	outbox.SetPersonaStore(s.personaStore)
+	updated, _ := outbox.deliverTurn(ctx, turn)
 	if updated.TurnID != "" {
 		turn = updated
 	}
 	return ConversationResult{Turn: turn, AssistantEvent: assistantEvent, Response: final, ToolCalls: toolResults, PromptStaticHash: built.StaticHash}, "", ""
 }
 
-func (s *ConversationService) recordCommitments(ctx context.Context, assistantEvent store.SourceEvent) {
-	if s.personaStore == nil {
+// RecordCommitments projects first-person commitments from an assistant
+// utterance only after the channel accepted it for delivery. Proactive
+// follow-ups are excluded so one reminder cannot recursively promise another.
+func RecordCommitments(ctx context.Context, personaStore persona.Store, assistantEvent store.SourceEvent, now time.Time) {
+	if personaStore == nil || assistantEvent.Role != "assistant" {
 		return
 	}
-	now := s.clock.Now()
+	if proactive, _ := assistantEvent.Payload["proactive"].(bool); proactive {
+		return
+	}
 	for _, candidate := range persona.ExtractCommitments(assistantEvent.Content, now) {
 		goal := persona.Goal{
 			ID: persona.CommitmentGoalID(assistantEvent.ID, candidate.Text), InstanceID: assistantEvent.PersonID,
@@ -444,7 +449,7 @@ func (s *ConversationService) recordCommitments(ctx context.Context, assistantEv
 		}
 		// A commitment write failure must not retract or corrupt the already
 		// recorded utterance; recovery can derive it again from the assistant event.
-		_ = s.personaStore.PutGoal(ctx, goal)
+		_ = personaStore.PutGoal(ctx, goal)
 	}
 }
 

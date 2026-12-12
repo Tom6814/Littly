@@ -155,6 +155,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	conversation.SetToolSelector(lazyToolSelector{registry: registry, core: []string{"update_now"}, max: 4})
 	proactive := brain.NewProactiveService(events, model, channel, clock, conversationConfig)
 	outbox := brain.NewOutbox(events, channel, clock)
+	outbox.SetPersonaStore(personaStore)
 	activity := life.NewActivityController(clock, life.DefaultActivityConfig())
 	activity.RestoreLastUserActivity(latestUserActivity(context.Background(), events, config.InstanceID))
 	gate := life.NewInterruptGate(clock, 0.75, 3, life.QuietHours{Enabled: true, StartHour: 23, EndHour: 7})

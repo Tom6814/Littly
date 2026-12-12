@@ -430,3 +430,41 @@ func TestInterruptedTurnRetriesSameRequestWithoutDuplicatingHumanEvent(t *testin
 		t.Fatalf("retry duplicated human event: %+v", events)
 	}
 }
+
+func TestCommitmentProjectsOnlyAfterSuccessfulDelivery(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	personaStore, err := persona.OpenSQLiteStore(filepath.Join(t.TempDir(), "persona.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer personaStore.Close()
+	model := &FakeChatModel{}
+	model.QueueText("明天我会提醒你面试。")
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliveryUnknown}, {State: ChannelDeliverySent}}}
+	service := newConversationService(eventStore, model, channel, testClock(), nil, nil)
+	service.SetPersonaStore(personaStore)
+	result, err := service.HandleMessage(ctx, incoming("req-delivery-commitment", "明天面试"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goals, err := personaStore.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(goals) != 0 {
+		t.Fatalf("undelivered promise became commitment: %+v", goals)
+	}
+	outbox := NewOutbox(eventStore, channel, testClock())
+	outbox.SetPersonaStore(personaStore)
+	if _, err := outbox.DeliverPending(ctx, "littly", 10); err != nil {
+		t.Fatal(err)
+	}
+	goals, err = personaStore.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(goals) != 1 || goals[0].SourceEventID != result.AssistantEvent.ID {
+		t.Fatalf("delivered promise did not project commitment: %+v", goals)
+	}
+}

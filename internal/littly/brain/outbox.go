@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/store"
 )
 
@@ -12,9 +13,10 @@ import (
 // durable delivery queue. The event itself is never rewritten; only the
 // mutable operational turn projection records delivery state.
 type Outbox struct {
-	store   store.EventStore
-	channel Channel
-	clock   kernel.Clock
+	store        store.EventStore
+	channel      Channel
+	clock        kernel.Clock
+	personaStore persona.Store
 }
 
 func NewOutbox(eventStore store.EventStore, channel Channel, clock kernel.Clock) *Outbox {
@@ -22,6 +24,13 @@ func NewOutbox(eventStore store.EventStore, channel Channel, clock kernel.Clock)
 		panic("brain: outbox requires store, channel and clock")
 	}
 	return &Outbox{store: eventStore, channel: channel, clock: clock}
+}
+
+// SetPersonaStore lets successful delivery project first-person commitments.
+// The projection belongs to delivery, not generation: a promise nobody could
+// receive is not yet a social commitment.
+func (o *Outbox) SetPersonaStore(personaStore persona.Store) {
+	o.personaStore = personaStore
 }
 
 // DeliverPending retries turns that generated a reply but have no accepted
@@ -101,6 +110,9 @@ func (o *Outbox) deliverTurn(ctx context.Context, turn store.ConversationTurn) (
 	turn.DeliveryError = receipt.Error
 	if err := o.store.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutTurn(turn) }); err != nil {
 		return turn, err
+	}
+	if receipt.State == ChannelDeliverySent {
+		RecordCommitments(ctx, o.personaStore, event, o.clock.Now())
 	}
 	if sendErr != nil {
 		return turn, sendErr
