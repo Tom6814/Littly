@@ -94,6 +94,7 @@ func main() {
 				case <-signalCtx.Done():
 					return
 				case <-ticker.C:
+					_, _ = runtime.Outbox.DeliverPending(signalCtx, "littly", 20)
 					_, _ = runtime.TickLife(signalCtx)
 					_, _, _ = runtime.RunDreamIfDue(signalCtx, model)
 					_, _, _ = runtime.RunGrowthIfDue(signalCtx, model)
