@@ -1,6 +1,7 @@
 package brain
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -122,4 +123,40 @@ func TestFakeChatModelRecordsRequestsAndReplays(t *testing.T) {
 	if _, err := model.Chat(t.Context(), req); err != ErrFakeModelExhausted {
 		t.Fatalf("exhausted error = %v", err)
 	}
+}
+
+func TestDynamicContextIsTailInjectedAfterStableHistory(t *testing.T) {
+	builder := NewPromptBuilder()
+	conversation := []Message{
+		{Role: RoleUser, Content: "很久以前的第一句"},
+		{Role: RoleAssistant, Content: "我记得那句"},
+		{Role: RoleUser, Content: "现在这句"},
+	}
+	base := BuildInput{
+		Identity:     StaticIdentity{Name: "Littly"},
+		Conversation: conversation,
+	}
+	first := builder.Build(withMemory(base, "第一次回忆"))
+	second := builder.Build(withMemory(base, "第二次回忆"))
+	firstMessages := first.Messages()
+	secondMessages := second.Messages()
+	if len(firstMessages) != len(secondMessages) {
+		t.Fatalf("message lengths differ: %d vs %d", len(firstMessages), len(secondMessages))
+	}
+	// Static systems plus the immutable prior history must remain byte-for-byte
+	// identical. Only the tail-injected dynamic context may differ.
+	stablePrefix := 3 // static system + two prior conversation messages
+	for i := 0; i < stablePrefix; i++ {
+		if !reflect.DeepEqual(firstMessages[i], secondMessages[i]) {
+			t.Fatalf("stable prefix changed at %d: %#v vs %#v", i, firstMessages[i], secondMessages[i])
+		}
+	}
+	if firstMessages[len(firstMessages)-2].Role != RoleSystem || firstMessages[len(firstMessages)-1].Content != "现在这句" {
+		t.Fatalf("dynamic context is not immediately before current user input: %+v", firstMessages)
+	}
+}
+
+func withMemory(input BuildInput, text string) BuildInput {
+	input.Memories = []MemoryCue{{Text: text}}
+	return input
 }
