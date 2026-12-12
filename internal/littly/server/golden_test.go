@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -163,5 +164,30 @@ func TestGoldenDueCommitmentBecomesOneProactiveAssistantMessage(t *testing.T) {
 	}
 	if tick.Acted || len(channel.messages) != 2 || model.CallCount() != 2 {
 		t.Fatalf("completed commitment repeated: %+v messages=%d calls=%d", tick, len(channel.messages), model.CallCount())
+	}
+}
+
+func TestToolExecutionLeavesAppendOnlyAuditEvent(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	model.Queue(brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, ToolCalls: []brain.ToolCall{{ID: "call-now", Name: "update_now", Arguments: json.RawMessage(`{"activity":"整理思路"}`)}}}}, nil)
+	model.QueueText("我整理好了。")
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	_, err := runtime.Conversation.HandleMessage(ctx, brain.IncomingMessage{
+		RequestKey: "audit-tool", ConversationID: "local", ConversationType: "private",
+		Channel: "cli", ActorID: "owner", PeerID: "owner", Content: "整理一下",
+	})
+	if err != nil {
+		t.Fatalf("handle message: %v", err)
+	}
+	events, err := runtime.Events.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", Kinds: []string{store.EventKindAudit}, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) == 0 || events[0].AudienceScope != store.AudienceAgentPrivate || events[0].Payload["tool_name"] != "update_now" {
+		t.Fatalf("tool audit missing or wrong: %+v", events)
+	}
+	if events[0].Payload["arguments_hash"] == "" || strings.Contains(events[0].Content, "整理思路") {
+		t.Fatalf("audit leaked arguments or missing hash: %+v", events[0])
 	}
 }

@@ -140,7 +140,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 			return runUpdateNow(ctx, nowService, call.Arguments)
 		}
 		return tools.Result{OK: false, ErrorClass: tools.ToolErrorUnknown, ErrorMessage: "unknown tool"}, nil
-	}, nil, clock)
+	}, newToolAuditSink(events, config.InstanceID, clock), clock)
 	recaller := memory.NewHybridRecaller(memory.NewProjectionRecaller(projections, clock), memory.NewLexicalRecaller(events))
 	conversationConfig := brain.ConversationConfig{
 		InstanceID:      config.InstanceID,
