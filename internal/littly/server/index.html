@@ -187,7 +187,7 @@ async function refreshOwner() {
     const hasPerson = (data.people || []).some(p => p.id === 'owner');
     const binding = await api('/v3/accounts/lookup?channel=web&external_id=owner');
     ownerReady = hasPerson && !!binding.found && binding.account && binding.account.verified === true;
-    document.getElementById('presenceStatus').textContent = ownerReady ? 'owner 已绑定；网页会自动报告在线/输入/离开。' : 'owner 尚未绑定。';
+    document.getElementById('presenceStatus').textContent = ownerReady ? '主人已绑定；网页会自动报告在线/输入/离开。' : '主人尚未绑定。';
   } catch { ownerReady = false; }
 }
 async function sendPresence(state) {
