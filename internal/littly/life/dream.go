@@ -141,12 +141,14 @@ func (r *DreamRunner) Run(ctx context.Context, request DreamRequest) (DreamResul
 		FailureReason: errorString(runErr), CreatedAt: finished,
 		Verification: map[string]any{"evidence_refs_validated": true, "dry_run": request.DryRun, "until_change_seq": highWatermark},
 	}
-	_ = r.events.WithTx(ctx, func(tx store.StoreTx) error {
+	if err := r.events.WithTx(ctx, func(tx store.StoreTx) error {
 		if err := tx.PutWorkContract(contract); err != nil {
 			return err
 		}
 		return tx.AppendWorkReceipt(receipt)
-	})
+	}); err != nil {
+		return result, err
+	}
 	result.Receipt = receipt
 	return result, runErr
 }

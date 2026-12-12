@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/store"
 )
 
 func TestAPIChatRequiresIdempotencyKeyAndAuth(t *testing.T) {
@@ -73,5 +75,49 @@ func TestAPINowEndpoint(t *testing.T) {
 	}
 	if decoded["InstanceID"] != "littly" && decoded["instance_id"] != "littly" {
 		t.Fatalf("unexpected now payload: %+v", decoded)
+	}
+}
+
+func TestAPIPersonBindingResolvesVerifiedExternalIdentity(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	model.QueueText("我记得你。")
+	channel := &captureChannel{}
+	runtime := openGoldenRuntime(t, model, channel)
+	server := httptest.NewServer(NewAPI(runtime, model, "").Handler())
+	defer server.Close()
+	post := func(path string, body string) *http.Response {
+		resp, err := http.Post(server.URL+path, "application/json", bytes.NewReader([]byte(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	resp := post("/v3/people", `{"id":"owner","display_name":"Silver","tier":"intimate"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put person status=%d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	resp = post("/v3/accounts/bind", `{"person_id":"owner","channel":"web","external_id":"external-owner","conversation_id":"local","verified":true}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bind status=%d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	resp = post("/v3/chat", `{"request_key":"bind-chat","conversation_id":"local","channel":"web","actor_id":"external-owner","peer_id":"external-owner","content":"你好"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("chat status=%d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	events, err := runtime.Events.CurrentEvents(context.Background(), store.EventQuery{ConversationID: "local", Limit: 10})
+	if err != nil || len(events) == 0 {
+		t.Fatalf("events missing: %+v err=%v", events, err)
+	}
+	foundUser := false
+	for _, event := range events {
+		if event.Role == "user" && event.ActorID == "owner" {
+			foundUser = true
+		}
+	}
+	if !foundUser {
+		t.Fatalf("verified external identity was not resolved to person: %+v", events)
 	}
 }

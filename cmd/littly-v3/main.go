@@ -79,6 +79,7 @@ func main() {
 					return
 				case <-ticker.C:
 					_, _ = runtime.TickLife(signalCtx)
+					_, _, _ = runtime.RunDreamIfDue(signalCtx, model)
 				}
 			}
 		}()

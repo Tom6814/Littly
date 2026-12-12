@@ -79,12 +79,14 @@ func (r *GrowthRunner) Run(ctx context.Context, request GrowthRequest) (GrowthRe
 		Outcome: contract.Status, FailureReason: errorString(runErr), CreatedAt: finished,
 		Verification: map[string]any{"shadow_mode": true, "evidence_refs_validated": true, "automatic_activation": false},
 	}
-	_ = r.events.WithTx(ctx, func(tx store.StoreTx) error {
+	if err := r.events.WithTx(ctx, func(tx store.StoreTx) error {
 		if err := tx.PutWorkContract(contract); err != nil {
 			return err
 		}
 		return tx.AppendWorkReceipt(receipt)
-	})
+	}); err != nil {
+		return result, err
+	}
 	result.Receipt = receipt
 	return result, runErr
 }

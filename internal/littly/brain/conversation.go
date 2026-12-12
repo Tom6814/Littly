@@ -29,6 +29,13 @@ type ToolExecutor interface {
 	Execute(ctx context.Context, call tools.Call) (tools.Result, error)
 }
 
+// ToolSelector is the harness-side lazy capability boundary. It chooses which
+// full schemas are relevant before a turn; the model never has to browse or
+// administer a tool catalog as part of her first-person life.
+type ToolSelector interface {
+	SelectTools(ctx context.Context, input IncomingMessage) []tools.Spec
+}
+
 // ToolApprover decides whether a concrete high-risk call has already been
 // approved by the appropriate authority. Conversation never treats model
 // confidence as approval.
@@ -86,17 +93,19 @@ type ConversationResult struct {
 // uses the slow life loop only as an observer, and never lets a failed model
 // turn invent a memory.
 type ConversationService struct {
-	store        store.EventStore
-	model        ChatModel
-	prompts      PromptBuilder
-	recall       Recaller
-	toolExec     ToolExecutor
-	approver     ToolApprover
-	toolSpecs    []tools.Spec
-	channel      Channel
-	clock        kernel.Clock
-	personaStore persona.Store
-	config       ConversationConfig
+	store          store.EventStore
+	model          ChatModel
+	prompts        PromptBuilder
+	recall         Recaller
+	toolExec       ToolExecutor
+	approver       ToolApprover
+	toolSpecs      []tools.Spec
+	toolSelector   ToolSelector
+	channel        Channel
+	clock          kernel.Clock
+	personaStore   persona.Store
+	knowledgeStore memory.ProjectionStore
+	config         ConversationConfig
 }
 
 func NewConversationService(
@@ -137,6 +146,14 @@ func NewConversationService(
 // degraded runtimes can keep the reactive fast path working without persona state.
 func (s *ConversationService) SetPersonaStore(personaStore persona.Store) {
 	s.personaStore = personaStore
+}
+
+func (s *ConversationService) SetToolSelector(selector ToolSelector) {
+	s.toolSelector = selector
+}
+
+func (s *ConversationService) SetKnowledgeStore(knowledgeStore memory.ProjectionStore) {
+	s.knowledgeStore = knowledgeStore
 }
 
 // SetSelfPublic updates the semi-static public self surface after an explicit,
@@ -251,7 +268,20 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 	if err != nil {
 		return ConversationResult{}, store.FailureContext, err.Error()
 	}
+	historyBudget := s.config.MaxContextChars / 2
+	if historyBudget <= 0 {
+		historyBudget = 8000
+	}
+	messages, omittedHistory := compactConversation(messages, historyBudget)
+	situation := []string{}
+	if omittedHistory > 0 {
+		situation = append(situation, "这段对话更早的细节没有逐字展开；相关记忆仍可能被自然唤起。")
+	}
 	recallItems, err := s.recallMemory(ctx, request)
+	if err != nil {
+		return ConversationResult{}, store.FailureContext, err.Error()
+	}
+	knowledgeItems, err := s.recallKnowledge(ctx, request)
 	if err != nil {
 		return ConversationResult{}, store.FailureContext, err.Error()
 	}
@@ -260,7 +290,9 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 		SelfPublic:      s.config.SelfPublic,
 		NowState:        s.config.NowState,
 		TimePulse:       TimePulse(prior, request.OccurredAt),
+		Situation:       situation,
 		Memories:        memoryCues(recallItems),
+		Knowledge:       knowledgeCues(knowledgeItems),
 		Conversation:    messages,
 		MaxContextChars: s.config.MaxContextChars,
 	})
@@ -268,8 +300,12 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 	var final ChatResponse
 	toolResults := []tools.Result{}
 	for round := 0; round <= s.config.MaxToolRounds; round++ {
+		selectedSpecs := s.toolSpecs
+		if s.toolSelector != nil {
+			selectedSpecs = s.toolSelector.SelectTools(ctx, requestInputForMessage(request))
+		}
 		final, err = s.model.Chat(ctx, ChatRequest{
-			Route: "conversation", Messages: modelMessages, Tools: toolSchemas(s.toolSpecs),
+			Route: "conversation", Messages: modelMessages, Tools: toolSchemas(selectedSpecs),
 			Metadata: map[string]string{"phase": "act", "correlation_id": turn.CorrelationID},
 		})
 		if err != nil {
@@ -394,6 +430,26 @@ func (s *ConversationService) recallMemory(ctx context.Context, request store.So
 		Text:       request.Content,
 		Limit:      s.config.RecallLimit,
 	})
+}
+
+func (s *ConversationService) recallKnowledge(ctx context.Context, request store.SourceEvent) ([]memory.KnowledgeRecord, error) {
+	if s.knowledgeStore == nil {
+		return nil, nil
+	}
+	return s.knowledgeStore.QueryKnowledge(ctx, memory.KnowledgeQuery{
+		InstanceID: request.PersonID,
+		Viewer:     memory.Viewer{PeopleID: request.PeerID, ConversationID: request.ConversationID},
+		Text:       request.Content,
+		Limit:      s.config.RecallLimit,
+	})
+}
+
+func knowledgeCues(items []memory.KnowledgeRecord) []KnowledgeCue {
+	out := make([]KnowledgeCue, 0, len(items))
+	for _, item := range items {
+		out = append(out, KnowledgeCue{Text: item.Text, Title: item.Title, Span: item.Span, Origin: item.Origin})
+	}
+	return out
 }
 
 func sourceRefs(item memory.RecallItem) []string {
@@ -528,4 +584,13 @@ func cloneMap(input map[string]any) map[string]any {
 		return map[string]any{}
 	}
 	return out
+}
+
+func requestInputForMessage(event store.SourceEvent) IncomingMessage {
+	return IncomingMessage{
+		PersonID: event.PersonID, ConversationID: event.ConversationID, ConversationType: event.ConversationType,
+		Channel: event.Channel, ActorID: event.ActorID, PeerID: event.PeerID,
+		ParticipantIDs: event.ParticipantIDs, AudienceScope: event.AudienceScope,
+		AudiencePeopleIDs: event.AudiencePeopleIDs, Content: event.Content, OccurredAt: event.OccurredAt,
+	}
 }

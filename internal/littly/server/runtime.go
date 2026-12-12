@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/felinics/memoh/internal/littly/acp"
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/life"
@@ -38,9 +40,11 @@ type Runtime struct {
 	Proactive    *brain.ProactiveService
 	Outbox       *brain.Outbox
 	Life         *life.Loop
+	Budget       *life.BudgetLedger
 	Activity     *life.ActivityController
 	Now          *persona.NowService
 	Tools        *tools.Registry
+	ACP          *acp.Coordinator
 	Clock        kernel.Clock
 
 	closers []interface{ Close() error }
@@ -117,18 +121,27 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	}
 	conversation := brain.NewConversationService(events, model, brain.NewPromptBuilder(), recaller, executor, nil, registry.Specs(), channel, clock, conversationConfig)
 	conversation.SetPersonaStore(personaStore)
+	conversation.SetKnowledgeStore(projections)
 	proactive := brain.NewProactiveService(events, model, channel, clock, conversationConfig)
 	outbox := brain.NewOutbox(events, channel, clock)
 	activity := life.NewActivityController(clock, life.DefaultActivityConfig())
 	gate := life.NewInterruptGate(clock, 0.75, 3, life.QuietHours{})
 	budget := life.NewBudgetLedger(clock, 100000)
+	budget.Charge(backgroundTokensToday(context.Background(), events, config.InstanceID, clock))
 	actuator := &commitmentActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock}
-	lifeLoop := life.NewLoop(clock, activity, gate, life.NewInterruptTracker(clock), budget, actuator, events, 0.5)
+	tracker := life.NewInterruptTracker(clock)
+
+	workspaceExecutor, err := acp.NewWorkspaceExecutor(filepath.Join(config.DataDir, "acp-workspace"))
+	if err != nil {
+		return nil, err
+	}
+	acpCoordinator := acp.NewCoordinator(events, workspaceExecutor, clock)
+	lifeLoop := life.NewLoop(clock, activity, gate, tracker, budget, actuator, events, 0.5)
 	return &Runtime{
 		Events: events, Projections: projections, Persona: personaStore,
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
-		Life: lifeLoop, Activity: activity,
-		Now: nowService, Tools: registry, Clock: clock,
+		Life: lifeLoop, Activity: activity, Budget: budget,
+		Now: nowService, Tools: registry, ACP: acpCoordinator, Clock: clock,
 		Social: socialStore, Self: selfService,
 		closers: []interface{ Close() error }{events, projections, personaStore, socialStore},
 	}, nil
@@ -163,6 +176,52 @@ func (r *Runtime) TickLife(ctx context.Context) (life.TickResult, error) {
 		return life.TickResult{}, err
 	}
 	return r.Life.Tick(ctx, life.IntentionsFromGoals(goals, r.Clock.Now()))
+}
+
+// RunDreamIfDue runs consolidation only while the activity ladder is in DREAM
+// and the immutable high watermark has moved beyond the last proven cursor.
+func (r *Runtime) RunDreamIfDue(ctx context.Context, model brain.ChatModel) (life.DreamResult, bool, error) {
+	if r.Activity.Current() != life.ActivityDream {
+		return life.DreamResult{}, false, nil
+	}
+	high, err := r.Events.LatestChangeSeq(ctx)
+	if err != nil {
+		return life.DreamResult{}, false, err
+	}
+	cursor, err := life.LatestDreamCursor(ctx, r.Events)
+	if err != nil {
+		return life.DreamResult{}, false, err
+	}
+	if high <= cursor {
+		return life.DreamResult{}, false, nil
+	}
+	result, err := r.DreamRunner(model).RunNext(ctx, life.DreamRequest{InstanceID: "littly"})
+	if err == nil && result.CostTokens > 0 {
+		r.Budget.Charge(result.CostTokens)
+	}
+	return result, err == nil, err
+}
+
+func (r *Runtime) RunDream(ctx context.Context, model brain.ChatModel, request life.DreamRequest) (life.DreamResult, error) {
+	if request.InstanceID == "" {
+		request.InstanceID = "littly"
+	}
+	result, err := r.DreamRunner(model).RunNext(ctx, request)
+	if err == nil && result.CostTokens > 0 {
+		r.Budget.Charge(result.CostTokens)
+	}
+	return result, err
+}
+
+func (r *Runtime) RunGrowth(ctx context.Context, model brain.ChatModel, request life.GrowthRequest) (life.GrowthResult, error) {
+	if request.InstanceID == "" {
+		request.InstanceID = "littly"
+	}
+	result, err := r.GrowthRunner(model).Run(ctx, request)
+	if err == nil && result.Receipt.CostTokens > 0 {
+		r.Budget.Charge(result.Receipt.CostTokens)
+	}
+	return result, err
 }
 
 func (r *Runtime) ApplyGrowthProposal(ctx context.Context, proposalID string) error {
@@ -277,4 +336,50 @@ func (a LLMAdapter) Chat(ctx context.Context, req brain.ChatRequest) (brain.Chat
 		})
 	}
 	return out, nil
+}
+
+func backgroundTokensToday(ctx context.Context, events store.EventStore, instanceID string, clock kernel.Clock) int64 {
+	now := clock.Now()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	heartbeats, err := events.CurrentEvents(ctx, store.EventQuery{PersonID: instanceID, Kinds: []string{store.EventKindHeartbeat}, Since: start, Limit: 500, Ascending: true})
+	if err != nil {
+		// Budget reconstruction failure is fail-closed: pretend the day is spent
+		// rather than letting a restart silently unlock unlimited background work.
+		return 100000
+	}
+	var total int64
+	for _, event := range heartbeats {
+		switch tokens := event.Payload["tokens"].(type) {
+		case float64:
+			total += int64(tokens)
+		case int64:
+			total += tokens
+		case int:
+			total += int64(tokens)
+		}
+	}
+	return total
+}
+
+func countDeliveredProactiveToday(ctx context.Context, events store.EventStore, instanceID string, clock kernel.Clock) int {
+	now := clock.Now()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	turns, err := events.Turns(ctx, store.TurnQuery{PersonID: instanceID, Status: store.TurnCompleted, Since: start, Limit: 100, Ascending: true})
+	if err != nil {
+		return 10000
+	}
+	count := 0
+	for _, turn := range turns {
+		if turn.DeliveryState != store.DeliverySent || turn.AssistantEventID == "" {
+			continue
+		}
+		event, found, err := events.CurrentEvent(ctx, turn.AssistantEventID)
+		if err != nil || !found {
+			continue
+		}
+		if proactive, ok := event.Payload["proactive"].(bool); ok && proactive {
+			count++
+		}
+	}
+	return count
 }

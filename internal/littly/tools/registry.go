@@ -128,6 +128,59 @@ func (r *Registry) Specs() []Spec {
 	return out
 }
 
+// CatalogEntry is the compact, cache-stable capability catalog form. It lets
+// the harness reason about available abilities without paying every tool's
+// full JSON schema cost on every turn.
+type CatalogEntry struct {
+	Name        string          `json:"name"`
+	Summary     string          `json:"summary"`
+	Risk        RiskTier        `json:"risk"`
+	SideEffect  SideEffectClass `json:"side_effect"`
+	SchemaBytes int             `json:"schema_bytes"`
+}
+
+func (r *Registry) Catalog() []CatalogEntry {
+	specs := r.Specs()
+	out := make([]CatalogEntry, 0, len(specs))
+	for _, spec := range specs {
+		out = append(out, CatalogEntry{
+			Name: spec.Name, Summary: firstSentence(spec.Description), Risk: spec.Risk,
+			SideEffect: spec.SideEffect, SchemaBytes: len(spec.Parameters),
+		})
+	}
+	return out
+}
+
+// SpecsForNames materializes full schemas only after the harness has selected
+// a small relevant subset. Unknown names are skipped; execution still fails
+// closed if a model invents them.
+func (r *Registry) SpecsForNames(names []string) []Spec {
+	out := []Spec{}
+	seen := map[string]bool{}
+	for _, name := range names {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if spec, ok := r.Spec(name); ok {
+			out = append(out, spec)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func firstSentence(text string) string {
+	text = strings.TrimSpace(text)
+	if idx := strings.IndexAny(text, "。.;；"); idx >= 0 {
+		return text[:idx+1]
+	}
+	if len([]rune(text)) > 80 {
+		return string([]rune(text)[:80])
+	}
+	return text
+}
+
 // Call is one model-proposed tool invocation plus the harness facts needed to
 // authorize and audit it. Arguments are never written to audit verbatim.
 type Call struct {

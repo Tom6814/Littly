@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
@@ -60,11 +61,17 @@ func (a *commitmentActuator) Act(ctx context.Context, request life.ActRequest) (
 		return life.ActResult{}, err
 	}
 	delivered := turn.DeliveryState == store.DeliverySent
+	now := a.clock.Now()
 	if delivered {
-		now := a.clock.Now()
 		goal.Status = persona.GoalDone
 		goal.CompletedAt = now
-		goal.UpdatedAt = now
+	} else if turn.DeliveryState == store.DeliveryFailed {
+		// A failed proactive send must not become once-per-minute harassment.
+		// Keep the promise open, but back off before it can spend another attempt.
+		goal.DueAt = now.Add(30 * time.Minute)
+	}
+	goal.UpdatedAt = now
+	if delivered || turn.DeliveryState == store.DeliveryFailed {
 		if err := a.persona.PutGoal(ctx, goal); err != nil {
 			return life.ActResult{}, err
 		}

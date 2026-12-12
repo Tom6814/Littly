@@ -1,0 +1,307 @@
+// Package acp is the machine-enforced delegation harness for long-running
+// coding/research work. Autonomy decides that she wants a thing done; this
+// package decides what may execute, how many attempts exist, and what evidence
+// must be left behind.
+package acp
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/store"
+)
+
+type RiskTier string
+
+const (
+	RiskSandbox    RiskTier = "sandbox"
+	RiskNetwork    RiskTier = "network"
+	RiskPublish    RiskTier = "publish"
+	RiskCredential RiskTier = "credential"
+	RiskDelete     RiskTier = "delete"
+)
+
+type Action struct {
+	Kind       string            `json:"kind"`
+	Target     string            `json:"target"`
+	Parameters map[string]string `json:"parameters,omitempty"`
+}
+
+type StepResult struct {
+	ArtifactRef string `json:"artifact_ref,omitempty"`
+	Evidence    string `json:"evidence,omitempty"`
+	Tokens      int64  `json:"tokens,omitempty"`
+	Rollback    string `json:"rollback,omitempty"`
+	Done        bool   `json:"done,omitempty"`
+}
+
+type Executor interface {
+	ExecuteStep(ctx context.Context, contract store.WorkContract, action Action) (StepResult, error)
+}
+
+type TaskRequest struct {
+	InstanceID     string
+	Goal           string
+	Inputs         []string
+	OutputArtifact string
+	Constraints    []string
+	DoneWhen       []string
+	BudgetTokens   int64
+	MaxSteps       int
+	Risk           RiskTier
+	Approved       bool
+	IdempotencyKey string
+}
+
+func ValidateTaskRequest(request TaskRequest) error {
+	if strings.TrimSpace(request.InstanceID) == "" || strings.TrimSpace(request.Goal) == "" {
+		return fmt.Errorf("acp instance id and goal are required")
+	}
+	if len(request.DoneWhen) == 0 {
+		return fmt.Errorf("acp done_when is required")
+	}
+	if strings.TrimSpace(request.OutputArtifact) == "" {
+		return fmt.Errorf("acp output artifact is required")
+	}
+	if request.BudgetTokens <= 0 {
+		return fmt.Errorf("acp token budget must be positive")
+	}
+	if request.MaxSteps <= 0 || request.MaxSteps > 100 {
+		return fmt.Errorf("acp max steps must be in 1..100")
+	}
+	switch request.Risk {
+	case RiskSandbox, RiskNetwork, RiskPublish, RiskCredential, RiskDelete:
+	default:
+		return fmt.Errorf("acp risk tier %q is invalid", request.Risk)
+	}
+	return nil
+}
+
+func RequiresApproval(risk RiskTier) bool {
+	return risk == RiskNetwork || risk == RiskPublish || risk == RiskCredential || risk == RiskDelete
+}
+
+func contractID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "acp_" + hex.EncodeToString(sum[:])[:24]
+}
+
+type Coordinator struct {
+	events   store.EventStore
+	executor Executor
+	clock    kernel.Clock
+}
+
+func NewCoordinator(events store.EventStore, executor Executor, clock kernel.Clock) *Coordinator {
+	if events == nil || executor == nil || clock == nil {
+		panic("acp: events, executor and clock are required")
+	}
+	return &Coordinator{events: events, executor: executor, clock: clock}
+}
+
+// Submit creates or returns an idempotently existing bounded work contract.
+// Repeating the same request does not consume another task slot.
+func (c *Coordinator) Submit(ctx context.Context, request TaskRequest) (store.WorkContract, error) {
+	if err := ValidateTaskRequest(request); err != nil {
+		return store.WorkContract{}, err
+	}
+	key := strings.TrimSpace(request.IdempotencyKey)
+	if key == "" {
+		key = request.InstanceID + "\x00" + request.Goal + "\x00" + strings.Join(request.Inputs, "\x00")
+	}
+	id := contractID(key)
+	if existing, found, err := c.events.WorkContract(ctx, id); err != nil {
+		return store.WorkContract{}, err
+	} else if found {
+		return existing, nil
+	}
+	ctx, corrID := kernel.EnsureCorrelationID(ctx)
+	now := c.clock.Now()
+	contract := store.WorkContract{
+		ID: id, Kind: "acp_task", Goal: request.Goal, Inputs: append([]string{}, request.Inputs...),
+		OutputArtifact: request.OutputArtifact, Constraints: append([]string{}, request.Constraints...),
+		DoneWhen: append([]string{}, request.DoneWhen...), BudgetTokens: request.BudgetTokens,
+		RetryCap: request.MaxSteps - 1, Escalation: "owner", Status: store.WorkPending,
+		CorrelationID: corrID, CreatedAt: now, UpdatedAt: now,
+		Metadata: map[string]any{
+			"instance_id": request.InstanceID, "risk": string(request.Risk),
+			"requires_approval": RequiresApproval(request.Risk), "approved": request.Approved || !RequiresApproval(request.Risk),
+			"steps": 0, "tokens_used": int64(0),
+		},
+	}
+	err := c.events.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutWorkContract(contract) })
+	return contract, err
+}
+
+func (c *Coordinator) Approve(ctx context.Context, taskID string) (store.WorkContract, error) {
+	contract, found, err := c.events.WorkContract(ctx, taskID)
+	if err != nil {
+		return store.WorkContract{}, err
+	}
+	if !found {
+		return store.WorkContract{}, fmt.Errorf("acp task %q not found", taskID)
+	}
+	if contract.Metadata == nil {
+		contract.Metadata = map[string]any{}
+	}
+	contract.Metadata["approved"] = true
+	contract.UpdatedAt = c.clock.Now()
+	err = c.events.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutWorkContract(contract) })
+	return contract, err
+}
+
+// Step executes exactly one bounded step. It never loops hidden inside the
+// model: step count, retries, budget and escalation are ledger facts.
+func (c *Coordinator) Step(ctx context.Context, taskID string, action Action) (store.WorkContract, StepResult, error) {
+	contract, found, err := c.events.WorkContract(ctx, taskID)
+	if err != nil {
+		return store.WorkContract{}, StepResult{}, err
+	}
+	if !found {
+		return store.WorkContract{}, StepResult{}, fmt.Errorf("acp task %q not found", taskID)
+	}
+	if contract.Status == store.WorkSucceeded || contract.Status == store.WorkFailed {
+		return contract, StepResult{}, fmt.Errorf("acp task %q is terminal with status %q", taskID, contract.Status)
+	}
+	if metadataBool(contract.Metadata, "requires_approval") && !metadataBool(contract.Metadata, "approved") {
+		return contract, StepResult{}, fmt.Errorf("acp task %q requires owner approval", taskID)
+	}
+	steps := metadataInt(contract.Metadata, "steps")
+	if steps > contract.RetryCap {
+		contract.Status = store.WorkFailed
+		contract.Escalation = "owner"
+		if finishErr := c.finish(ctx, contract, StepResult{}, "step cap exceeded", nil); finishErr != nil {
+			return contract, StepResult{}, finishErr
+		}
+		return contract, StepResult{}, fmt.Errorf("acp task %q step cap exceeded", taskID)
+	}
+	tokens := metadataInt64(contract.Metadata, "tokens_used")
+	if tokens >= contract.BudgetTokens {
+		contract.Status = store.WorkFailed
+		if finishErr := c.finish(ctx, contract, StepResult{}, "token budget exhausted", nil); finishErr != nil {
+			return contract, StepResult{}, finishErr
+		}
+		return contract, StepResult{}, fmt.Errorf("acp task %q token budget exhausted", taskID)
+	}
+	if strings.TrimSpace(action.Kind) == "" {
+		return contract, StepResult{}, fmt.Errorf("acp action kind is required")
+	}
+	if contract.Metadata == nil {
+		contract.Metadata = map[string]any{}
+	}
+	contract.Metadata["steps"] = steps + 1
+	contract.Status = store.WorkRunning
+	contract.UpdatedAt = c.clock.Now()
+	result, execErr := c.executor.ExecuteStep(ctx, contract, action)
+	now := c.clock.Now()
+	contract.UpdatedAt = now
+	contract.Metadata["tokens_used"] = metadataInt64(contract.Metadata, "tokens_used") + result.Tokens
+	if result.Tokens > 0 {
+		contract.Retries = steps // completed attempts after the first are retries by definition
+	}
+	if execErr != nil {
+		contract.Status = store.WorkFailed
+		if finishErr := c.finish(ctx, contract, result, execErr.Error(), []string{"executor_error"}); finishErr != nil {
+			return contract, result, finishErr
+		}
+		return contract, result, execErr
+	}
+	if metadataInt64(contract.Metadata, "tokens_used") > contract.BudgetTokens {
+		contract.Status = store.WorkFailed
+		if finishErr := c.finish(ctx, contract, result, "token budget exceeded", []string{"budget_gate"}); finishErr != nil {
+			return contract, result, finishErr
+		}
+		return contract, result, fmt.Errorf("acp task %q token budget exceeded", taskID)
+	}
+	if result.Done {
+		if strings.TrimSpace(result.ArtifactRef) == "" {
+			contract.Status = store.WorkFailed
+			if finishErr := c.finish(ctx, contract, result, "done step did not produce the contracted artifact", []string{"artifact_required"}); finishErr != nil {
+				return contract, result, finishErr
+			}
+			return contract, result, fmt.Errorf("acp task %q missing artifact", taskID)
+		}
+		contract.Status = store.WorkSucceeded
+		finished := now
+		contract.CompletedAt = &finished
+		if finishErr := c.finish(ctx, contract, result, "", []string{"artifact_present", "done_when_declared"}); finishErr != nil {
+			return contract, result, finishErr
+		}
+		return contract, result, nil
+	}
+	contract.Status = store.WorkRunning
+	if err := c.events.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutWorkContract(contract) }); err != nil {
+		return contract, result, err
+	}
+	return contract, result, nil
+}
+
+func (c *Coordinator) finish(ctx context.Context, contract store.WorkContract, result StepResult, failure string, verification []string) error {
+	now := c.clock.Now()
+	contract.UpdatedAt = now
+	if contract.CompletedAt == nil && (contract.Status == store.WorkSucceeded || contract.Status == store.WorkFailed) {
+		contract.CompletedAt = &now
+	}
+	receipt := store.ChangeReceipt{
+		ID:         "receipt_" + contract.ID + "_" + fmt.Sprint(metadataInt(contract.Metadata, "steps")),
+		WorkUnitID: contract.ID, CorrelationID: contract.CorrelationID, ContextSources: contract.Inputs,
+		PolicyVersion: "acp-risk-v1", ArtifactRef: result.ArtifactRef, RollbackPoint: result.Rollback,
+		CostTokens: result.Tokens, Outcome: contract.Status, FailureReason: failure,
+		Verification: map[string]any{"checks": verification, "evidence": result.Evidence}, CreatedAt: now,
+	}
+	return c.events.WithTx(ctx, func(tx store.StoreTx) error {
+		if err := tx.PutWorkContract(contract); err != nil {
+			return err
+		}
+		return tx.AppendWorkReceipt(receipt)
+	})
+}
+
+func metadataBool(metadata map[string]any, key string) bool {
+	value, _ := metadata[key].(bool)
+	return value
+}
+
+func metadataInt(metadata map[string]any, key string) int {
+	switch value := metadata[key].(type) {
+	case int:
+		return value
+	case int64:
+		return int(value)
+	case float64:
+		return int(value)
+	}
+	return 0
+}
+
+func metadataInt64(metadata map[string]any, key string) int64 {
+	switch value := metadata[key].(type) {
+	case int64:
+		return value
+	case int:
+		return int64(value)
+	case float64:
+		return int64(value)
+	case json.Number:
+		parsed, _ := value.Int64()
+		return parsed
+	}
+	return 0
+}
+
+// SortActions gives callers a stable audit/order surface without pretending
+// the agent is manually orchestrating machinery in her inner voice.
+func SortActions(actions []Action) {
+	sort.Slice(actions, func(i, j int) bool {
+		if actions[i].Kind == actions[j].Kind {
+			return actions[i].Target < actions[j].Target
+		}
+		return actions[i].Kind < actions[j].Kind
+	})
+}

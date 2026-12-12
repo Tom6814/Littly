@@ -1,12 +1,18 @@
 package server
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/felinics/memoh/internal/littly/acp"
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/life"
+	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/social"
+	"github.com/felinics/memoh/internal/littly/store"
 )
 
 // API is the narrow local HTTP surface for the v3 runtime. It is intentionally
@@ -26,6 +32,12 @@ func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v3/chat", a.withAuth(a.handleChat))
 	mux.HandleFunc("GET /v3/now", a.withAuth(a.handleNow))
+	mux.HandleFunc("POST /v3/people", a.withAuth(a.handlePutPerson))
+	mux.HandleFunc("POST /v3/accounts/bind", a.withAuth(a.handleBindAccount))
+	mux.HandleFunc("POST /v3/knowledge", a.withAuth(a.handlePutKnowledge))
+	mux.HandleFunc("POST /v3/acp/tasks", a.withAuth(a.handleSubmitACP))
+	mux.HandleFunc("POST /v3/acp/tasks/approve", a.withAuth(a.handleApproveACP))
+	mux.HandleFunc("POST /v3/acp/tasks/step", a.withAuth(a.handleStepACP))
 	mux.HandleFunc("POST /v3/life/tick", a.withAuth(a.handleLifeTick))
 	mux.HandleFunc("POST /v3/dream", a.withAuth(a.handleDream))
 	mux.HandleFunc("POST /v3/growth", a.withAuth(a.handleGrowth))
@@ -66,6 +78,8 @@ func (a *API) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "request_key is required")
 		return
 	}
+	input.ActorID = a.resolvePersonID(r, input.Channel, input.ActorID)
+	input.PeerID = a.resolvePersonID(r, input.Channel, input.PeerID)
 	result, err := a.runtime.HandleMessage(r.Context(), brain.IncomingMessage{
 		RequestKey: input.RequestKey, ConversationID: input.ConversationID, ConversationType: input.ConversationType,
 		Channel: input.Channel, ActorID: input.ActorID, PeerID: input.PeerID,
@@ -77,6 +91,63 @@ func (a *API) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+type personAPIRequest struct {
+	ID           string `json:"id"`
+	DisplayName  string `json:"display_name"`
+	Nickname     string `json:"nickname"`
+	Timezone     string `json:"timezone"`
+	Tier         string `json:"tier"`
+	Relationship string `json:"relationship"`
+	Important    bool   `json:"important"`
+	Brief        string `json:"brief"`
+}
+
+func (a *API) handlePutPerson(w http.ResponseWriter, r *http.Request) {
+	var input personAPIRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	now := a.runtime.Clock.Now()
+	person := social.Person{
+		ID: input.ID, InstanceID: "littly", DisplayName: input.DisplayName, Nickname: input.Nickname,
+		Timezone: input.Timezone, Tier: input.Tier, Relationship: input.Relationship,
+		Important: input.Important, Brief: input.Brief, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := a.runtime.Social.PutPerson(r.Context(), person); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, person)
+}
+
+type bindAccountAPIRequest struct {
+	PersonID       string `json:"person_id"`
+	Channel        string `json:"channel"`
+	ExternalID     string `json:"external_id"`
+	ConversationID string `json:"conversation_id"`
+	Verified       bool   `json:"verified"`
+}
+
+func (a *API) handleBindAccount(w http.ResponseWriter, r *http.Request) {
+	var input bindAccountAPIRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	now := a.runtime.Clock.Now()
+	account := social.ChannelAccount{
+		ID: "acct_" + input.Channel + "_" + input.ExternalID, InstanceID: "littly", PersonID: input.PersonID,
+		Channel: input.Channel, ExternalID: input.ExternalID, ConversationID: input.ConversationID,
+		Verified: input.Verified, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := a.runtime.Social.BindAccount(r.Context(), account); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, account)
 }
 
 func (a *API) handleNow(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +169,7 @@ func (a *API) handleLifeTick(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDream(w http.ResponseWriter, r *http.Request) {
-	result, err := a.runtime.DreamRunner(a.model).RunNext(r.Context(), life.DreamRequest{})
+	result, err := a.runtime.RunDream(r.Context(), a.model, life.DreamRequest{})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -107,7 +178,7 @@ func (a *API) handleDream(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleGrowth(w http.ResponseWriter, r *http.Request) {
-	result, err := a.runtime.GrowthRunner(a.model).Run(r.Context(), life.GrowthRequest{})
+	result, err := a.runtime.RunGrowth(r.Context(), a.model, life.GrowthRequest{})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -133,6 +204,126 @@ func (a *API) handleApplyGrowth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, state)
+}
+
+func (a *API) resolvePersonID(r *http.Request, channel, externalOrPersonID string) string {
+	if externalOrPersonID == "" {
+		return externalOrPersonID
+	}
+	account, found, err := a.runtime.Social.AccountByExternal(r.Context(), "littly", channel, externalOrPersonID)
+	if err == nil && found && account.Verified {
+		return account.PersonID
+	}
+	return externalOrPersonID
+}
+
+type acpTaskAPIRequest struct {
+	Goal           string   `json:"goal"`
+	Inputs         []string `json:"inputs"`
+	OutputArtifact string   `json:"output_artifact"`
+	Constraints    []string `json:"constraints"`
+	DoneWhen       []string `json:"done_when"`
+	BudgetTokens   int64    `json:"budget_tokens"`
+	MaxSteps       int      `json:"max_steps"`
+	Risk           string   `json:"risk"`
+	Approved       bool     `json:"approved"`
+	IdempotencyKey string   `json:"idempotency_key"`
+}
+
+func (a *API) handleSubmitACP(w http.ResponseWriter, r *http.Request) {
+	var input acpTaskAPIRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	task, err := a.runtime.ACP.Submit(r.Context(), acp.TaskRequest{
+		InstanceID: "littly", Goal: input.Goal, Inputs: input.Inputs, OutputArtifact: input.OutputArtifact,
+		Constraints: input.Constraints, DoneWhen: input.DoneWhen, BudgetTokens: input.BudgetTokens,
+		MaxSteps: input.MaxSteps, Risk: acp.RiskTier(input.Risk), Approved: input.Approved, IdempotencyKey: input.IdempotencyKey,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func (a *API) handleApproveACP(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	task, err := a.runtime.ACP.Approve(r.Context(), input.TaskID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func (a *API) handleStepACP(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		TaskID string            `json:"task_id"`
+		Kind   string            `json:"kind"`
+		Target string            `json:"target"`
+		Params map[string]string `json:"parameters"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	task, result, err := a.runtime.ACP.Step(r.Context(), input.TaskID, acp.Action{Kind: input.Kind, Target: input.Target, Parameters: input.Params})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "task": task, "step": result})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task": task, "step": result})
+}
+
+type knowledgeAPIRequest struct {
+	ID                     string   `json:"id"`
+	Title                  string   `json:"title"`
+	Text                   string   `json:"text"`
+	Origin                 string   `json:"origin"`
+	DocumentID             string   `json:"document_id"`
+	Span                   string   `json:"span"`
+	AudienceScope          string   `json:"audience_scope"`
+	AudiencePeopleIDs      []string `json:"audience_people_ids"`
+	AudienceConversationID string   `json:"audience_conversation_id"`
+}
+
+func (a *API) handlePutKnowledge(w http.ResponseWriter, r *http.Request) {
+	var input knowledgeAPIRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	now := a.runtime.Clock.Now()
+	if input.ID == "" {
+		input.ID = stableAPIID("knowledge", input.DocumentID+"\x00"+input.Span+"\x00"+input.Text)
+	}
+	record := memory.KnowledgeRecord{
+		ID: input.ID, InstanceID: "littly", Title: input.Title, Text: input.Text, Origin: input.Origin,
+		DocumentID: input.DocumentID, Span: input.Span, AudienceScope: input.AudienceScope,
+		AudiencePeopleIDs: input.AudiencePeopleIDs, AudienceConversationID: input.AudienceConversationID,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if record.AudienceScope == "" {
+		record.AudienceScope = store.AudienceAgentPrivate
+	}
+	if err := a.runtime.Projections.PutKnowledge(r.Context(), record); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, record)
+}
+
+func stableAPIID(prefix, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return fmt.Sprintf("%s_%x", prefix, sum[:12])
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
