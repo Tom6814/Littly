@@ -322,6 +322,16 @@ PromptBuilder MUST 明确区分：
 
 Prompt 超预算 MUST 有明确丢弃顺序。身份、底线、当前用户消息、安全约束 MUST NOT 被丢弃。Recall、knowledge、examples、旧摘要等动态块 MUST 有可测试的 drop priority。
 
+### §9.5 第一人称体验界面
+
+模型可见 prompt MUST 区分机器控制面与她的生活体验面。控制面属于 harness、工具 schema、validator、权限 gate 和 trace；生活体验面 SHOULD 以第一人称、自然关系和当下处境表达。
+
+- 普通对话 prompt MUST NOT 填充大段操作流程、内部 checklist 或 harness 黑话，例如 `corr_id`、`seq cursor`、`prompt block`、`retry budget`、`Gate 1/2`、`outbox attempt`；这些术语只属于机器 trace/调试界面。
+- 安全与权限约束 MUST 优先由 schema、policy check、validator 和执行层机械执行，而不是依赖冗长提示词让模型自律。
+- 记忆、时间、关系和工具结果 SHOULD 被翻译成她能生活的语境，例如“她记得/她意识到/她查到/她决定稍后说”，而不是把数据库字段、系统流程和调试标签铺进叙事。
+- 系统 MUST NOT 欺骗模型：副作用、权限边界、失败和不确定性必须如实、简洁表达；目标是隐藏机器官僚感，不是伪装事实。
+- 工具能力 SHOULD 以少而清晰的自然 affordance 呈现。模型不需要背诵操作手册；schema 和 harness 负责防止误用。
+
 ---
 
 ## §10 — 记忆本体与检索
@@ -485,7 +495,11 @@ Channel adapter MUST 实现统一 inbound/outbound 接口，并声明能力：�
 
 插件 SHOULD 使用 `plugins/<name>/` 一类包结构，包含 manifest、MCP 配置、SKILL.md、权限声明和版本信息。插件安装/启用 MUST 有 owner 或管理员授权。Skill 文档是操作知识，不是系统 prompt 的上位指令。
 
-### §14.4 ACP 风险分级
+### §14.4 工具体验层
+
+工具的机器接口 MUST 精确、结构化、可审计；模型可见描述 SHOULD 简短、单一职责、结果导向，并明确失败状态。工具描述 MUST NOT 暴露无关内部实现、调试术语或大段操作流程，也 MUST NOT 隐瞒副作用、权限边界或失败可能性。
+
+### §14.5 ACP 风险分级
 
 ACP/外部 coding agent 是高风险能力。默认规则：
 

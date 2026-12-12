@@ -213,6 +213,17 @@ Phase 0 完成的最低条件：
 - [ ] receipt 能通过 corr_id 关联 prompt/tool/delivery/job trace；
 - [ ] 私密原文不直接复制进 receipt，只存引用/hash/分级摘要。
 
+### 3.14 模型可见体验界面
+
+对应 SPEC §9.5、§14.4。
+
+- [ ] 普通对话 prompt snapshot 不包含 `corr_id`、`seq cursor`、`prompt block`、`retry budget`、`Gate 1/2`、`outbox attempt` 等机器黑话；
+- [ ] 操作/安全约束主要由 schema、policy、validator 或 fake executor 拒绝来生效，而不是仅靠长提示词；
+- [ ] static prompt 中程序性说明行数/token 数有预算上限，超出即失败；
+- [ ] 工具描述 snapshot 简短、单一职责、明确失败状态，不暴露无关内部实现；
+- [ ] 工具副作用与权限边界在 schema/描述中如实表达，不被“沉浸感”隐藏；
+- [ ] recall/time/tool 结果以自然第一人称语境渲染，数据库字段和调试标签只在结构化 metadata 中出现。
+
 ---
 
 ## 4. 架构 fitness tests
