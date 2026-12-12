@@ -81,6 +81,9 @@ type InterruptTracker struct {
 }
 
 func NewInterruptTracker(clock kernel.Clock) *InterruptTracker {
+	if clock == nil {
+		panic("life: nil clock")
+	}
 	return &InterruptTracker{clock: clock}
 }
 

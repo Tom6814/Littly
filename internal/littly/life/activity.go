@@ -48,6 +48,9 @@ type ActivityController struct {
 }
 
 func NewActivityController(clock kernel.Clock, cfg ActivityConfig) *ActivityController {
+	if clock == nil {
+		panic("life: nil clock")
+	}
 	defaults := DefaultActivityConfig()
 	if cfg.EngagedTimeout <= 0 {
 		cfg.EngagedTimeout = defaults.EngagedTimeout
