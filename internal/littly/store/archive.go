@@ -57,6 +57,8 @@ const (
 	EventKindHeartbeat = "heartbeat"
 	// EventKindActivity is an activity she started or finished.
 	EventKindActivity = "activity"
+	// EventKindAudit is an explicit privileged-access audit record.
+	EventKindAudit = "audit"
 )
 
 // Source event lifecycle states.

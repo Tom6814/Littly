@@ -152,3 +152,54 @@ func TestAPIPersonBindingResolvesVerifiedExternalIdentity(t *testing.T) {
 		t.Fatalf("verified external identity was not resolved to person: %+v", events)
 	}
 }
+
+func TestAPIBreakGlassIsAuditedBoundedAndRequiresOwnerToken(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	now := time.Date(2026, 4, 2, 9, 0, 0, 0, time.UTC)
+	_, err := runtime.Events.AppendEvents(context.Background(), store.SourceEvent{
+		ID: "inner-1", PersonID: "littly", ConversationID: "internal", ConversationType: "internal",
+		ActorID: "littly", AudienceScope: store.AudienceAgentPrivate, Role: "assistant", Kind: store.EventKindWhisper,
+		Content: "一句内心话", OccurredAt: now, RecordedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openServer := httptest.NewServer(NewAPI(runtime, model, "").Handler())
+	defer openServer.Close()
+	resp, err := http.Post(openServer.URL+"/v3/breakglass", "application/json", bytes.NewReader([]byte(`{"reason":"审计"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("break-glass without configured owner token status=%d", resp.StatusCode)
+	}
+
+	server := httptest.NewServer(NewAPI(runtime, model, "secret").Handler())
+	defer server.Close()
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/v3/breakglass", bytes.NewReader([]byte(`{"reason":"检查 Dream 是否异常","limit":5}`)))
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("break-glass status=%d", resp.StatusCode)
+	}
+	var decoded struct {
+		AuditEventID string              `json:"audit_event_id"`
+		Items        []store.SourceEvent `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.AuditEventID == "" || len(decoded.Items) != 1 || decoded.Items[0].ID != "inner-1" {
+		t.Fatalf("break-glass response wrong: %+v", decoded)
+	}
+	audit, found, err := runtime.Events.CurrentEvent(context.Background(), decoded.AuditEventID)
+	if err != nil || !found || audit.Kind != store.EventKindAudit || audit.AudienceScope != store.AudienceAgentPrivate {
+		t.Fatalf("audit event wrong: %+v found=%v err=%v", audit, found, err)
+	}
+}

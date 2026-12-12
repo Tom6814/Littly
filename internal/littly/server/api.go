@@ -59,6 +59,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/dream", a.withAuth(a.handleDream))
 	mux.HandleFunc("POST /v3/growth", a.withAuth(a.handleGrowth))
 	mux.HandleFunc("POST /v3/growth/apply", a.withAuth(a.handleApplyGrowth))
+	mux.HandleFunc("POST /v3/breakglass", a.withAuth(a.handleBreakGlass))
 	return mux
 }
 
@@ -366,6 +367,62 @@ func (a *API) handlePutKnowledge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, record)
+}
+
+type breakGlassAPIRequest struct {
+	Reason string    `json:"reason"`
+	Since  time.Time `json:"since"`
+	Limit  int       `json:"limit"`
+}
+
+// handleBreakGlass is deliberately not a convenience browsing endpoint. It
+// requires owner-token configuration, records the privileged access before
+// disclosure, and returns only a bounded window of inner material.
+func (a *API) handleBreakGlass(w http.ResponseWriter, r *http.Request) {
+	if a.ownerToken == "" {
+		writeError(w, http.StatusForbidden, "break-glass requires an owner token")
+		return
+	}
+	var input breakGlassAPIRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if strings.TrimSpace(input.Reason) == "" {
+		writeError(w, http.StatusBadRequest, "break-glass reason is required")
+		return
+	}
+	limit := input.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	now := a.runtime.Clock.Now()
+	audit := store.SourceEvent{
+		ID: stableAPIID("audit", input.Reason+"\x00"+now.UTC().Format(time.RFC3339Nano)), PersonID: "littly",
+		ConversationID: "internal", ConversationType: "internal", ActorID: "owner", AudienceScope: store.AudienceAgentPrivate,
+		Role: "system", Kind: store.EventKindAudit, Content: "owner 使用 break-glass 查看内心材料",
+		Payload:    map[string]any{"reason": strings.TrimSpace(input.Reason), "limit": limit},
+		OccurredAt: now, RecordedAt: now,
+	}
+	if _, err := a.runtime.Events.AppendEvents(r.Context(), audit); err != nil {
+		writeError(w, http.StatusInternalServerError, "audit write failed; disclosure refused")
+		return
+	}
+	items, err := a.runtime.Events.CurrentEvents(r.Context(), store.EventQuery{
+		PersonID: "littly", Kinds: []string{store.EventKindDiary, store.EventKindWhisper}, Since: input.Since,
+		Limit: limit, IncludeInactive: true,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.SourceEvent{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"audit_event_id": audit.ID, "items": items})
 }
 
 func stableAPIID(prefix, key string) string {
