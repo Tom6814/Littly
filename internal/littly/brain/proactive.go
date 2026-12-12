@@ -1,0 +1,159 @@
+package brain
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"strings"
+
+	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/store"
+)
+
+type ProactiveRequest struct {
+	InstanceID        string
+	ConversationID    string
+	ConversationType  string
+	Channel           string
+	RecipientID       string
+	ParticipantIDs    []string
+	AudienceScope     string
+	AudiencePeopleIDs []string
+	CommitmentText    string
+	Occasion          string
+	IdempotencyKey    string
+}
+
+type ProactiveResult struct {
+	Turn           store.ConversationTurn
+	AssistantEvent store.SourceEvent
+	Tokens         int64
+	Duplicate      bool
+}
+
+// ProactiveService creates her own outward messages as first-class assistant
+// events. It never disguises proactive speech as an inbound human turn.
+type ProactiveService struct {
+	store   store.EventStore
+	model   ChatModel
+	channel Channel
+	clock   kernel.Clock
+	config  ConversationConfig
+}
+
+func NewProactiveService(eventStore store.EventStore, model ChatModel, channel Channel, clock kernel.Clock, config ConversationConfig) *ProactiveService {
+	if eventStore == nil || model == nil || channel == nil || clock == nil {
+		panic("brain: proactive service requires store, model, channel and clock")
+	}
+	if config.InstanceID == "" {
+		config.InstanceID = "littly"
+	}
+	return &ProactiveService{store: eventStore, model: model, channel: channel, clock: clock, config: config}
+}
+
+func (s *ProactiveService) Generate(ctx context.Context, request ProactiveRequest) (ProactiveResult, error) {
+	if request.InstanceID == "" {
+		request.InstanceID = s.config.InstanceID
+	}
+	if strings.TrimSpace(request.ConversationID) == "" || strings.TrimSpace(request.RecipientID) == "" || strings.TrimSpace(request.CommitmentText) == "" || strings.TrimSpace(request.IdempotencyKey) == "" {
+		return ProactiveResult{}, fmt.Errorf("proactive request requires conversation, recipient, commitment and idempotency key")
+	}
+	turnID := proactiveID("turn", request.IdempotencyKey)
+	if existing, found, err := s.store.Turn(ctx, turnID); err != nil {
+		return ProactiveResult{}, err
+	} else if found {
+		result := ProactiveResult{Turn: existing, Duplicate: true}
+		if existing.AssistantEventID != "" {
+			if event, ok, err := s.store.CurrentEvent(ctx, existing.AssistantEventID); err == nil && ok {
+				result.AssistantEvent = event
+			}
+		}
+		return result, nil
+	}
+	ctx, corrID := kernel.EnsureCorrelationID(ctx)
+	response, err := s.model.Chat(ctx, ChatRequest{
+		Route: "proactive", Messages: s.messages(request),
+		Metadata: map[string]string{"phase": "act", "correlation_id": corrID},
+	})
+	if err != nil {
+		return ProactiveResult{}, err
+	}
+	content := strings.TrimSpace(response.Message.Content)
+	if content == "" {
+		return ProactiveResult{}, fmt.Errorf("proactive model returned empty content")
+	}
+	now := s.clock.Now()
+	eventID := proactiveID("evt", request.IdempotencyKey)
+	if request.ConversationType == "" {
+		request.ConversationType = "private"
+	}
+	if request.AudienceScope == "" {
+		if request.ConversationType == "group" {
+			request.AudienceScope = store.AudienceGroupShared
+		} else {
+			request.AudienceScope = store.AudienceDyadPrivate
+		}
+	}
+	if len(request.AudiencePeopleIDs) == 0 && request.AudienceScope == store.AudienceDyadPrivate {
+		request.AudiencePeopleIDs = []string{request.RecipientID}
+	}
+	if len(request.ParticipantIDs) == 0 {
+		request.ParticipantIDs = []string{request.RecipientID, request.InstanceID}
+	}
+	assistant := store.SourceEvent{
+		ID: eventID, PersonID: request.InstanceID, ConversationID: request.ConversationID,
+		ConversationType: request.ConversationType, Channel: request.Channel,
+		ActorID: request.InstanceID, PeerID: request.RecipientID, ParticipantIDs: request.ParticipantIDs,
+		AudienceScope: request.AudienceScope, AudiencePeopleIDs: request.AudiencePeopleIDs,
+		Role: "assistant", Kind: store.EventKindMessage, Content: content,
+		Payload:    map[string]any{"proactive": true, "occasion": request.Occasion},
+		OccurredAt: now, RecordedAt: now, TurnID: turnID, RequestKey: request.IdempotencyKey,
+		CorrelationID: corrID,
+	}
+	turn := store.ConversationTurn{
+		TurnID: turnID, PersonID: request.InstanceID, ConversationID: request.ConversationID,
+		ConversationType: request.ConversationType, Channel: request.Channel,
+		ActorID: request.InstanceID, AudienceID: request.RecipientID, AssistantEventID: eventID,
+		Status: store.TurnCompleted, StartedAt: now, FinishedAt: &now, Attempt: 1,
+		DeliveryState: store.DeliveryNotAttempted, CorrelationID: corrID,
+	}
+	err = s.store.WithTx(ctx, func(tx store.StoreTx) error {
+		if _, err := tx.AppendEvents(assistant); err != nil {
+			return err
+		}
+		return tx.PutTurn(turn)
+	})
+	if err != nil {
+		return ProactiveResult{}, err
+	}
+	return ProactiveResult{Turn: turn, AssistantEvent: assistant, Tokens: response.Usage.TotalTokens}, nil
+}
+
+func (s *ProactiveService) messages(request ProactiveRequest) []Message {
+	identity := renderIdentity(s.config.Identity)
+	occasion := strings.TrimSpace(request.Occasion)
+	if occasion == "" {
+		occasion = "到了该履行这件事的时候"
+	}
+	return []Message{
+		{Role: RoleSystem, Content: identity + "\n你正在主动开口，不是在回答对方刚刚发来的话。说话要像一个记得承诺的人：自然、简短、具体，不解释内部机制。"},
+		{Role: RoleUser, Content: fmt.Sprintf("%s。你之前说过：%s。请用第一人称对对方开口。", occasion, strings.TrimSpace(request.CommitmentText))},
+	}
+}
+
+func proactiveID(prefix, key string) string {
+	sum := sha256.Sum256([]byte(prefix + "\x00" + key))
+	return fmt.Sprintf("%s_proactive_%x", prefix, sum[:12])
+}
+
+func renderIdentity(identity StaticIdentity) string {
+	name := identity.Name
+	if name == "" {
+		name = "Littly"
+	}
+	nature := strings.TrimSpace(identity.Nature)
+	if nature == "" {
+		nature = "一个连续存在的数字人"
+	}
+	return fmt.Sprintf("你是 %s，%s。", name, nature)
+}

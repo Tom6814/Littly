@@ -54,6 +54,20 @@ func (o *Outbox) DeliverPending(ctx context.Context, personID string, limit int)
 	return delivered, nil
 }
 
+// DeliverOne retries one completed turn by id. It is used by proactive work
+// that intentionally queues first and then attempts delivery atomically in
+// the same work unit.
+func (o *Outbox) DeliverOne(ctx context.Context, turnID string) (store.ConversationTurn, error) {
+	turn, found, err := o.store.Turn(ctx, turnID)
+	if err != nil {
+		return store.ConversationTurn{}, err
+	}
+	if !found {
+		return store.ConversationTurn{}, fmt.Errorf("turn %q not found", turnID)
+	}
+	return o.deliverTurn(ctx, turn)
+}
+
 func (o *Outbox) deliverTurn(ctx context.Context, turn store.ConversationTurn) (store.ConversationTurn, error) {
 	if turn.AssistantEventID == "" {
 		return turn, nil

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
@@ -15,6 +16,7 @@ import (
 	"github.com/felinics/memoh/internal/littly/llm"
 	"github.com/felinics/memoh/internal/littly/memory"
 	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/felinics/memoh/internal/littly/social"
 	"github.com/felinics/memoh/internal/littly/store"
 	"github.com/felinics/memoh/internal/littly/tools"
 )
@@ -23,13 +25,20 @@ type RuntimeConfig struct {
 	DataDir    string
 	InstanceID string
 	Identity   brain.StaticIdentity
+	SelfBase   string
 }
 
 type Runtime struct {
 	Events       store.EventStore
 	Projections  memory.ProjectionStore
 	Persona      persona.Store
+	Social       social.Store
+	Self         *persona.SelfService
 	Conversation *brain.ConversationService
+	Proactive    *brain.ProactiveService
+	Outbox       *brain.Outbox
+	Life         *life.Loop
+	Activity     *life.ActivityController
 	Now          *persona.NowService
 	Tools        *tools.Registry
 	Clock        kernel.Clock
@@ -65,7 +74,30 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		_ = projections.Close()
 		return nil, err
 	}
+	socialStore, err := social.OpenSQLiteStore(filepath.Join(config.DataDir, "social.db"))
+	if err != nil {
+		_ = events.Close()
+		_ = projections.Close()
+		_ = personaStore.Close()
+		return nil, err
+	}
 	nowService := persona.NewNowService(personaStore, clock, config.InstanceID)
+	selfService := persona.NewSelfService(personaStore, clock, config.InstanceID)
+	selfBase := strings.TrimSpace(config.SelfBase)
+	if selfBase == "" {
+		selfBase = strings.TrimSpace(config.Identity.Nature)
+	}
+	if selfBase == "" {
+		selfBase = "一个连续存在的数字人"
+	}
+	selfState, err := selfService.EnsureSeeded(context.Background(), selfBase)
+	if err != nil {
+		_ = events.Close()
+		_ = projections.Close()
+		_ = personaStore.Close()
+		_ = socialStore.Close()
+		return nil, err
+	}
 	registry := tools.NewRegistry()
 	if err := registry.Register(nowToolSpec()); err != nil {
 		return nil, err
@@ -77,16 +109,28 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		return tools.Result{OK: false, ErrorClass: tools.ToolErrorUnknown, ErrorMessage: "unknown tool"}, nil
 	}, nil, clock)
 	recaller := memory.NewHybridRecaller(memory.NewProjectionRecaller(projections, clock), memory.NewLexicalRecaller(events))
-	conversation := brain.NewConversationService(events, model, brain.NewPromptBuilder(), recaller, executor, nil, registry.Specs(), channel, clock, brain.ConversationConfig{
+	conversationConfig := brain.ConversationConfig{
 		InstanceID:      config.InstanceID,
 		Identity:        config.Identity,
+		SelfPublic:      selfState.PublicAddendum,
 		MaxContextChars: 16000,
-	})
+	}
+	conversation := brain.NewConversationService(events, model, brain.NewPromptBuilder(), recaller, executor, nil, registry.Specs(), channel, clock, conversationConfig)
 	conversation.SetPersonaStore(personaStore)
+	proactive := brain.NewProactiveService(events, model, channel, clock, conversationConfig)
+	outbox := brain.NewOutbox(events, channel, clock)
+	activity := life.NewActivityController(clock, life.DefaultActivityConfig())
+	gate := life.NewInterruptGate(clock, 0.75, 3, life.QuietHours{})
+	budget := life.NewBudgetLedger(clock, 100000)
+	actuator := &commitmentActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock}
+	lifeLoop := life.NewLoop(clock, activity, gate, life.NewInterruptTracker(clock), budget, actuator, events, 0.5)
 	return &Runtime{
 		Events: events, Projections: projections, Persona: personaStore,
-		Conversation: conversation, Now: nowService, Tools: registry, Clock: clock,
-		closers: []interface{ Close() error }{events, projections, personaStore},
+		Conversation: conversation, Proactive: proactive, Outbox: outbox,
+		Life: lifeLoop, Activity: activity,
+		Now: nowService, Tools: registry, Clock: clock,
+		Social: socialStore, Self: selfService,
+		closers: []interface{ Close() error }{events, projections, personaStore, socialStore},
 	}, nil
 }
 
@@ -98,6 +142,36 @@ func (r *Runtime) Close() error {
 		}
 	}
 	return first
+}
+
+// HandleMessage is the runtime fast path. It records real human activity for
+// the life cost ladder after the conversational fact path has accepted it.
+func (r *Runtime) HandleMessage(ctx context.Context, input brain.IncomingMessage) (brain.ConversationResult, error) {
+	result, err := r.Conversation.HandleMessage(ctx, input)
+	if err == nil {
+		r.Activity.OnUserActivity()
+	}
+	return result, err
+}
+
+// TickLife runs one deterministic slow-loop tick. Candidate generation stays
+// cheap: only open commitments become proactive intentions in this minimal
+// runtime, and Gate 2 still decides whether attention may be spent.
+func (r *Runtime) TickLife(ctx context.Context) (life.TickResult, error) {
+	goals, err := r.Persona.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen, Limit: 50})
+	if err != nil {
+		return life.TickResult{}, err
+	}
+	return r.Life.Tick(ctx, life.IntentionsFromGoals(goals, r.Clock.Now()))
+}
+
+func (r *Runtime) ApplyGrowthProposal(ctx context.Context, proposalID string) error {
+	state, err := r.Self.ApplyGrowthProposal(ctx, proposalID)
+	if err != nil {
+		return err
+	}
+	r.Conversation.SetSelfPublic(state.PublicAddendum)
+	return nil
 }
 
 func (r *Runtime) DreamRunner(model brain.ChatModel) *life.DreamRunner {

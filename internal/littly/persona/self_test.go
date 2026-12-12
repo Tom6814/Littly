@@ -1,0 +1,67 @@
+package persona
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/felinics/memoh/internal/littly/kernel"
+)
+
+func openSelfStore(t *testing.T) *SQLiteStore {
+	t.Helper()
+	store, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "persona.db"))
+	if err != nil {
+		t.Fatalf("open persona: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func TestSelfGrowthActivationIsExplicitVersionedAndKeepsBase(t *testing.T) {
+	ctx := context.Background()
+	store := openSelfStore(t)
+	clock := kernel.NewVirtualClock(time.Date(2026, 3, 9, 8, 0, 0, 0, time.UTC))
+	service := NewSelfService(store, clock, "littly")
+	seeded, err := service.EnsureSeeded(ctx, "她是 Littly，一个连续存在的数字人。")
+	if err != nil {
+		t.Fatalf("seed self: %v", err)
+	}
+	proposal := GrowthProposal{
+		ID: "growth-1", InstanceID: "littly", Summary: "更珍惜承诺",
+		PublicSelfDraft: "我会把别人托付给我的重要时刻放在心上。",
+		PrivateNotes:    "面试承诺不能丢", EvidenceEventIDs: []string{"evt-1"},
+		Status: GrowthShadow, CreatedAt: clock.Now(),
+	}
+	if err := store.PutGrowthProposal(ctx, proposal); err != nil {
+		t.Fatalf("put proposal: %v", err)
+	}
+	updated, err := service.ApplyGrowthProposal(ctx, proposal.ID)
+	if err != nil {
+		t.Fatalf("apply proposal: %v", err)
+	}
+	if updated.ImmutableBase != seeded.ImmutableBase || updated.Version != seeded.Version+1 {
+		t.Fatalf("base/version wrong: %+v seeded=%+v", updated, seeded)
+	}
+	if updated.PublicAddendum != proposal.PublicSelfDraft {
+		t.Fatalf("public addendum not applied: %+v", updated)
+	}
+	proposalAfter, found, _ := store.GrowthProposal(ctx, proposal.ID)
+	if !found || proposalAfter.Status != GrowthApplied {
+		t.Fatalf("proposal status wrong: %+v found=%v", proposalAfter, found)
+	}
+	if _, err := service.ApplyGrowthProposal(ctx, proposal.ID); err == nil {
+		t.Fatal("applied proposal must not be re-applied")
+	}
+}
+
+func TestSelfRejectsMachineNoiseInPublicAddendum(t *testing.T) {
+	err := ValidateSelfState(SelfState{
+		InstanceID: "littly", ImmutableBase: "base", PublicAddendum: "我的 corr_id 很稳定",
+		Version: 1, UpdatedAt: time.Now().UTC(),
+	})
+	if err == nil {
+		t.Fatal("expected machine noise rejection")
+	}
+}

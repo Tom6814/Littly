@@ -1,0 +1,214 @@
+package social
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+type Store interface {
+	PutPerson(ctx context.Context, person Person) error
+	Person(ctx context.Context, instanceID, id string) (Person, bool, error)
+	People(ctx context.Context, instanceID string, limit int) ([]Person, error)
+	BindAccount(ctx context.Context, account ChannelAccount) error
+	AccountByExternal(ctx context.Context, instanceID, channel, externalID string) (ChannelAccount, bool, error)
+	AccountsForPerson(ctx context.Context, instanceID, personID string) ([]ChannelAccount, error)
+}
+
+type SQLiteStore struct {
+	db *sql.DB
+}
+
+func OpenSQLiteStore(path string) (*SQLiteStore, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	store := &SQLiteStore{db: db}
+	if err := store.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+func (s *SQLiteStore) Close() error { return s.db.Close() }
+
+func (s *SQLiteStore) migrate() error {
+	statements := []string{
+		`PRAGMA busy_timeout = 5000`,
+		`CREATE TABLE IF NOT EXISTS v3_people (
+			id TEXT NOT NULL,
+			instance_id TEXT NOT NULL,
+			display_name TEXT NOT NULL,
+			nickname TEXT NOT NULL,
+			timezone TEXT NOT NULL,
+			tier TEXT NOT NULL,
+			relationship TEXT NOT NULL,
+			important INTEGER NOT NULL,
+			brief TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY(instance_id, id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS v3_channel_accounts (
+			id TEXT PRIMARY KEY,
+			instance_id TEXT NOT NULL,
+			person_id TEXT NOT NULL,
+			channel TEXT NOT NULL,
+			external_id TEXT NOT NULL,
+			conversation_id TEXT NOT NULL,
+			verified INTEGER NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			UNIQUE(instance_id, channel, external_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_v3_channel_accounts_person ON v3_channel_accounts(instance_id, person_id)`,
+	}
+	for _, statement := range statements {
+		if _, err := s.db.Exec(statement); err != nil {
+			return fmt.Errorf("social migrate: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteStore) PutPerson(ctx context.Context, person Person) error {
+	if err := ValidatePerson(person); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_people(id,instance_id,display_name,nickname,timezone,tier,relationship,important,brief,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(instance_id,id) DO UPDATE SET display_name=excluded.display_name,nickname=excluded.nickname,
+		timezone=excluded.timezone,tier=excluded.tier,relationship=excluded.relationship,important=excluded.important,
+		brief=excluded.brief,updated_at=excluded.updated_at`,
+		person.ID, person.InstanceID, person.DisplayName, person.Nickname, person.Timezone, tierOrDefault(person.Tier), person.Relationship,
+		boolInt(person.Important), person.Brief, unixNano(person.CreatedAt), unixNano(person.UpdatedAt))
+	return err
+}
+
+func (s *SQLiteStore) Person(ctx context.Context, instanceID, id string) (Person, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,instance_id,display_name,nickname,timezone,tier,relationship,important,brief,created_at,updated_at
+		FROM v3_people WHERE instance_id=? AND id=?`, instanceID, id)
+	person, err := scanPerson(row)
+	if err == sql.ErrNoRows {
+		return Person{}, false, nil
+	}
+	return person, err == nil, err
+}
+
+func (s *SQLiteStore) People(ctx context.Context, instanceID string, limit int) ([]Person, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,instance_id,display_name,nickname,timezone,tier,relationship,important,brief,created_at,updated_at
+		FROM v3_people WHERE instance_id=? ORDER BY updated_at DESC LIMIT ?`, instanceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Person{}
+	for rows.Next() {
+		person, err := scanPerson(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, person)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) BindAccount(ctx context.Context, account ChannelAccount) error {
+	if err := ValidateChannelAccount(account); err != nil {
+		return err
+	}
+	if _, found, err := s.Person(ctx, account.InstanceID, account.PersonID); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("channel account %q person %q does not exist", account.ID, account.PersonID)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_channel_accounts(id,instance_id,person_id,channel,external_id,conversation_id,verified,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(instance_id,channel,external_id) DO UPDATE SET person_id=excluded.person_id,
+		conversation_id=excluded.conversation_id,verified=excluded.verified,updated_at=excluded.updated_at`,
+		account.ID, account.InstanceID, account.PersonID, account.Channel, account.ExternalID, account.ConversationID,
+		boolInt(account.Verified), unixNano(account.CreatedAt), unixNano(account.UpdatedAt))
+	return err
+}
+
+func (s *SQLiteStore) AccountByExternal(ctx context.Context, instanceID, channel, externalID string) (ChannelAccount, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,instance_id,person_id,channel,external_id,conversation_id,verified,created_at,updated_at
+		FROM v3_channel_accounts WHERE instance_id=? AND channel=? AND external_id=?`, instanceID, channel, externalID)
+	account, err := scanAccount(row)
+	if err == sql.ErrNoRows {
+		return ChannelAccount{}, false, nil
+	}
+	return account, err == nil, err
+}
+
+func (s *SQLiteStore) AccountsForPerson(ctx context.Context, instanceID, personID string) ([]ChannelAccount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,instance_id,person_id,channel,external_id,conversation_id,verified,created_at,updated_at
+		FROM v3_channel_accounts WHERE instance_id=? AND person_id=? ORDER BY channel, external_id`, instanceID, personID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ChannelAccount{}
+	for rows.Next() {
+		account, err := scanAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, account)
+	}
+	return out, rows.Err()
+}
+
+type socialScanner interface{ Scan(dest ...any) error }
+
+func scanPerson(row socialScanner) (Person, error) {
+	var person Person
+	var important int
+	var created, updated int64
+	err := row.Scan(&person.ID, &person.InstanceID, &person.DisplayName, &person.Nickname, &person.Timezone,
+		&person.Tier, &person.Relationship, &important, &person.Brief, &created, &updated)
+	person.Important = important != 0
+	person.CreatedAt = nanoTime(created)
+	person.UpdatedAt = nanoTime(updated)
+	return person, err
+}
+
+func scanAccount(row socialScanner) (ChannelAccount, error) {
+	var account ChannelAccount
+	var verified int
+	var created, updated int64
+	err := row.Scan(&account.ID, &account.InstanceID, &account.PersonID, &account.Channel, &account.ExternalID,
+		&account.ConversationID, &verified, &created, &updated)
+	account.Verified = verified != 0
+	account.CreatedAt = nanoTime(created)
+	account.UpdatedAt = nanoTime(updated)
+	return account, err
+}
+
+func tierOrDefault(tier string) string {
+	if tier == "" {
+		return TierStranger
+	}
+	return tier
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func unixNano(t time.Time) int64 { return t.UTC().UnixNano() }
+func nanoTime(value int64) time.Time {
+	return time.Unix(0, value).UTC()
+}

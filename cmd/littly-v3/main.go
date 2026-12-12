@@ -6,8 +6,11 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/felinics/memoh/internal/littly/brain"
@@ -29,6 +32,9 @@ func main() {
 	person := flag.String("person", "owner", "local person id")
 	dream := flag.Bool("dream", false, "run one dream consolidation batch")
 	growth := flag.Bool("growth", false, "run one growth shadow proposal")
+	serve := flag.Bool("serve", false, "serve local HTTP API")
+	addr := flag.String("addr", envDefault("LITTLY_V3_ADDR", "127.0.0.1:18081"), "local HTTP listen address")
+	ownerToken := flag.String("owner-token", os.Getenv("LITTLY_V3_OWNER_TOKEN"), "owner bearer token for the local API")
 	flag.Parse()
 
 	format := envDefault("LITTLY_FORMAT", "openai")
@@ -54,6 +60,35 @@ func main() {
 	}
 	defer runtime.Close()
 	ctx := context.Background()
+	if *serve {
+		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, *ownerToken).Handler()}
+		signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		go func() {
+			<-signalCtx.Done()
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = server.Shutdown(shutdownCtx)
+		}()
+		go func() {
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-signalCtx.Done():
+					return
+				case <-ticker.C:
+					_, _ = runtime.TickLife(signalCtx)
+				}
+			}
+		}()
+		fmt.Printf("Littly v3 API listening on http://%s\n", *addr)
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *dream {
 		result, err := runtime.DreamRunner(model).RunNext(ctx, life.DreamRequest{InstanceID: "littly"})
 		if err != nil {
@@ -80,7 +115,7 @@ func main() {
 	for scanner.Scan() {
 		text := strings.TrimSpace(scanner.Text())
 		if text != "" {
-			_, err := runtime.Conversation.HandleMessage(ctx, brain.IncomingMessage{
+			_, err := runtime.HandleMessage(ctx, brain.IncomingMessage{
 				RequestKey: kernel.NewCorrelationID(), ConversationID: "local", ConversationType: "private",
 				Channel: "cli", ActorID: *person, PeerID: *person, Content: text,
 			})

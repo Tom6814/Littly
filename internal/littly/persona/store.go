@@ -25,6 +25,9 @@ type Store interface {
 	Goals(ctx context.Context, query GoalQuery) ([]Goal, error)
 	PutGrowthProposal(ctx context.Context, proposal GrowthProposal) error
 	GrowthProposals(ctx context.Context, instanceID string, limit int) ([]GrowthProposal, error)
+	GrowthProposal(ctx context.Context, id string) (GrowthProposal, bool, error)
+	Self(ctx context.Context, instanceID string) (SelfState, bool, error)
+	PutSelf(ctx context.Context, state SelfState) error
 }
 
 type SQLiteStore struct {
@@ -72,6 +75,14 @@ func (s *SQLiteStore) migrate() error {
 			completed_at INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_v3_goals_instance_status ON v3_goals(instance_id, status, due_at)`,
+		`CREATE TABLE IF NOT EXISTS v3_self_states (
+			instance_id TEXT PRIMARY KEY,
+			immutable_base TEXT NOT NULL,
+			public_addendum TEXT NOT NULL,
+			private_self TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS v3_growth_proposals (
 			id TEXT PRIMARY KEY,
 			instance_id TEXT NOT NULL,
@@ -183,6 +194,53 @@ func (s *SQLiteStore) Goals(ctx context.Context, query GoalQuery) ([]Goal, error
 		out = append(out, goal)
 	}
 	return out, rows.Err()
+}
+
+func (s *SQLiteStore) GrowthProposal(ctx context.Context, id string) (GrowthProposal, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, instance_id, summary, public_self_draft, private_notes, evidence_event_ids, status, created_at
+		FROM v3_growth_proposals WHERE id = ?`, id)
+	var proposal GrowthProposal
+	var evidence string
+	var createdAt int64
+	err := row.Scan(&proposal.ID, &proposal.InstanceID, &proposal.Summary, &proposal.PublicSelfDraft,
+		&proposal.PrivateNotes, &evidence, &proposal.Status, &createdAt)
+	if err == sql.ErrNoRows {
+		return GrowthProposal{}, false, nil
+	}
+	if err != nil {
+		return GrowthProposal{}, false, err
+	}
+	_ = json.Unmarshal([]byte(evidence), &proposal.EvidenceEventIDs)
+	proposal.CreatedAt = nanoTime(createdAt)
+	return proposal, true, nil
+}
+
+func (s *SQLiteStore) Self(ctx context.Context, instanceID string) (SelfState, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT immutable_base, public_addendum, private_self, version, updated_at FROM v3_self_states WHERE instance_id = ?`, instanceID)
+	state := SelfState{InstanceID: instanceID}
+	var updatedAt int64
+	err := row.Scan(&state.ImmutableBase, &state.PublicAddendum, &state.PrivateSelf, &state.Version, &updatedAt)
+	if err == sql.ErrNoRows {
+		return SelfState{}, false, nil
+	}
+	if err != nil {
+		return SelfState{}, false, err
+	}
+	state.UpdatedAt = nanoTime(updatedAt)
+	return state, true, nil
+}
+
+func (s *SQLiteStore) PutSelf(ctx context.Context, state SelfState) error {
+	if err := ValidateSelfState(state); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_self_states(instance_id, immutable_base, public_addendum, private_self, version, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(instance_id) DO UPDATE SET immutable_base=excluded.immutable_base,
+		public_addendum=excluded.public_addendum, private_self=excluded.private_self,
+		version=excluded.version, updated_at=excluded.updated_at`,
+		state.InstanceID, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, state.Version, unixNano(state.UpdatedAt))
+	return err
 }
 
 func (s *SQLiteStore) PutGrowthProposal(ctx context.Context, proposal GrowthProposal) error {

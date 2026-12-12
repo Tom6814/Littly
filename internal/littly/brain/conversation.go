@@ -139,6 +139,12 @@ func (s *ConversationService) SetPersonaStore(personaStore persona.Store) {
 	s.personaStore = personaStore
 }
 
+// SetSelfPublic updates the semi-static public self surface after an explicit,
+// validated self revision. It never edits the immutable static identity.
+func (s *ConversationService) SetSelfPublic(selfPublic string) {
+	s.config.SelfPublic = selfPublic
+}
+
 func (s *ConversationService) HandleMessage(ctx context.Context, input IncomingMessage) (ConversationResult, error) {
 	input = s.normalizeIncoming(input)
 	if input.PersonID == "" || input.ConversationID == "" || input.ActorID == "" || strings.TrimSpace(input.Content) == "" {

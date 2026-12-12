@@ -121,3 +121,47 @@ func TestGoldenPromptDoesNotExposeHarnessBureaucracy(t *testing.T) {
 		}
 	}
 }
+
+func TestGoldenDueCommitmentBecomesOneProactiveAssistantMessage(t *testing.T) {
+	ctx := context.Background()
+	clock := kernel.NewVirtualClock(time.Date(2026, 3, 8, 20, 0, 0, 0, time.UTC))
+	model := &brain.FakeChatModel{}
+	model.QueueText("我记得。我明天提醒你面试的事。")
+	model.QueueText("面试前记得深呼吸，我在。")
+	channel := &captureChannel{}
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, channel, clock)
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer runtime.Close()
+	_, err = runtime.HandleMessage(ctx, brain.IncomingMessage{
+		RequestKey: "commitment-source", ConversationID: "local", ConversationType: "private",
+		Channel: "cli", ActorID: "owner", PeerID: "owner", Content: "我明天面试，真的很紧张",
+	})
+	if err != nil {
+		t.Fatalf("source turn: %v", err)
+	}
+	clock.Advance(49 * time.Hour)
+	tick, err := runtime.TickLife(ctx)
+	if err != nil {
+		t.Fatalf("tick life: %v", err)
+	}
+	if !tick.Acted || !tick.Delivered {
+		t.Fatalf("commitment did not act/deliver: %+v", tick)
+	}
+	if len(channel.messages) != 2 || model.CallCount() != 2 {
+		t.Fatalf("proactive side effects wrong: messages=%d calls=%d", len(channel.messages), model.CallCount())
+	}
+	goals, err := runtime.Persona.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Limit: 10})
+	if err != nil || len(goals) != 1 || goals[0].Status != persona.GoalDone {
+		t.Fatalf("commitment not completed: %+v err=%v", goals, err)
+	}
+	// A second tick must not send the same reminder again.
+	tick, err = runtime.TickLife(ctx)
+	if err != nil {
+		t.Fatalf("second tick: %v", err)
+	}
+	if tick.Acted || len(channel.messages) != 2 || model.CallCount() != 2 {
+		t.Fatalf("completed commitment repeated: %+v messages=%d calls=%d", tick, len(channel.messages), model.CallCount())
+	}
+}

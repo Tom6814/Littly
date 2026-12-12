@@ -211,3 +211,36 @@ func ValidateGrowthProposal(proposal GrowthProposal) error {
 	}
 	return nil
 }
+
+const maxSelfPublicChars = 2400
+
+// SelfState is the versioned self-text surface. ImmutableBase is seeded by the
+// owner; growth may only revise the public addendum through an evidence-bound
+// proposal and never by silently overwriting the base.
+type SelfState struct {
+	InstanceID     string
+	ImmutableBase  string
+	PublicAddendum string
+	PrivateSelf    string
+	Version        int64
+	UpdatedAt      time.Time
+}
+
+func ValidateSelfState(state SelfState) error {
+	if strings.TrimSpace(state.InstanceID) == "" {
+		return fmt.Errorf("self state instance id is required")
+	}
+	if strings.TrimSpace(state.ImmutableBase) == "" {
+		return fmt.Errorf("self immutable base is required")
+	}
+	if len([]rune(state.PublicAddendum)) > maxSelfPublicChars {
+		return fmt.Errorf("self public addendum exceeds %d chars", maxSelfPublicChars)
+	}
+	if containsMachineNoise(state.PublicAddendum) {
+		return fmt.Errorf("self public addendum contains machine language")
+	}
+	if state.Version < 0 || state.UpdatedAt.IsZero() {
+		return fmt.Errorf("self state version and updated time are required")
+	}
+	return nil
+}
