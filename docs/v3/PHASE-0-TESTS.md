@@ -204,6 +204,13 @@ Phase 0 完成的最低条件：
 
 ---
 
+### 3.15 迁移账号绑定质量门
+
+- 有 channel + external id + 消息行为证据且唯一：自动 verified binding；
+- 同一 external identity 对应多个 legacy person：只能 review；
+- 没有行为证据：只能 review；
+- 迁移后 verified external id MUST 解析到同一稳定 person，未验证 identity MUST NOT 冒充 person。
+
 ## 4. 架构 fitness tests
 
 建议新增 `internal/littly/archtest` 或 `scripts/check-v3-arch`：

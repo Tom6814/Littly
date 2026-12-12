@@ -4,11 +4,13 @@ package migration
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strings"
 
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/social"
 	"github.com/felinics/memoh/internal/littly/store"
 )
 
@@ -17,15 +19,17 @@ type ImportResult struct {
 	ImportedEvents   int
 	ImportedMemories int
 	ImportedDiaries  int
+	ImportedPeople   int
+	ImportedBindings int
 	WorkContract     store.WorkContract
 	Receipt          store.ChangeReceipt
 }
 
 // ImportV2State deterministically imports the parts of a v2 export that have
 // evidence. Review/drop candidates are never silently promoted.
-func ImportV2State(ctx context.Context, state store.State, events store.EventStore, projections memory.ProjectionStore, clock kernel.Clock) (ImportResult, error) {
-	if events == nil || projections == nil || clock == nil {
-		return ImportResult{}, fmt.Errorf("migration requires event store, projection store and clock")
+func ImportV2State(ctx context.Context, state store.State, events store.EventStore, projections memory.ProjectionStore, socialStore social.Store, clock kernel.Clock) (ImportResult, error) {
+	if events == nil || projections == nil || socialStore == nil || clock == nil {
+		return ImportResult{}, fmt.Errorf("migration requires event store, projection store, social store and clock")
 	}
 	now := clock.Now()
 	plan := store.AnalyzeV2State(state, now)
@@ -39,7 +43,7 @@ func ImportV2State(ctx context.Context, state store.State, events store.EventSto
 	if err := events.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutWorkContract(contract) }); err != nil {
 		return ImportResult{}, err
 	}
-	result, runErr := importPlan(ctx, state, plan, events, projections, corrID)
+	result, runErr := importPlan(ctx, state, plan, events, projections, socialStore, corrID)
 	finished := clock.Now()
 	contract.UpdatedAt = finished
 	contract.CompletedAt = &finished
@@ -67,7 +71,7 @@ func ImportV2State(ctx context.Context, state store.State, events store.EventSto
 	return result, runErr
 }
 
-func importPlan(ctx context.Context, state store.State, plan store.MigrationPlan, events store.EventStore, projections memory.ProjectionStore, corrID string) (ImportResult, error) {
+func importPlan(ctx context.Context, state store.State, plan store.MigrationPlan, events store.EventStore, projections memory.ProjectionStore, socialStore social.Store, corrID string) (ImportResult, error) {
 	result := ImportResult{Plan: plan}
 	validIDs := map[string]bool{}
 	for _, id := range plan.MessageEventIDs {
@@ -112,6 +116,9 @@ func importPlan(ctx context.Context, state store.State, plan store.MigrationPlan
 		}
 		result.ImportedEvents = len(sourceEvents)
 	}
+	if err := importLegacyPeople(ctx, state, plan, socialStore, corrID, &result); err != nil {
+		return result, err
+	}
 	imported := 0
 	for _, candidate := range plan.MemoryCandidates {
 		if candidate.Decision != "import" {
@@ -150,6 +157,87 @@ func importPlan(ctx context.Context, state store.State, plan store.MigrationPlan
 	}
 	result.ImportedMemories = imported
 	return result, nil
+}
+
+func importLegacyPeople(ctx context.Context, state store.State, plan store.MigrationPlan, socialStore social.Store, corrID string, result *ImportResult) error {
+	people := append([]store.Person(nil), state.People...)
+	if state.Person != nil {
+		found := false
+		for _, person := range people {
+			if person.ID == state.Person.ID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			people = append(people, *state.Person)
+		}
+	}
+	seen := map[string]bool{}
+	validEvidence := map[string]bool{}
+	for _, id := range plan.MessageEventIDs {
+		validEvidence[id] = true
+	}
+	for _, legacy := range people {
+		if strings.TrimSpace(legacy.ID) == "" || seen[legacy.ID] {
+			continue
+		}
+		seen[legacy.ID] = true
+		created := legacy.CreatedAt
+		updated := legacy.UpdatedAt
+		if created.IsZero() {
+			created = plan.Report.GeneratedAt
+		}
+		if updated.IsZero() {
+			updated = created
+		}
+		person := social.Person{
+			ID: legacy.ID, InstanceID: "littly", DisplayName: legacy.DisplayName, Nickname: legacy.Nickname,
+			Timezone: legacy.Timezone, Tier: legacy.Tier, Relationship: legacy.Relationship,
+			Important: legacy.Important, Brief: legacy.Brief, CreatedAt: created, UpdatedAt: updated,
+		}
+		if err := social.ValidatePerson(person); err != nil {
+			return fmt.Errorf("migration person %q invalid: %w", legacy.ID, err)
+		}
+		if err := socialStore.PutPerson(ctx, person); err != nil {
+			return err
+		}
+		result.ImportedPeople++
+	}
+	for _, candidate := range plan.BindingCandidates {
+		if candidate.Decision != "import" {
+			continue
+		}
+		for _, id := range candidate.EvidenceIDs {
+			if !validEvidence[id] {
+				return fmt.Errorf("migration binding %q cites unavailable evidence %q", candidate.LegacyPersonID, id)
+			}
+		}
+		now := plan.Report.GeneratedAt
+		conversationID := candidate.ConversationID
+		if conversationID == "" {
+			conversationID = "legacy"
+		}
+		account := social.ChannelAccount{
+			ID:         stableMigrationID("migration_account", candidate.Channel+"\x00"+candidate.ExternalID),
+			InstanceID: "littly", PersonID: candidate.LegacyPersonID, Channel: candidate.Channel,
+			ExternalID: candidate.ExternalID, ConversationID: conversationID, Verified: true,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		if err := social.ValidateChannelAccount(account); err != nil {
+			return fmt.Errorf("migration account %q invalid: %w", candidate.LegacyPersonID, err)
+		}
+		if err := socialStore.BindAccount(ctx, account); err != nil {
+			return err
+		}
+		result.ImportedBindings++
+	}
+	return nil
+}
+
+func stableMigrationID(prefix, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return fmt.Sprintf("%s_%x", prefix, sum[:12])
 }
 
 func firstNonEmpty(values ...string) string {

@@ -555,6 +555,10 @@ v2 → v3 迁移 MUST 提供：
 
 AI MAY 辅助清洗候选，但 MUST NOT 是唯一迁移机制。
 
+### §17.3 关系与账号绑定迁移
+
+v2 `Person` 资料 MAY 在字段有效时迁移为 v3 People；channel account binding MUST 只有在 channel + external id 唯一且存在实际消息行为证据时自动标记 verified。缺失、重复或无法证明的绑定 MUST 进入 review，不得猜测合并自然人。
+
 ---
 
 ## §18 — 测试与质量门

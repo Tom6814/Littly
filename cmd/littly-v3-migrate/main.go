@@ -13,6 +13,7 @@ import (
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/memory"
 	"github.com/felinics/memoh/internal/littly/migration"
+	"github.com/felinics/memoh/internal/littly/social"
 	"github.com/felinics/memoh/internal/littly/store"
 	"path/filepath"
 )
@@ -51,12 +52,18 @@ func main() {
 			os.Exit(1)
 		}
 		defer projections.Close()
-		result, err := migration.ImportV2State(context.Background(), state, events, projections, kernel.RealClock{})
+		socialStore, err := social.OpenSQLiteStore(filepath.Join(*dataDir, "social.db"))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "open v3 social: %v\n", err)
+			os.Exit(1)
+		}
+		defer socialStore.Close()
+		result, err := migration.ImportV2State(context.Background(), state, events, projections, socialStore, kernel.RealClock{})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "apply migration: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("applied: events=%d memories=%d diaries=%d contract=%s\n", result.ImportedEvents, result.ImportedMemories, result.ImportedDiaries, result.WorkContract.ID)
+		fmt.Printf("applied: events=%d memories=%d diaries=%d people=%d bindings=%d contract=%s\n", result.ImportedEvents, result.ImportedMemories, result.ImportedDiaries, result.ImportedPeople, result.ImportedBindings, result.WorkContract.ID)
 		return
 	}
 	plan, err := store.AnalyzeV2StateFile(*input, time.Now().UTC())
