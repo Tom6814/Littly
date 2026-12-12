@@ -184,8 +184,13 @@ async function api(path, body) {
 }
 function friendlyError(err) {
   const message = err && err.message ? err.message : String(err || '操作失败');
+  if (/unauthorized/i.test(message)) return '请先输入主人令牌。';
   if (/required|must cite|invalid/i.test(message)) return '请把必填项填完整；内容要符合这项数据的边界。';
+  if (/not defined|ReferenceError|TypeError|SyntaxError/i.test(message)) return '界面状态还没有准备好，请刷新后再试。';
   return message;
+}
+function statusText(status) {
+  return {pending:'等待开始', running:'进行中', succeeded:'已完成', failed:'未完成'}[status] || status || '未知状态';
 }
 function setStatus(id, message, bad=false) {
   const el = document.getElementById(id);
