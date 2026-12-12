@@ -51,10 +51,17 @@ func (e *WorkspaceExecutor) ExecuteStep(ctx context.Context, contract store.Work
 }
 
 func (e *WorkspaceExecutor) resolve(target string) (string, error) {
+	return ResolveWorkspacePath(e.Root, target)
+}
+
+// ResolveWorkspacePath resolves one user/contract supplied artifact path while
+// rejecting absolute paths, dot-dot escape, and symlink escape. It is shared by
+// execution and owner inspection so neither path accidentally widens authority.
+func ResolveWorkspacePath(workspaceRoot, target string) (string, error) {
 	if strings.TrimSpace(target) == "" || filepath.IsAbs(target) {
 		return "", fmt.Errorf("workspace target must be a relative path")
 	}
-	root, err := filepath.EvalSymlinks(e.Root)
+	root, err := filepath.EvalSymlinks(workspaceRoot)
 	if err != nil {
 		return "", err
 	}

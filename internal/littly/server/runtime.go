@@ -33,22 +33,23 @@ type RuntimeConfig struct {
 }
 
 type Runtime struct {
-	Events       store.EventStore
-	Projections  memory.ProjectionStore
-	Persona      persona.Store
-	Social       social.Store
-	Self         *persona.SelfService
-	Conversation *brain.ConversationService
-	Proactive    *brain.ProactiveService
-	Outbox       *brain.Outbox
-	Life         *life.Loop
-	Budget       *life.BudgetLedger
-	Activity     *life.ActivityController
-	Now          *persona.NowService
-	Tools        *tools.Registry
-	ACP          *acp.Coordinator
-	Clock        kernel.Clock
-	Channel      brain.Channel
+	Events        store.EventStore
+	Projections   memory.ProjectionStore
+	Persona       persona.Store
+	Social        social.Store
+	Self          *persona.SelfService
+	Conversation  *brain.ConversationService
+	Proactive     *brain.ProactiveService
+	Outbox        *brain.Outbox
+	Life          *life.Loop
+	Budget        *life.BudgetLedger
+	Activity      *life.ActivityController
+	Now           *persona.NowService
+	Tools         *tools.Registry
+	ACP           *acp.Coordinator
+	Clock         kernel.Clock
+	Channel       brain.Channel
+	WorkspaceRoot string
 
 	closers []interface{ Close() error }
 
@@ -183,7 +184,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
 		Life: lifeLoop, Activity: activity, Budget: budget,
 		Now: nowService, Tools: registry, ACP: acpCoordinator, Clock: clock,
-		Social: socialStore, Self: selfService, Channel: channel,
+		Social: socialStore, Self: selfService, Channel: channel, WorkspaceRoot: filepath.Join(config.DataDir, "acp-workspace"),
 		closers: []interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}},
 	}, nil
 }

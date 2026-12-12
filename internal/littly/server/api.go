@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -74,6 +75,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v3/acp/tasks", a.withAuth(a.handleACPTasks))
 	mux.HandleFunc("POST /v3/acp/tasks", a.withAuth(a.handleSubmitACP))
 	mux.HandleFunc("POST /v3/acp/tasks/run", a.withAuth(a.handleRunACP))
+	mux.HandleFunc("GET /v3/acp/artifact", a.withAuth(a.handleACPArtifact))
 	mux.HandleFunc("POST /v3/acp/tasks/approve", a.withAuth(a.handleApproveACP))
 	mux.HandleFunc("POST /v3/acp/tasks/step", a.withAuth(a.handleStepACP))
 	mux.HandleFunc("POST /v3/life/tick", a.withAuth(a.handleLifeTick))
@@ -472,6 +474,39 @@ func (a *API) handleRunACP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"task": contract, "result": result})
+}
+
+func (a *API) handleACPArtifact(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if taskID == "" {
+		writeError(w, http.StatusBadRequest, "task_id is required")
+		return
+	}
+	contract, found, err := a.runtime.Events.WorkContract(r.Context(), taskID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found || strings.TrimSpace(contract.OutputArtifact) == "" {
+		writeError(w, http.StatusNotFound, "artifact not found")
+		return
+	}
+	path, err := acp.ResolveWorkspacePath(a.runtime.WorkspaceRoot, contract.OutputArtifact)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "artifact escapes workspace")
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "artifact is not available yet")
+		return
+	}
+	truncated := false
+	if len(raw) > 64*1024 {
+		raw = raw[:64*1024]
+		truncated = true
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task_id": taskID, "artifact": contract.OutputArtifact, "content": string(raw), "truncated": truncated})
 }
 
 func (a *API) handleSubmitACP(w http.ResponseWriter, r *http.Request) {

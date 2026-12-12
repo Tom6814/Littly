@@ -407,3 +407,65 @@ func TestAPIInboundWebhookRequiresFreshSignatureAndIsIdempotent(t *testing.T) {
 		t.Fatalf("idempotent webhook caused duplicate model calls: %d", model.CallCount())
 	}
 }
+
+func TestAPIACPArtifactRequiresAuthAndReturnsWorkspaceContent(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"artifact_content":"可见的整理结果","evidence":"drafted"}`)
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	server := httptest.NewServer(NewAPI(runtime, model, "secret").Handler())
+	defer server.Close()
+	post := func(path, body string) *http.Response {
+		req, err := http.NewRequest(http.MethodPost, server.URL+path, bytes.NewReader([]byte(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer secret")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	resp := post("/v3/acp/tasks", `{"goal":"整理笔记","output_artifact":"nested/notes.md","done_when":["artifact exists"],"budget_tokens":1000,"max_steps":2,"risk":"sandbox","idempotency_key":"api-acp-artifact"}`)
+	var submitted struct {
+		ID string `json:"id"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&submitted) != nil {
+		t.Fatalf("submit status=%d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	resp = post("/v3/acp/tasks/run", `{"task_id":"`+submitted.ID+`"}`)
+	var ran struct {
+		Task struct {
+			Status string `json:"status"`
+		} `json:"task"`
+		Error string `json:"error"`
+	}
+	decodeErr := json.NewDecoder(resp.Body).Decode(&ran)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || decodeErr != nil || ran.Task.Status != "succeeded" {
+		t.Fatalf("run status=%d decode=%v body=%+v", resp.StatusCode, decodeErr, ran)
+	}
+	resp, err := http.Get(server.URL + "/v3/acp/artifact?task_id=" + submitted.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated artifact status=%d", resp.StatusCode)
+	}
+	req, _ := http.NewRequest(http.MethodGet, server.URL+"/v3/acp/artifact?task_id="+submitted.ID, nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var artifact struct {
+		Artifact string `json:"artifact"`
+		Content  string `json:"content"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&artifact) != nil || artifact.Artifact != "nested/notes.md" || !strings.Contains(artifact.Content, "可见的整理结果") {
+		t.Fatalf("artifact response wrong: status=%d body=%+v", resp.StatusCode, artifact)
+	}
+}

@@ -329,6 +329,20 @@ async function refreshACPTasks() {
         });
         row.appendChild(run);
       }
+      if (task.status === 'succeeded' && task.output_artifact) {
+        const view = document.createElement('button');
+        view.className = 'secondary';
+        view.textContent = '查看产物';
+        view.addEventListener('click', async () => {
+          try {
+            const artifact = await api('/v3/acp/artifact?task_id=' + encodeURIComponent(task.id));
+            const detail = document.createElement('pre');
+            detail.textContent = artifact.content || '';
+            row.appendChild(detail);
+          } catch (err) { setStatus('acpStatus', friendlyError(err), true); }
+        });
+        row.appendChild(view);
+      }
       list.appendChild(row);
     });
     if (!(data.tasks || []).length) list.textContent = '还没有长程任务。';
