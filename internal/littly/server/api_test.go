@@ -17,6 +17,7 @@ import (
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/felinics/memoh/internal/littly/social"
 	"github.com/felinics/memoh/internal/littly/store"
 )
 
@@ -405,6 +406,14 @@ func TestAPIInboundWebhookRequiresFreshSignatureAndIsIdempotent(t *testing.T) {
 	_ = resp.Body.Close()
 	if model.CallCount() != 1 {
 		t.Fatalf("idempotent webhook caused duplicate model calls: %d", model.CallCount())
+	}
+	people, err := runtime.Social.People(context.Background(), "littly", 10)
+	if err != nil || len(people) != 1 || people[0].Tier != social.TierStranger {
+		t.Fatalf("webhook stranger was not bootstrapped as a social person: %+v err=%v", people, err)
+	}
+	accounts, err := runtime.Social.AccountsForPerson(context.Background(), "littly", people[0].ID)
+	if err != nil || len(accounts) != 1 || accounts[0].Verified {
+		t.Fatalf("stranger account binding wrong: %+v err=%v", accounts, err)
 	}
 }
 

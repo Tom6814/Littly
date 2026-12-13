@@ -170,7 +170,8 @@ Conversation turn MUST 区分以下状态：
 - 一个 Person MAY 绑定多个 channel account；
 - 一个 channel account MUST 在验证后唯一绑定到一个 Person；
 - 绑定、解绑、合并 MUST 有审计记录；
-- 群聊参与者解析 MUST 保留 speaker identity，不得把所有群消息压缩成单一人称。
+- 群聊参与者解析 MUST 保留 speaker identity，不得把所有群消息压缩成单一人称；
+- 未验证外部身份首次真实出现时 MAY 自动 bootstrap 为 stable stranger Person + unverified account edge，使社会关系能自然积累；该 bootstrap 只表示“这个稳定外部身份存在过”，MUST NOT 伪装成已验证自然人合并。
 
 ### §5.5 关系认识是证据图谱，不是权限表
 

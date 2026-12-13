@@ -455,9 +455,27 @@ func (a *API) resolvePersonID(r *http.Request, channel, externalOrPersonID strin
 		return account.PersonID
 	}
 	// Unverified channel identities are stable strangers, never silent person
-	// impersonation. Binding is the only path that may collapse an external id
-	// into a natural person because that collapse controls memory audience.
-	return stableAPIID("external", channel+"\x00"+externalOrPersonID)
+	// impersonation. Still, a stranger is a real somebody in her social world:
+	// bootstrap a minimal Person and unverified account edge so later evidence
+	// can accumulate. Verified rebinding remains the only path that collapses
+	// this external id into another natural person.
+	personID := stableAPIID("external", channel+"\x00"+externalOrPersonID)
+	now := a.runtime.Clock.Now()
+	if _, found, err := a.runtime.Social.Person(r.Context(), "littly", personID); err == nil && !found {
+		_ = a.runtime.Social.PutPerson(r.Context(), social.Person{
+			ID: personID, InstanceID: "littly", DisplayName: externalOrPersonID, Tier: social.TierStranger,
+			CreatedAt: now, UpdatedAt: now,
+		})
+	}
+	accountID := stableAPIID("account", channel+"\x00"+externalOrPersonID)
+	if _, found, err := a.runtime.Social.AccountByExternal(r.Context(), "littly", channel, externalOrPersonID); err == nil && !found {
+		_ = a.runtime.Social.BindAccount(r.Context(), social.ChannelAccount{
+			ID: accountID, InstanceID: "littly", PersonID: personID, Channel: channel,
+			ExternalID: externalOrPersonID, Verified: false, CreatedAt: now, UpdatedAt: now,
+		})
+	}
+	return personID
+
 }
 
 type acpTaskAPIRequest struct {
