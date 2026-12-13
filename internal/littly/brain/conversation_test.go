@@ -1,0 +1,323 @@
+package brain
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/store"
+	"github.com/felinics/memoh/internal/littly/tools"
+)
+
+func openConversationStore(t *testing.T) *store.SQLiteEventStore {
+	t.Helper()
+	eventStore, err := store.OpenSQLiteEventStore(filepath.Join(t.TempDir(), "littly.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = eventStore.Close() })
+	return eventStore
+}
+
+func testClock() *kernel.VirtualClock {
+	return kernel.NewVirtualClock(time.Date(2026, 3, 8, 20, 0, 0, 0, time.UTC))
+}
+
+func incoming(key, content string) IncomingMessage {
+	return IncomingMessage{
+		RequestKey: key, PersonID: "littly", ConversationID: "conv-a",
+		ConversationType: "private", Channel: "test", ActorID: "person-a", PeerID: "person-a",
+		Content: content,
+	}
+}
+
+func newConversationService(eventStore store.EventStore, model ChatModel, channel Channel, clock kernel.Clock, toolExec ToolExecutor, specs []tools.Spec) *ConversationService {
+	return NewConversationService(
+		eventStore, model, PromptBuilder{}, memory.NewLexicalRecaller(eventStore), toolExec, nil, specs, channel, clock,
+		ConversationConfig{
+			InstanceID: "littly",
+			Identity: StaticIdentity{
+				Name: "Littly", Nature: "一个连续存在的数字人",
+				Values: []string{"珍惜真实的关系"}, Expression: []string{"说话自然、简短"},
+			},
+			MaxContextChars: 12000,
+		},
+	)
+}
+
+func TestConversationFastPathRecordsAssistantAndDeliverySeparately(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	model := &FakeChatModel{}
+	model.QueueText("我在，慢慢说。")
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliverySent, ExternalID: "platform-1"}}}
+	service := newConversationService(eventStore, model, channel, testClock(), nil, nil)
+
+	result, err := service.HandleMessage(ctx, incoming("req-1", "你在吗？"))
+	if err != nil {
+		t.Fatalf("handle message: %v", err)
+	}
+	if result.Turn.Status != store.TurnCompleted {
+		t.Fatalf("turn not completed: %+v", result.Turn)
+	}
+	if result.Turn.DeliveryState != store.DeliverySent {
+		t.Fatalf("delivery not recorded separately as sent: %+v", result.Turn)
+	}
+	if result.AssistantEvent.ID == "" || result.AssistantEvent.Role != "assistant" {
+		t.Fatalf("assistant event missing: %+v", result.AssistantEvent)
+	}
+	if result.AssistantEvent.TurnID != result.Turn.TurnID || result.AssistantEvent.CorrelationID == "" {
+		t.Fatalf("assistant event lacks traceability: %+v", result.AssistantEvent)
+	}
+	if len(channel.Sent) != 1 || channel.Sent[0].DeliveryID != "delivery_"+result.Turn.TurnID {
+		t.Fatalf("outbound delivery was not stable/idempotent: %+v", channel.Sent)
+	}
+	if model.CallCount() != 1 {
+		t.Fatalf("model called %d times", model.CallCount())
+	}
+	if got := model.Requests[0].Metadata["correlation_id"]; got == "" {
+		t.Fatal("model invocation lacks correlation metadata")
+	}
+	userCount := 0
+	for _, message := range model.Requests[0].Messages {
+		if message.Role == "user" && strings.Contains(message.Content, "你在吗") {
+			userCount++
+		}
+	}
+	if userCount != 1 {
+		t.Fatalf("current user message appeared %d times", userCount)
+	}
+}
+
+func TestConversationSameRequestKeyDoesNotDuplicateModelEventOrDelivery(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	model := &FakeChatModel{}
+	model.QueueText("我记得这件事。")
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliverySent}}}
+	service := newConversationService(eventStore, model, channel, testClock(), nil, nil)
+	input := incoming("req-repeat", "别重复处理我")
+
+	first, err := service.HandleMessage(ctx, input)
+	if err != nil {
+		t.Fatalf("first handle: %v", err)
+	}
+	second, err := service.HandleMessage(ctx, input)
+	if err != nil {
+		t.Fatalf("retry handle: %v", err)
+	}
+	if !second.Duplicate || second.Turn.TurnID != first.Turn.TurnID {
+		t.Fatalf("retry did not reuse existing turn: first=%+v second=%+v", first.Turn, second.Turn)
+	}
+	if model.CallCount() != 1 || len(channel.Sent) != 1 {
+		t.Fatalf("retry duplicated work: model=%d sends=%d", model.CallCount(), len(channel.Sent))
+	}
+	events, err := eventStore.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", ConversationID: "conv-a"})
+	if err != nil {
+		t.Fatalf("query events: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected exactly request+assistant events, got %d: %+v", len(events), events)
+	}
+}
+
+func TestConversationModelFailureLeavesNoAssistantMemory(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	model := &FakeChatModel{}
+	model.Queue(ChatResponse{}, errors.New("provider exploded"))
+	channel := &FakeChannel{}
+	service := newConversationService(eventStore, model, channel, testClock(), nil, nil)
+
+	_, err := service.HandleMessage(ctx, incoming("req-fail", "这次会失败"))
+	if err == nil {
+		t.Fatal("expected model error")
+	}
+	turn, found, err := eventStore.Turn(ctx, inputTurnID(incoming("req-fail", "")))
+	if err != nil || !found {
+		t.Fatalf("turn missing: found=%v err=%v", found, err)
+	}
+	if turn.Status != store.TurnFailed || turn.FailureClass != store.FailureModel {
+		t.Fatalf("failure lifecycle wrong: %+v", turn)
+	}
+	assistantEvents, err := eventStore.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", Roles: []string{"assistant"}})
+	if err != nil {
+		t.Fatalf("query assistant events: %v", err)
+	}
+	if len(assistantEvents) != 0 {
+		t.Fatalf("failed turn invented assistant memory: %+v", assistantEvents)
+	}
+	if len(channel.Sent) != 0 {
+		t.Fatalf("failed turn attempted delivery: %+v", channel.Sent)
+	}
+}
+
+func TestConversationEmptyModelAnswerIsValidNoReply(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	model := &FakeChatModel{}
+	model.QueueText("")
+	channel := &FakeChannel{}
+	service := newConversationService(eventStore, model, channel, testClock(), nil, nil)
+	result, err := service.HandleMessage(ctx, incoming("req-silent", "……"))
+	if err != nil {
+		t.Fatalf("no-reply should not be an error: %v", err)
+	}
+	if result.Turn.Status != store.TurnNoReply {
+		t.Fatalf("expected no_reply, got %+v", result.Turn)
+	}
+	if len(channel.Sent) != 0 {
+		t.Fatalf("silent turn sent a message: %+v", channel.Sent)
+	}
+}
+
+func TestConversationToolResultContinuesAndIsRecordedAsPrivateFact(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	model := &FakeChatModel{}
+	model.Queue(ChatResponse{Message: Message{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "call-1", Name: "lookup", Arguments: json.RawMessage(`{"q":"雨"}`)}}}}, nil)
+	model.QueueText("查到了，明天可能会下雨。")
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliverySent}}}
+	registry := tools.NewRegistry()
+	spec := tools.Spec{
+		Name: "lookup", Description: "查找一条简短事实", Parameters: json.RawMessage(`{"type":"object"}`),
+		Risk: tools.RiskRead, SideEffect: tools.SideEffectRead,
+	}
+	if err := registry.Register(spec); err != nil {
+		t.Fatalf("register tool: %v", err)
+	}
+	calls := 0
+	executor := tools.NewGuardedExecutor(registry, func(ctx context.Context, call tools.Call) (tools.Result, error) {
+		calls++
+		return tools.Result{OK: true, Content: "预报说明天有雨"}, nil
+	}, nil, testClock())
+	service := newConversationService(eventStore, model, channel, testClock(), executor, registry.Specs())
+
+	result, err := service.HandleMessage(ctx, incoming("req-tool", "明天会下雨吗"))
+	if err != nil {
+		t.Fatalf("handle tool turn: %v", err)
+	}
+	if result.Turn.Status != store.TurnCompleted || calls != 1 {
+		t.Fatalf("tool turn wrong: result=%+v calls=%d", result.Turn, calls)
+	}
+	toolEvents, err := eventStore.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", Kinds: []string{store.EventKindToolResult}})
+	if err != nil {
+		t.Fatalf("query tool events: %v", err)
+	}
+	if len(toolEvents) != 1 || toolEvents[0].AudienceScope != store.AudienceAgentPrivate {
+		t.Fatalf("tool fact missing or not private: %+v", toolEvents)
+	}
+	if model.CallCount() != 2 {
+		t.Fatalf("expected tool continuation model call, got %d", model.CallCount())
+	}
+}
+
+func TestOutboxRetriesUndeliveredTurnOnceWithoutDuplicatingAfterReceipt(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	clock := testClock()
+	now := clock.Now()
+	assistant := store.SourceEvent{
+		ID: "assistant-outbox", PersonID: "littly", ConversationID: "conv-a", ConversationType: "private",
+		Channel: "test", ActorID: "littly", PeerID: "person-a", AudienceScope: store.AudienceDyadPrivate,
+		AudiencePeopleIDs: []string{"person-a"}, Role: "assistant", Kind: store.EventKindMessage,
+		Content: "补发这句话", OccurredAt: now, RecordedAt: now, TurnID: "turn-outbox",
+	}
+	if _, err := eventStore.AppendEvents(ctx, assistant); err != nil {
+		t.Fatalf("append assistant: %v", err)
+	}
+	finished := now
+	turn := store.ConversationTurn{
+		TurnID: "turn-outbox", PersonID: "littly", ConversationID: "conv-a", Channel: "test",
+		RequestEventID: "request-outbox", AssistantEventID: assistant.ID, Status: store.TurnCompleted,
+		StartedAt: now, FinishedAt: &finished, DeliveryState: store.DeliveryNotAttempted,
+	}
+	if err := eventStore.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutTurn(turn) }); err != nil {
+		t.Fatalf("put turn: %v", err)
+	}
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliverySent}}}
+	outbox := NewOutbox(eventStore, channel, clock)
+	delivered, err := outbox.DeliverPending(ctx, "littly", 10)
+	if err != nil {
+		t.Fatalf("deliver pending: %v", err)
+	}
+	if delivered != 1 || len(channel.Sent) != 1 || channel.Sent[0].DeliveryID != "delivery_turn-outbox" {
+		t.Fatalf("outbox delivery wrong: delivered=%d sent=%+v", delivered, channel.Sent)
+	}
+	delivered, err = outbox.DeliverPending(ctx, "littly", 10)
+	if err != nil {
+		t.Fatalf("second deliver pending: %v", err)
+	}
+	if delivered != 0 || len(channel.Sent) != 1 {
+		t.Fatalf("outbox duplicated delivery after receipt: delivered=%d sent=%+v", delivered, channel.Sent)
+	}
+}
+
+func TestConflictingRequestKeyWritesNeitherEventNorTurn(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	model := &FakeChatModel{}
+	channel := &FakeChannel{}
+	service := newConversationService(eventStore, model, channel, testClock(), nil, nil)
+	input := incoming("req-conflict", "原始内容")
+	event := store.SourceEvent{
+		ID: inputEventID(input), PersonID: "littly", ConversationID: input.ConversationID,
+		ActorID: input.ActorID, PeerID: input.PeerID, ParticipantIDs: []string{input.ActorID},
+		AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{input.ActorID},
+		Role: "user", Kind: store.EventKindMessage, Content: "不同内容",
+		OccurredAt: testClock().Now(), RecordedAt: testClock().Now(), RequestKey: input.RequestKey,
+	}
+	if _, err := eventStore.AppendEvents(ctx, event); err != nil {
+		t.Fatalf("seed conflicting event: %v", err)
+	}
+	if _, err := service.HandleMessage(ctx, input); err == nil {
+		t.Fatal("expected conflict error")
+	}
+	if _, found, err := eventStore.Turn(ctx, inputTurnID(input)); err != nil || found {
+		t.Fatalf("conflicting request created turn: found=%v err=%v", found, err)
+	}
+	if model.CallCount() != 0 || len(channel.Sent) != 0 {
+		t.Fatalf("conflicting request reached model/channel")
+	}
+}
+
+func TestTurnRecoveryMarksOnlyExpiredProcessingTurnsInterrupted(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	clock := testClock()
+	started := clock.Now()
+	for _, turnID := range []string{"old-turn", "fresh-turn"} {
+		turn := store.ConversationTurn{
+			TurnID: turnID, PersonID: "littly", ConversationID: "conv-a", Status: store.TurnProcessing,
+			StartedAt: started, DeliveryState: store.DeliveryNotAttempted,
+		}
+		if turnID == "fresh-turn" {
+			turn.StartedAt = started.Add(90 * time.Second)
+		}
+		if err := eventStore.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutTurn(turn) }); err != nil {
+			t.Fatalf("put turn: %v", err)
+		}
+	}
+	clock.Advance(2 * time.Minute)
+	recovered, err := NewTurnRecovery(eventStore, clock, time.Minute).RecoverInterrupted(ctx, "littly", 10)
+	if err != nil {
+		t.Fatalf("recover interrupted: %v", err)
+	}
+	if recovered != 1 {
+		t.Fatalf("expected one expired turn, recovered %d", recovered)
+	}
+	oldTurn, _, _ := eventStore.Turn(ctx, "old-turn")
+	freshTurn, _, _ := eventStore.Turn(ctx, "fresh-turn")
+	if oldTurn.Status != store.TurnInterrupted || oldTurn.FailureClass != store.FailureCancelled {
+		t.Fatalf("old turn not interrupted correctly: %+v", oldTurn)
+	}
+	if freshTurn.Status != store.TurnProcessing {
+		t.Fatalf("fresh turn was incorrectly interrupted: %+v", freshTurn)
+	}
+}

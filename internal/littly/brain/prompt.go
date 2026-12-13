@@ -116,18 +116,29 @@ func (PromptBuilder) Build(input BuildInput) BuiltPrompt {
 	}
 }
 
-// Messages flattens the prompt into provider-neutral chat messages. Static,
-// semi-static and dynamic context stay in separate system messages so an
-// adapter can cache the stable prefix without inventing additional semantics.
+// Messages flattens the prompt into provider-neutral chat messages. Dynamic
+// present/memory context is injected immediately before the current user input
+// rather than in front of the immutable conversation: long history remains a
+// stable cache prefix, while changing recall/time facts live at the tail where
+// they are also salient (SPEC §9.5).
 func (p BuiltPrompt) Messages() []Message {
 	out := []Message{{Role: RoleSystem, Content: p.StaticSystem}}
 	if strings.TrimSpace(p.SemiStatic) != "" {
 		out = append(out, Message{Role: RoleSystem, Content: p.SemiStatic})
 	}
+	conversation := append([]Message(nil), p.Conversation...)
+	var current *Message
+	if len(conversation) > 0 && conversation[len(conversation)-1].Role == RoleUser {
+		current = &conversation[len(conversation)-1]
+		conversation = conversation[:len(conversation)-1]
+	}
+	out = append(out, conversation...)
 	if context := RenderContextBlocks(p.Blocks); context != "" {
 		out = append(out, Message{Role: RoleSystem, Content: context})
 	}
-	out = append(out, p.Conversation...)
+	if current != nil {
+		out = append(out, *current)
+	}
 	return out
 }
 

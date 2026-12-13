@@ -44,7 +44,7 @@ func TestV3DomainDoesNotImportLegacyMemohCore(t *testing.T) {
 func TestV3DomainDependencyDirection(t *testing.T) {
 	allowed := map[string][]string{
 		"life":   {"internal/littly/kernel", "internal/littly/store", "internal/littly/memory"},
-		"brain":  {"internal/littly/kernel", "internal/littly/store", "internal/littly/memory"},
+		"brain":  {"internal/littly/kernel", "internal/littly/store", "internal/littly/memory", "internal/littly/tools"},
 		"memory": {"internal/littly/kernel", "internal/littly/store"},
 		"tools":  {"internal/littly/kernel", "internal/littly/store"},
 	}
