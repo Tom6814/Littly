@@ -69,10 +69,14 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/events/revise", a.withAuth(a.handleReviseEvent))
 	mux.HandleFunc("GET /v3/debug/trace", a.withAuth(a.handleDebugTrace))
 	mux.HandleFunc("GET /v3/goals", a.withAuth(a.handleGoals))
+	mux.HandleFunc("GET /v3/activities", a.withAuth(a.handleActivities))
+	mux.HandleFunc("GET /v3/self", a.withAuth(a.handleSelf))
 	mux.HandleFunc("POST /v3/goals/status", a.withAuth(a.handleGoalStatus))
 	mux.HandleFunc("POST /v3/workspace", a.withAuth(a.handlePutWorkspace))
+	mux.HandleFunc("GET /v3/workspace", a.withAuth(a.handleWorkspaceItems))
 	mux.HandleFunc("POST /v3/knowledge", a.withAuth(a.handlePutKnowledge))
 	mux.HandleFunc("GET /v3/acp/tasks", a.withAuth(a.handleACPTasks))
+	mux.HandleFunc("GET /v3/acp/detail", a.withAuth(a.handleACPDetail))
 	mux.HandleFunc("POST /v3/acp/tasks", a.withAuth(a.handleSubmitACP))
 	mux.HandleFunc("POST /v3/acp/tasks/run", a.withAuth(a.handleRunACP))
 	mux.HandleFunc("GET /v3/acp/artifact", a.withAuth(a.handleACPArtifact))
@@ -565,6 +569,91 @@ func (a *API) handleStepACP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"task": task, "step": result})
+}
+
+func (a *API) handleWorkspaceItems(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := a.runtime.Persona.WorkspaceItems(r.Context(), persona.WorkspaceQuery{
+		InstanceID: "littly", Kind: r.URL.Query().Get("kind"), Text: r.URL.Query().Get("q"), Limit: limit,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []persona.WorkspaceItem{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (a *API) handleActivities(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	events, err := a.runtime.Events.CurrentEvents(r.Context(), store.EventQuery{
+		PersonID: "littly", Kinds: []string{store.EventKindActivity}, Limit: limit, Ascending: false,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if events == nil {
+		events = []store.SourceEvent{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"activities": events})
+}
+
+func (a *API) handleSelf(w http.ResponseWriter, r *http.Request) {
+	state, err := a.runtime.Self.Current(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	state.PrivateSelf = ""
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (a *API) handleACPDetail(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if taskID == "" {
+		writeError(w, http.StatusBadRequest, "task_id is required")
+		return
+	}
+	contract, found, err := a.runtime.Events.WorkContract(r.Context(), taskID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "acp task not found")
+		return
+	}
+	receipts, err := a.runtime.Events.WorkReceipts(r.Context(), taskID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	activities, err := a.runtime.Events.CurrentEvents(r.Context(), store.EventQuery{
+		PersonID: "littly", Kinds: []string{store.EventKindActivity}, Limit: 200, Ascending: true,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	related := []store.SourceEvent{}
+	for _, event := range activities {
+		if event.Payload["work_unit"] == taskID {
+			related = append(related, event)
+		}
+	}
+	if receipts == nil {
+		receipts = []store.ChangeReceipt{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task": contract, "receipts": receipts, "activities": related})
 }
 
 type knowledgeAPIRequest struct {

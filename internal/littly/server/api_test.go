@@ -469,3 +469,68 @@ func TestAPIACPArtifactRequiresAuthAndReturnsWorkspaceContent(t *testing.T) {
 		t.Fatalf("artifact response wrong: status=%d body=%+v", resp.StatusCode, artifact)
 	}
 }
+
+func TestAPIExposesSelfWorkspaceActivitiesAndACPDetail(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	now := runtime.Clock.Now()
+	if err := runtime.Persona.PutWorkspaceItem(ctx, persona.WorkspaceItem{ID: "note-1", InstanceID: "littly", Kind: persona.WorkspaceNote, Title: "纸条", Body: "别急着下结论", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	contract := store.WorkContract{ID: "acp-detail-test", Kind: "acp_task", Goal: "整理笔记", Status: store.WorkSucceeded, Metadata: map[string]any{"instance_id": "littly", "origin": "self"}, CreatedAt: now, UpdatedAt: now}
+	activity := store.SourceEvent{ID: "acp-detail-activity", PersonID: "littly", ConversationID: "internal", ConversationType: "internal", ActorID: "littly", AudienceScope: store.AudienceAgentPrivate, Role: "system", Kind: store.EventKindActivity, Content: "完成了一件自己想做的长程事：整理笔记", Payload: map[string]any{"work_unit": contract.ID, "terminal": true}, OccurredAt: now, RecordedAt: now}
+	if err := runtime.Events.WithTx(ctx, func(tx store.StoreTx) error {
+		if err := tx.PutWorkContract(contract); err != nil {
+			return err
+		}
+		if err := tx.AppendWorkReceipt(store.ChangeReceipt{ID: "receipt-acp-detail", WorkUnitID: contract.ID, Outcome: store.WorkSucceeded, CreatedAt: now}); err != nil {
+			return err
+		}
+		_, err := tx.AppendEvents(activity)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(NewAPI(runtime, model, "").Handler())
+	defer server.Close()
+	get := func(path string) map[string]any {
+		resp, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status=%d", path, resp.StatusCode)
+		}
+		var decoded map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+			t.Fatal(err)
+		}
+		return decoded
+	}
+	workspace := get("/v3/workspace?kind=note")
+	if len(workspace["items"].([]any)) != 1 {
+		t.Fatalf("workspace payload wrong: %+v", workspace)
+	}
+	activities := get("/v3/activities")
+	if len(activities["activities"].([]any)) != 1 {
+		t.Fatalf("activities payload wrong: %+v", activities)
+	}
+	detail := get("/v3/acp/detail?task_id=acp-detail-test")
+	if len(detail["receipts"].([]any)) != 1 || len(detail["activities"].([]any)) != 1 {
+		t.Fatalf("acp detail wrong: %+v", detail)
+	}
+	resp, err := http.Get(server.URL + "/v3/self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var self map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&self); err != nil {
+		t.Fatal(err)
+	}
+	if private, ok := self["private_self"]; ok && private != "" {
+		t.Fatalf("private self leaked through public self endpoint: %+v", self)
+	}
+}

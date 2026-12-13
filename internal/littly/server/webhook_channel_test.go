@@ -19,9 +19,11 @@ import (
 func TestWebhookChannelPostsSignedOutboundMessage(t *testing.T) {
 	var body []byte
 	var signature string
+	var timestamp string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ = io.ReadAll(r.Body)
 		signature = r.Header.Get("x-littly-signature")
+		timestamp = r.Header.Get("x-littly-timestamp")
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
@@ -34,8 +36,11 @@ func TestWebhookChannelPostsSignedOutboundMessage(t *testing.T) {
 	if err != nil || receipt.State != brain.ChannelDeliverySent {
 		t.Fatalf("send receipt=%+v err=%v", receipt, err)
 	}
+	if timestamp == "" {
+		t.Fatal("webhook timestamp missing")
+	}
 	mac := hmac.New(sha256.New, []byte("secret"))
-	_, _ = mac.Write(body)
+	_, _ = mac.Write([]byte(timestamp + "." + string(body)))
 	if signature != "sha256="+hex.EncodeToString(mac.Sum(nil)) {
 		t.Fatalf("bad signature %q", signature)
 	}

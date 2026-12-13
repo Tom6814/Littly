@@ -41,7 +41,7 @@ func ExtractSelfInitiatives(text string) []InitiativeCandidate {
 		if containsAny(segment, otherServiceMarkers) {
 			continue
 		}
-		candidate := trimInitiative(segment)
+		candidate := NormalizeSelfInitiativeText(segment)
 		if candidate != "" && !seen[candidate] {
 			seen[candidate] = true
 			out = append(out, InitiativeCandidate{Text: candidate})
@@ -66,6 +66,20 @@ func trimInitiative(text string) string {
 		text = string(runes[:100])
 	}
 	return text
+}
+
+// NormalizeSelfInitiativeText validates and normalizes a first-person project
+// candidate. It deliberately excludes care/service promises ("帮你", "提醒你"):
+// those are social commitments and must not masquerade as autonomous projects.
+func NormalizeSelfInitiativeText(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" || !containsAny(text, initiativeMarkers) || !containsAny(text, initiativeActionMarkers) {
+		return ""
+	}
+	if containsAny(text, otherServiceMarkers) {
+		return ""
+	}
+	return trimInitiative(text)
 }
 
 func SelfInitiativeGoalID(sourceEventID, text string) string {

@@ -11,6 +11,7 @@ import (
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/store"
 )
 
@@ -219,5 +220,49 @@ func TestDreamRunnerReplayAfterPartialWriteDoesNotDuplicateDeterministicArtifact
 	whispers, err := eventStore.CurrentEvents(ctx, store.EventQuery{Kinds: []string{store.EventKindWhisper}, Limit: 10})
 	if err != nil || len(whispers) != 1 {
 		t.Fatalf("replay duplicated whisper: %+v err=%v", whispers, err)
+	}
+}
+
+func TestDreamRunnerCreatesOnlyEvidenceBackedSelfInitiatives(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	projections := openDreamProjections(t)
+	personaStore, err := persona.OpenSQLiteStore(filepath.Join(t.TempDir(), "persona.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = personaStore.Close() })
+	model := &brain.FakeChatModel{}
+	output := `{"memories":[],"initiatives":[
+		{"text":"我想整理自己的读书笔记","source_event_ids":["dream-a1"]},
+		{"text":"我想帮你整理读书笔记","source_event_ids":["dream-a1"]},
+		{"text":"我想研究星星","source_event_ids":["missing"]}
+	],"diary":"","whisper":""}`
+	model.QueueText(output)
+	runner := NewDreamRunner(eventStore, projections, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC)))
+	runner.SetPersonaStore(personaStore)
+	result, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-initiatives"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.InitiativeIDs) != 1 {
+		t.Fatalf("invalid initiatives were not rejected: %+v", result.InitiativeIDs)
+	}
+	goal, found, err := personaStore.Goal(ctx, result.InitiativeIDs[0])
+	if err != nil || !found || goal.Kind != "self_project" || goal.SourceEventID != "dream-a1" {
+		t.Fatalf("evidence-backed self project missing: %+v found=%v err=%v", goal, found, err)
+	}
+	model.QueueText(output)
+	replay, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-initiatives-replay"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replay.InitiativeIDs) != 0 {
+		t.Fatalf("same initiative duplicated across dream batches: %+v", replay.InitiativeIDs)
+	}
+	goals, err := personaStore.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Limit: 10})
+	if err != nil || len(goals) != 1 {
+		t.Fatalf("self project duplicated: %+v err=%v", goals, err)
 	}
 }

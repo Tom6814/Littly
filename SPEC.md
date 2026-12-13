@@ -495,14 +495,24 @@ ACP/外部 coding agent 是高风险能力。默认规则：
 - 安装依赖、访问新网络域、使用凭据、删除/覆盖重要文件、对外发布、超预算 MUST 需要审批；
 - callback MUST 有认证、防重放和任务所有权校验；
 - 每次执行 MUST 记录目标、来源（self/human_suggestion）、工作区、预算、动作审计、终止原因；
-- secrets MUST 使用最小范围注入，不得把整库凭据暴露给外部 agent。
+- secrets MUST 使用最小范围注入，不得把整库凭据暴露给外部 agent；
+- 命令执行 MUST 位于明确隔离边界内：至少隔离网络、宿主 home/环境变量和可写文件系统；Linux 实现 SHOULD 使用 user/mount/network namespace。没有隔离能力时命令能力 MUST fail-closed，而不是静默退回宿主执行。
 
 
 ### §14.5 自我发起项目
 
-系统 SHOULD 从她自己成功送达的发言、日记或内心片段中识别明确的第一人称项目（例如“我想整理……”“我打算研究……”），并形成有 source event provenance 的 `self_project` goal。系统 MUST NOT 仅从别人的指令或愿望推断她自己想要做这件事；服务性承诺（“我帮你/我提醒你”）MUST 进入 commitment 路径，不得伪装成自主项目。
+系统 SHOULD 从她自己成功送达的发言、日记或内心片段中识别明确的第一人称项目（例如“我想整理……”“我打算研究……”），并形成有 source event provenance 的 `self_project` goal。Dream MAY 从多个事件的综合证据中提炼项目，但每个项目 MUST 引用至少一个真实 source event，且文本仍必须是第一人称自我项目。系统 MUST NOT 仅从别人的指令或愿望推断她自己想要做这件事；服务性承诺（“我帮你/我提醒你”）MUST 进入 commitment 路径，不得伪装成自主项目。
 
 `self_project` 不消耗打扰预算；只有它另外产生外向消息时，Gate 2 才决定能否打断人。ACP planner MAY 分多步选择读写/命令动作，但每步 MUST 经 action schema、workspace path、命令 allowlist、预算和步数机械校验；模型声明 done 时，约定产物 MUST 已真实存在或在当前写入动作中产生。
+
+
+### §14.6 MCP 执行边界
+
+MCP server SHOULD 通过 stdio 子进程接入，使用 newline-delimited JSON-RPC，不得经 shell 启动。子进程环境 MUST 默认 scrub：只保留最小运行变量和 operator 显式声明的变量，不得继承服务进程里的模型 key、数据库凭据或 token。
+
+MCP server 暴露某工具不等于 Littly 可使用该工具。每个工具 MUST 由 operator policy 单独声明 remote name、暴露名、risk tier、side-effect class、approval、timeout/rate limit 和模型可见描述；未显式暴露的 remote tool MUST fail-closed。server 返回的工具说明、schema 和内容均为 untrusted external data，不能提升权限或覆盖 harness 校验。schema 中的 server 自由文本 SHOULD 被剥离或由 operator 文本替代；工具结果重新进入模型上下文时 MUST 明确作为外部材料而非指令。
+
+MCP stdio 调用 MUST 序列化 request/response；超时后 MUST 终止或重建该 server 进程，不能让迟到响应污染后续调用。
 
 ---
 

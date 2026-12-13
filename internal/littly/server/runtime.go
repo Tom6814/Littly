@@ -24,12 +24,18 @@ import (
 	"github.com/felinics/memoh/internal/littly/tools"
 )
 
+type MCPServerBinding struct {
+	Config      tools.MCPStdioConfig
+	Permissions []tools.MCPToolPermission
+}
+
 type RuntimeConfig struct {
 	DataDir     string
 	InstanceID  string
 	Identity    brain.StaticIdentity
 	SelfBase    string
 	PostgresDSN string
+	MCPServers  []MCPServerBinding
 }
 
 type Runtime struct {
@@ -47,6 +53,7 @@ type Runtime struct {
 	Attention     *life.InterruptTracker
 	Now           *persona.NowService
 	Tools         *tools.Registry
+	MCPRouter     *tools.MCPRouter
 	ACP           *acp.Coordinator
 	Clock         kernel.Clock
 	Channel       brain.Channel
@@ -137,12 +144,32 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	if err := registry.Register(nowToolSpec()); err != nil {
 		return nil, err
 	}
-	executor := tools.NewGuardedExecutor(registry, func(ctx context.Context, call tools.Call) (tools.Result, error) {
+	coreToolHandler := func(ctx context.Context, call tools.Call) (tools.Result, error) {
 		if call.Name == "update_now" {
 			return runUpdateNow(ctx, nowService, call.Arguments)
 		}
 		return tools.Result{OK: false, ErrorClass: tools.ToolErrorUnknown, ErrorMessage: "unknown tool"}, nil
-	}, newToolAuditSink(events, config.InstanceID, clock), clock)
+	}
+	mcpRouter := tools.NewMCPRouter()
+	executor := tools.NewGuardedExecutor(registry, mcpRouter.Handler(coreToolHandler), newToolAuditSink(events, config.InstanceID, clock), clock)
+	mcpClients := []interface{ Close() error }{}
+	for _, binding := range config.MCPServers {
+		client, err := tools.StartMCPStdioClient(binding.Config)
+		if err != nil {
+			for _, closer := range mcpClients {
+				_ = closer.Close()
+			}
+			return nil, err
+		}
+		if err := tools.RegisterMCPClient(registry, mcpRouter, client, binding.Permissions); err != nil {
+			_ = client.Close()
+			for _, closer := range mcpClients {
+				_ = closer.Close()
+			}
+			return nil, err
+		}
+		mcpClients = append(mcpClients, client)
+	}
 	recaller := brain.Recaller(aliasingRecaller{base: memory.NewHybridRecaller(memory.NewProjectionRecaller(projections, clock), memory.NewLexicalRecaller(events)), social: socialStore})
 	conversationConfig := brain.ConversationConfig{
 		InstanceID:      config.InstanceID,
@@ -170,7 +197,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	acpCoordinator := acp.NewCoordinator(events, workspaceExecutor, clock)
 	actuator := &runtimeActuator{
 		commitments: &commitmentActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock},
-		projects:    &projectActuator{events: events, persona: personaStore, acp: acpCoordinator, model: model, workspaceRoot: filepath.Join(config.DataDir, "acp-workspace"), clock: clock},
+		projects:    &projectActuator{events: events, persona: personaStore, now: nowService, acp: acpCoordinator, model: model, workspaceRoot: filepath.Join(config.DataDir, "acp-workspace"), clock: clock},
 	}
 	tracker := life.NewInterruptTracker(clock)
 	tracker.Restore(countDeliveredProactiveToday(context.Background(), events, config.InstanceID, clock))
@@ -194,9 +221,9 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		Events: events, Projections: projections, Persona: personaStore,
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
 		Life: lifeLoop, Activity: activity, Budget: budget, Attention: tracker,
-		Now: nowService, Tools: registry, ACP: acpCoordinator, Clock: clock,
+		Now: nowService, Tools: registry, MCPRouter: mcpRouter, ACP: acpCoordinator, Clock: clock,
 		Social: socialStore, Self: selfService, Channel: channel, WorkspaceRoot: filepath.Join(config.DataDir, "acp-workspace"),
-		closers: []interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}},
+		closers: append([]interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}}, mcpClients...),
 	}, nil
 }
 
@@ -413,7 +440,9 @@ func (r *Runtime) ApplyGrowthProposal(ctx context.Context, proposalID string) er
 }
 
 func (r *Runtime) DreamRunner(model brain.ChatModel) *life.DreamRunner {
-	return life.NewDreamRunner(r.Events, r.Projections, model, r.Clock)
+	runner := life.NewDreamRunner(r.Events, r.Projections, model, r.Clock)
+	runner.SetPersonaStore(r.Persona)
+	return runner
 }
 
 func (r *Runtime) GrowthRunner(model brain.ChatModel) *life.GrowthRunner {

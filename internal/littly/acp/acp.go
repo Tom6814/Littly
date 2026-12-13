@@ -222,6 +222,7 @@ func (c *Coordinator) Step(ctx context.Context, taskID string, action Action) (s
 			result.Tokens += plannerTokens
 		}
 	}
+	appendStepObservation(contract.Metadata, action, result, execErr)
 	now := c.clock.Now()
 	contract.UpdatedAt = now
 	contract.Metadata["tokens_used"] = metadataInt64(contract.Metadata, "tokens_used") + result.Tokens
@@ -259,10 +260,47 @@ func (c *Coordinator) Step(ctx context.Context, taskID string, action Action) (s
 		return contract, result, nil
 	}
 	contract.Status = store.WorkRunning
-	if err := c.events.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutWorkContract(contract) }); err != nil {
+	if err := c.events.WithTx(ctx, func(tx store.StoreTx) error {
+		if err := tx.PutWorkContract(contract); err != nil {
+			return err
+		}
+		_, err := tx.AppendEvents(acpActivityEvent(contract, result, "", false))
+		return err
+	}); err != nil {
 		return contract, result, err
 	}
 	return contract, result, nil
+}
+
+func appendStepObservation(metadata map[string]any, action Action, result StepResult, execErr error) {
+	if metadata == nil {
+		return
+	}
+	evidence := result.Evidence
+	if execErr != nil {
+		if evidence != "" {
+			evidence += "; "
+		}
+		evidence += execErr.Error()
+	}
+	record := map[string]any{
+		"action": action.Kind, "target": action.Target, "artifact_ref": result.ArtifactRef,
+		"done": result.Done, "evidence": compactAuditText(evidence, 500),
+	}
+	log, _ := metadata["steps_log"].([]map[string]any)
+	if raw, ok := metadata["steps_log"].([]any); ok {
+		log = nil
+		for _, item := range raw {
+			if typed, ok := item.(map[string]any); ok {
+				log = append(log, typed)
+			}
+		}
+	}
+	log = append(log, record)
+	if len(log) > 6 {
+		log = append([]map[string]any{}, log[len(log)-6:]...)
+	}
+	metadata["steps_log"] = log
 }
 
 func (c *Coordinator) finish(ctx context.Context, contract store.WorkContract, result StepResult, failure string, verification []string) error {
@@ -271,19 +309,77 @@ func (c *Coordinator) finish(ctx context.Context, contract store.WorkContract, r
 	if contract.CompletedAt == nil && (contract.Status == store.WorkSucceeded || contract.Status == store.WorkFailed) {
 		contract.CompletedAt = &now
 	}
+	evidenceSum := sha256.Sum256([]byte(result.Evidence))
 	receipt := store.ChangeReceipt{
 		ID:         "receipt_" + contract.ID + "_" + fmt.Sprint(metadataInt(contract.Metadata, "steps")),
 		WorkUnitID: contract.ID, CorrelationID: contract.CorrelationID, ContextSources: contract.Inputs,
 		PolicyVersion: "acp-risk-v1", ArtifactRef: result.ArtifactRef, RollbackPoint: result.Rollback,
 		CostTokens: result.Tokens, Outcome: contract.Status, FailureReason: failure,
-		Verification: map[string]any{"checks": verification, "evidence": result.Evidence}, CreatedAt: now,
+		Verification: map[string]any{"checks": verification, "evidence_sha256": hex.EncodeToString(evidenceSum[:]), "evidence_bytes": len(result.Evidence)}, CreatedAt: now,
 	}
 	return c.events.WithTx(ctx, func(tx store.StoreTx) error {
 		if err := tx.PutWorkContract(contract); err != nil {
 			return err
 		}
-		return tx.AppendWorkReceipt(receipt)
+		if err := tx.AppendWorkReceipt(receipt); err != nil {
+			return err
+		}
+		_, err := tx.AppendEvents(acpActivityEvent(contract, result, failure, true))
+		return err
 	})
+}
+
+// acpActivityEvent turns execution into an append-only life fact. The event is
+// deliberately coarse: evidence content stays in the workspace/receipt, while
+// the fact that she attempted, progressed, completed or failed enters the same
+// history Dream can later remember. Receipts likewise carry evidence hashes,
+// not raw private/external evidence text.
+func acpActivityEvent(contract store.WorkContract, result StepResult, failure string, terminal bool) store.SourceEvent {
+	instance, _ := contract.Metadata["instance_id"].(string)
+	if instance == "" {
+		instance = "littly"
+	}
+	step := metadataInt(contract.Metadata, "steps")
+	status := "推进了"
+	if terminal {
+		if failure == "" {
+			status = "完成了"
+		} else {
+			status = "没有完成"
+		}
+	}
+	noun := "一件自己想做的长程事"
+	if origin, _ := contract.Metadata["origin"].(string); origin == "human_suggestion" {
+		noun = "一件被建议的长程事"
+	}
+	content := fmt.Sprintf("%s%s：%s", status, noun, compactAuditText(contract.Goal, 90))
+	id := fmt.Sprintf("evt_%s_step_%d", contract.ID, step)
+	sum := sha256.Sum256([]byte(result.Evidence))
+	now := contract.UpdatedAt
+	if now.IsZero() {
+		now = contract.CreatedAt
+	}
+	return store.SourceEvent{
+		ID: id, PersonID: instance, ConversationID: "internal", ConversationType: "internal",
+		ActorID: instance, AudienceScope: store.AudienceAgentPrivate, Role: "system", Kind: store.EventKindActivity,
+		Content: content,
+		Payload: map[string]any{
+			"work_unit": contract.ID, "step": step, "terminal": terminal,
+			"artifact_ref": result.ArtifactRef, "rollback": result.Rollback,
+			"tokens": result.Tokens, "failure": failure, "evidence_sha256": hex.EncodeToString(sum[:]),
+			"origin": contract.Metadata["origin"], "source_goal_id": contract.Metadata["source_goal_id"],
+		},
+		OccurredAt: now, RecordedAt: now, CorrelationID: contract.CorrelationID,
+	}
+}
+
+func compactAuditText(text string, maxRunes int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	runes := []rune(text)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
+	}
+	return text
 }
 
 func metadataBool(metadata map[string]any, key string) bool {

@@ -207,6 +207,10 @@ type Result struct {
 	Data         map[string]any `json:"data,omitempty"`
 	ErrorClass   string         `json:"error_class,omitempty"`
 	ErrorMessage string         `json:"error_message,omitempty"`
+	// Untrusted marks content originating outside the runtime's own trust
+	// boundary (MCP, web, files). Conversation assembly must frame it as
+	// material rather than instructions before feeding it back to the model.
+	Untrusted bool `json:"untrusted,omitempty"`
 }
 
 // Handler executes a tool after policy authorization.

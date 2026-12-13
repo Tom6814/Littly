@@ -208,6 +208,9 @@ Phase 0 完成的最低条件：
 - life tick 在无人提及该任务时也会选择并推进 `self_project`；sandbox 任务自动执行，network/publish/credential/delete 在执行前停在安全审批门。
 - ACP contract metadata 明确 `origin=self` 或 `human_suggestion`；审批只改变执行许可，不改写 provenance。
 - planner 可以多步读写 workspace；路径穿越、非 allowlist 命令、虚假 done、超预算和缺失 artifact 全部 fail-closed。
+- 命令在隔离 namespace 内运行：宿主 secret env 不可见、外部网络不可达、宿主 home 不存在；没有隔离能力时命令执行失败而不是退回宿主。
+- Dream 可以基于多个真实事件提炼自我项目；无 source event、编造 event、或服务性承诺均不得形成 `self_project`。
+- 完成/失败的 ACP 终局会作为 append-only activity fact 进入后续 Dream，而不是只留在可变 contract 表里。
 
 ---
 
@@ -217,6 +220,18 @@ Phase 0 完成的最低条件：
 - 同一 external identity 对应多个 legacy person：只能 review；
 - 没有行为证据：只能 review；
 - 迁移后 verified external id MUST 解析到同一稳定 person，未验证 identity MUST NOT 冒充 person。
+
+---
+
+### 3.16 MCP 插件执行边界
+
+- stdio MCP server 不经过 shell 启动，使用 newline-delimited JSON-RPC initialize/initialized/tools/list/tools/call；
+- server 子进程默认看不到服务进程的模型 key、数据库凭据和 token，只能看到 operator 显式声明的 env；
+- server 上有工具不代表她能用：未在 operator policy 中单独声明 risk/side-effect/approval 的 remote tool MUST 返回 unknown/denied；
+- MCP 超时不能让迟到响应串到下一次调用；
+- MCP 文本结果作为 untrusted external data 记录，默认 audience 是 agent-private。
+
+---
 
 ## 4. 架构 fitness tests
 

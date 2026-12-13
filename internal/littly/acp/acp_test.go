@@ -144,3 +144,63 @@ func TestWorkspaceExecutorConfinesPathsAndCommands(t *testing.T) {
 		t.Fatal("non-allowlisted command accepted")
 	}
 }
+
+func TestWorkspaceExecutorRefusesFalseDoneAndScratchesProcessEnvironment(t *testing.T) {
+	executor, err := NewWorkspaceExecutor(filepath.Join(t.TempDir(), "workspace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := store.WorkContract{OutputArtifact: "report.md"}
+	if _, err := executor.ExecuteStep(context.Background(), contract, Action{Kind: "write_file", Target: "draft.md", Parameters: map[string]string{"content": "draft", "done": "true"}}); err == nil {
+		t.Fatal("false done accepted before artifact existed")
+	}
+	if _, err := os.Stat(filepath.Join(executor.Root, "draft.md")); !os.IsNotExist(err) {
+		t.Fatalf("false done side effect escaped before validation: %v", err)
+	}
+	if _, err := executor.ExecuteStep(context.Background(), contract, Action{Kind: "write_file", Target: "report.md", Parameters: map[string]string{"content": "done", "done": "true"}}); err != nil {
+		t.Fatalf("honest final artifact rejected: %v", err)
+	}
+}
+
+func TestWorkspaceExecutorRunsGoTestInsideNamespacedWorkspace(t *testing.T) {
+	t.Setenv("LITTLY_ACP_TEST_SECRET", "must-not-leak")
+	if testing.Short() {
+		t.Skip("namespace sandbox test")
+	}
+	executor, err := NewWorkspaceExecutor(filepath.Join(t.TempDir(), "workspace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(executor.Root, "go.mod"), []byte("module workspace.local/acptest\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testSource := `package acptest
+
+import (
+	"net"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestTruth(t *testing.T) {
+	if 1+1 != 2 { t.Fatal("math broke") }
+	if os.Getenv("LITTLY_ACP_TEST_SECRET") != "" { t.Fatal("host secret leaked into sandbox") }
+	conn, err := net.DialTimeout("tcp", "1.1.1.1:80", 200*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("network escaped the sandbox")
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(executor.Root, "truth_test.go"), []byte(testSource), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := executor.ExecuteStep(context.Background(), store.WorkContract{}, Action{Kind: "run_command", Parameters: map[string]string{"command": "go test"}})
+	if err != nil {
+		t.Fatalf("sandboxed go test failed: %v evidence=%q", err, result.Evidence)
+	}
+	if result.ArtifactRef != "command:go test" {
+		t.Fatalf("command receipt wrong: %+v", result)
+	}
+}

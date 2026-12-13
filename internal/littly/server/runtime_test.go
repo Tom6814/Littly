@@ -451,8 +451,33 @@ func TestSelfInitiativeBecomesAutonomousACPWork(t *testing.T) {
 	if err != nil || !found || goal.Status != persona.GoalDone {
 		t.Fatalf("project goal not completed truthfully: %+v found=%v err=%v", goal, found, err)
 	}
+	nowState, err := runtime.Now.Current(ctx)
+	if err != nil || nowState.Doing != "" {
+		t.Fatalf("completed project still occupies NOW: %+v err=%v", nowState, err)
+	}
 	if model.CallsWithMetadata("phase", "acp_step") != 1 {
 		t.Fatalf("planner did not run exactly once: %+v", model.Requests)
+	}
+	activities, err := runtime.Events.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", Kinds: []string{store.EventKindActivity}, Limit: 10, Ascending: true})
+	if err != nil || len(activities) == 0 {
+		t.Fatalf("acp life activity missing: %+v err=%v", activities, err)
+	}
+	var terminal store.SourceEvent
+	for _, activity := range activities {
+		if done, _ := activity.Payload["terminal"].(bool); done {
+			terminal = activity
+		}
+	}
+	if terminal.ID == "" || !strings.Contains(terminal.Content, "整理自己的读书笔记") {
+		t.Fatalf("terminal acp activity wrong: %+v in %+v", terminal, activities)
+	}
+	model.QueueText(fmt.Sprintf(`{"memories":[{"text":"她完成了整理读书笔记这件自己想做的事","source_event_ids":[%q],"confidence":0.9,"uncertain":false}],"diary":"","whisper":""}`, terminal.ID))
+	dream, err := runtime.RunDream(ctx, model, life.DreamRequest{InstanceID: "littly"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dream.MemoryIDs) != 1 {
+		t.Fatalf("terminal project activity did not enter dream consolidation: %+v", dream)
 	}
 }
 
@@ -522,7 +547,7 @@ func TestACPPlannerCanTakeIterativeWorkspaceActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model.QueueText(`{"kind":"write_file","target":"draft.md","content":"# 草稿\n\n先收集结构。","evidence":"created a working draft","done":false}`)
+	model.QueueText(`{"kind":"write","path":"draft.md","text":"# 草稿\n\n先收集结构。","why":"created a working draft","finished":false}`)
 	updated, result, err := runtime.RunACPPlannerStep(ctx, model, contract.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -543,5 +568,12 @@ func TestACPPlannerCanTakeIterativeWorkspaceActions(t *testing.T) {
 	}
 	if got := updated.Metadata["steps"]; got != 2 && got != float64(2) {
 		t.Fatalf("step ledger wrong: %+v", updated.Metadata)
+	}
+	if len(model.Requests) < 2 || len(model.Requests[1].Messages) < 2 {
+		t.Fatalf("planner requests missing: %+v", model.Requests)
+	}
+	secondPrompt := model.Requests[1].Messages[1].Content
+	if !strings.Contains(secondPrompt, "write_file") || !strings.Contains(secondPrompt, "file written") {
+		t.Fatalf("planner did not receive prior workspace observation: %s", secondPrompt)
 	}
 }

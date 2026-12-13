@@ -124,7 +124,7 @@ type growthOutput struct {
 func (r *GrowthRunner) run(ctx context.Context, request GrowthRequest, contract store.WorkContract) (GrowthResult, error) {
 	events, err := r.events.CurrentEvents(ctx, store.EventQuery{
 		PersonID: request.InstanceID, Limit: request.Limit, Ascending: false,
-		Kinds: []string{store.EventKindMessage, store.EventKindDiary, store.EventKindWhisper},
+		Kinds: []string{store.EventKindMessage, store.EventKindDiary, store.EventKindWhisper, store.EventKindActivity},
 	})
 	if err != nil {
 		return GrowthResult{}, err

@@ -12,6 +12,7 @@ import (
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/store"
 )
 
@@ -30,6 +31,7 @@ type DreamResult struct {
 	Contract       store.WorkContract
 	Receipt        store.ChangeReceipt
 	MemoryIDs      []string
+	InitiativeIDs  []string
 	DiaryEventID   string
 	WhisperEventID string
 	InputEventIDs  []string
@@ -44,8 +46,16 @@ type DreamResult struct {
 type DreamRunner struct {
 	events      store.EventStore
 	projections memory.ProjectionStore
+	persona     persona.Store
 	model       brain.ChatModel
 	clock       kernel.Clock
+}
+
+// SetPersonaStore enables evidence-backed autonomous initiative extraction.
+// It is optional so narrow unit tests can exercise memory consolidation alone;
+// production runtime wiring must provide it.
+func (r *DreamRunner) SetPersonaStore(personaStore persona.Store) {
+	r.persona = personaStore
 }
 
 func NewDreamRunner(events store.EventStore, projections memory.ProjectionStore, model brain.ChatModel, clock kernel.Clock) *DreamRunner {
@@ -162,7 +172,7 @@ func (r *DreamRunner) Run(ctx context.Context, request DreamRequest) (DreamResul
 		ContextSources: result.InputEventIDs, ModelRoute: "dream", CostTokens: result.CostTokens,
 		ArtifactRef: strings.Join(result.MemoryIDs, ","), Outcome: contract.Status,
 		FailureReason: errorString(runErr), CreatedAt: finished,
-		Verification: map[string]any{"evidence_refs_validated": true, "dry_run": request.DryRun, "until_change_seq": highWatermark},
+		Verification: map[string]any{"evidence_refs_validated": true, "initiative_count": len(result.InitiativeIDs), "dry_run": request.DryRun, "until_change_seq": highWatermark},
 	}
 	if err := r.events.WithTx(ctx, func(tx store.StoreTx) error {
 		if err := tx.PutWorkContract(contract); err != nil {
@@ -179,7 +189,7 @@ func (r *DreamRunner) Run(ctx context.Context, request DreamRequest) (DreamResul
 func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest, contract store.WorkContract, until int64) (DreamResult, error) {
 	events, err := r.events.CurrentEvents(ctx, store.EventQuery{
 		PersonID: request.InstanceID, AfterChangeSeq: request.SinceChangeSeq,
-		Roles: []string{"user", "assistant"}, Kinds: []string{store.EventKindMessage},
+		Roles: []string{"user", "assistant", "system"}, Kinds: []string{store.EventKindMessage, store.EventKindActivity},
 		Limit: request.BatchLimit * 2, Ascending: true,
 	})
 	if err != nil {
@@ -187,6 +197,11 @@ func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest,
 	}
 	batch := []store.SourceEvent{}
 	for _, event := range events {
+		if event.Kind == store.EventKindActivity {
+			if terminal, _ := event.Payload["terminal"].(bool); !terminal {
+				continue
+			}
+		}
 		if event.ChangeSeq <= until {
 			batch = append(batch, event)
 		}
@@ -223,6 +238,11 @@ func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest,
 			return result, err
 		}
 	}
+	initiativeIDs, err := r.recordDreamInitiatives(ctx, output, batch, request.InstanceID)
+	if err != nil {
+		return result, err
+	}
+	result.InitiativeIDs = initiativeIDs
 	diaryID, whisperID, err := r.appendDreamArtifacts(ctx, contract, output, until)
 	if err != nil {
 		return result, err
@@ -239,6 +259,10 @@ type dreamOutput struct {
 		Confidence     float64  `json:"confidence"`
 		Uncertain      bool     `json:"uncertain"`
 	} `json:"memories"`
+	Initiatives []struct {
+		Text           string   `json:"text"`
+		SourceEventIDs []string `json:"source_event_ids"`
+	} `json:"initiatives"`
 	Diary   string `json:"diary"`
 	Whisper string `json:"whisper"`
 }
@@ -333,6 +357,68 @@ func deriveDreamAudience(events []store.SourceEvent) (string, []string, string) 
 		return scope, nil, ""
 	}
 	return store.AudienceAgentPrivate, nil, ""
+}
+
+func (r *DreamRunner) recordDreamInitiatives(ctx context.Context, output dreamOutput, batch []store.SourceEvent, instanceID string) ([]string, error) {
+	if r.persona == nil || len(output.Initiatives) == 0 {
+		return nil, nil
+	}
+	byID := map[string]store.SourceEvent{}
+	for _, event := range batch {
+		byID[event.ID] = event
+	}
+	existingGoals, err := r.persona.Goals(ctx, persona.GoalQuery{InstanceID: instanceID, Limit: 200})
+	if err != nil {
+		return nil, err
+	}
+	existingByID := map[string]persona.Goal{}
+	existingByText := map[string]persona.Goal{}
+	for _, goal := range existingGoals {
+		existingByID[goal.ID] = goal
+		existingByText[strings.TrimSpace(goal.Text)] = goal
+	}
+	now := r.clock.Now()
+	created := []string{}
+	seenText := map[string]bool{}
+	for _, candidate := range output.Initiatives {
+		text := persona.NormalizeSelfInitiativeText(candidate.Text)
+		refs := uniqueStrings(candidate.SourceEventIDs)
+		if text == "" || len(refs) == 0 || seenText[text] {
+			continue
+		}
+		valid := true
+		for _, ref := range refs {
+			if _, ok := byID[ref]; !ok {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			continue
+		}
+		id := persona.SelfInitiativeGoalID(strings.Join(refs, ","), text)
+		// Exact-ID replay is idempotent. Semantic-text dedupe also prevents a
+		// cancelled or completed project from being resurrected merely because a
+		// later dream cites another supporting event for the same desire.
+		if _, found := existingByID[id]; found {
+			continue
+		}
+		if _, found := existingByText[text]; found {
+			continue
+		}
+		goal := persona.Goal{
+			ID: id, InstanceID: instanceID, Text: text, Kind: "self_project", Status: persona.GoalOpen,
+			SourceEventID: refs[0], CreatedAt: now, UpdatedAt: now,
+		}
+		if err := r.persona.PutGoal(ctx, goal); err != nil {
+			return nil, err
+		}
+		existingByID[id] = goal
+		existingByText[text] = goal
+		seenText[text] = true
+		created = append(created, id)
+	}
+	return created, nil
 }
 
 func (r *DreamRunner) appendDreamArtifacts(ctx context.Context, contract store.WorkContract, output dreamOutput, until int64) (string, string, error) {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,8 +52,10 @@ func (c *WebhookChannel) Send(ctx context.Context, msg brain.OutboundMessage) (b
 	}
 	req.Header.Set("content-type", "application/json")
 	if c.secret != "" {
+		timestamp := strconv.FormatInt(c.clock.Now().Unix(), 10)
 		mac := hmac.New(sha256.New, []byte(c.secret))
-		_, _ = mac.Write(body)
+		_, _ = mac.Write([]byte(timestamp + "." + string(body)))
+		req.Header.Set("x-littly-timestamp", timestamp)
 		req.Header.Set("x-littly-signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
 	resp, err := c.client.Do(req)

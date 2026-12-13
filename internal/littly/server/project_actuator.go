@@ -20,6 +20,7 @@ import (
 type projectActuator struct {
 	events        store.EventStore
 	persona       persona.Store
+	now           *persona.NowService
 	acp           *acp.Coordinator
 	model         brain.ChatModel
 	workspaceRoot string
@@ -42,6 +43,7 @@ func (a *projectActuator) Act(ctx context.Context, request life.ActRequest) (lif
 	if err != nil {
 		return life.ActResult{}, err
 	}
+	a.rememberProjectInNow(ctx, goal, contract.Status)
 	if contract.Status == store.WorkSucceeded {
 		if err := a.finishGoal(ctx, goal, persona.GoalDone); err != nil {
 			return life.ActResult{}, err
@@ -69,6 +71,7 @@ func (a *projectActuator) Act(ctx context.Context, request life.ActRequest) (lif
 	if err != nil {
 		return life.ActResult{}, err
 	}
+	a.rememberProjectInNow(ctx, goal, updated.Status)
 	if updated.Status == store.WorkSucceeded {
 		if err := a.finishGoal(ctx, goal, persona.GoalDone); err != nil {
 			return life.ActResult{}, err
@@ -120,6 +123,20 @@ func classifyProjectRisk(text string) acp.RiskTier {
 	default:
 		return acp.RiskSandbox
 	}
+}
+
+func (a *projectActuator) rememberProjectInNow(ctx context.Context, goal persona.Goal, status string) {
+	if a.now == nil || status == store.WorkPending {
+		return
+	}
+	doing := goal.Text
+	if status == store.WorkSucceeded || status == store.WorkFailed {
+		doing = ""
+	}
+	// NOW is a small truthful projection, not a narrative the model must
+	// maintain. When bounded execution is active, her current activity should
+	// mechanically agree with the work ledger.
+	_, _ = a.now.UpdateNow(ctx, persona.NowPatch{Doing: &doing})
 }
 
 func (a *projectActuator) finishGoal(ctx context.Context, goal persona.Goal, status string) error {

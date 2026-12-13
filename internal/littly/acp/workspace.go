@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,10 +16,15 @@ import (
 // WorkspaceExecutor is a deliberately small local executor. It proves the ACP
 // contract end to end without pretending that an unsandboxed process can
 // safely perform arbitrary shell, credential or publish actions.
+type commandRunner interface {
+	Run(ctx context.Context, dir string, argv []string) ([]byte, error)
+}
+
 type WorkspaceExecutor struct {
 	Root         string
 	CommandAllow []string
 	Timeout      time.Duration
+	commands     commandRunner
 }
 
 func NewWorkspaceExecutor(root string) (*WorkspaceExecutor, error) {
@@ -34,20 +38,51 @@ func NewWorkspaceExecutor(root string) (*WorkspaceExecutor, error) {
 	if err := os.MkdirAll(abs, 0o755); err != nil {
 		return nil, err
 	}
-	return &WorkspaceExecutor{Root: abs, CommandAllow: []string{"go test", "gofmt", "git diff"}, Timeout: 30 * time.Second}, nil
+	return &WorkspaceExecutor{Root: abs, CommandAllow: []string{"go test", "gofmt", "git diff"}, Timeout: 30 * time.Second, commands: newCommandRunner()}, nil
 }
 
 func (e *WorkspaceExecutor) ExecuteStep(ctx context.Context, contract store.WorkContract, action Action) (StepResult, error) {
+	if action.Parameters["done"] == "true" && !e.doneCanBeHonest(contract, action) {
+		return StepResult{}, fmt.Errorf("done requires the contracted artifact %q to exist and be non-empty", contract.OutputArtifact)
+	}
+	var result StepResult
+	var err error
 	switch action.Kind {
 	case "read_file":
-		return e.readFile(action)
+		result, err = e.readFile(action)
 	case "write_file":
-		return e.writeFile(action)
+		result, err = e.writeFile(action)
 	case "run_command":
-		return e.runCommand(ctx, action)
+		result, err = e.runCommand(ctx, action)
 	default:
 		return StepResult{}, fmt.Errorf("workspace executor does not implement action kind %q", action.Kind)
 	}
+	if err != nil {
+		return result, err
+	}
+	if result.Done && !e.artifactExists(contract.OutputArtifact) {
+		return result, fmt.Errorf("done step did not leave contracted artifact %q non-empty", contract.OutputArtifact)
+	}
+	return result, nil
+}
+
+func (e *WorkspaceExecutor) doneCanBeHonest(contract store.WorkContract, action Action) bool {
+	if action.Kind == "write_file" && filepath.ToSlash(action.Target) == filepath.ToSlash(contract.OutputArtifact) {
+		return true
+	}
+	return e.artifactExists(contract.OutputArtifact)
+}
+
+func (e *WorkspaceExecutor) artifactExists(target string) bool {
+	if strings.TrimSpace(target) == "" {
+		return false
+	}
+	path, err := e.resolve(target)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
 func (e *WorkspaceExecutor) resolve(target string) (string, error) {
@@ -162,9 +197,7 @@ func (e *WorkspaceExecutor) runCommand(ctx context.Context, action Action) (Step
 	}
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(execCtx, parts[0], parts[1:]...)
-	cmd.Dir = e.Root
-	output, err := cmd.CombinedOutput()
+	output, err := e.commands.Run(execCtx, e.Root, parts)
 	text := string(output)
 	if len(text) > 2000 {
 		text = text[len(text)-2000:]
