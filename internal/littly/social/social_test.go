@@ -2,6 +2,7 @@ package social
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -159,5 +160,41 @@ func TestRelationshipAssessmentAllowsDashedInferenceButRequiresCredibleEvidence(
 	items, err := socialStore.RelationshipAssessments(ctx, "littly", "person-a", 10)
 	if err != nil || len(items) != 2 || items[0].ID != confirmed.ID {
 		t.Fatalf("assessment history wrong: %+v err=%v", items, err)
+	}
+}
+
+func TestRelationshipAssessmentSchemaUpgradesEarlierTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "social-upgrade.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE v3_relationship_assessments (
+		id TEXT PRIMARY KEY,
+		instance_id TEXT NOT NULL,
+		person_id TEXT NOT NULL,
+		tier TEXT NOT NULL,
+		relationship TEXT NOT NULL,
+		brief TEXT NOT NULL,
+		summary TEXT NOT NULL,
+		source_event_ids TEXT NOT NULL,
+		created_by TEXT NOT NULL,
+		created_at INTEGER NOT NULL
+	)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenSQLiteStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now().UTC()
+	assessment := RelationshipAssessment{ID: "rel-upgrade", InstanceID: "littly", PersonID: "person-a", Summary: "升级后的猜测", SourceEventIDs: []string{"ev"}, Certainty: RelationshipSpeculative, CreatedAt: now}
+	if err := store.PutRelationshipAssessment(context.Background(), assessment); err != nil {
+		t.Fatalf("upgraded table rejected assessment: %v", err)
 	}
 }

@@ -97,6 +97,16 @@ func (s *PostgresStore) migrate() error {
 			return fmt.Errorf("social migrate: %w", err)
 		}
 	}
+	for _, statement := range []string{
+		`ALTER TABLE v3_relationship_assessments ADD COLUMN IF NOT EXISTS certainty TEXT NOT NULL DEFAULT 'speculative'`,
+		`ALTER TABLE v3_relationship_assessments ADD COLUMN IF NOT EXISTS needs_confirmation BIGINT NOT NULL DEFAULT 0`,
+		`ALTER TABLE v3_relationship_assessments ADD COLUMN IF NOT EXISTS confirmation_question TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v3_relationship_assessments ADD COLUMN IF NOT EXISTS supersedes_id TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := s.db.Exec(statement); err != nil {
+			return fmt.Errorf("social migrate relationship column: %w", err)
+		}
+	}
 	return nil
 }
 

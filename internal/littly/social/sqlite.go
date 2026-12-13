@@ -106,7 +106,43 @@ func (s *SQLiteStore) migrate() error {
 			return fmt.Errorf("social migrate: %w", err)
 		}
 	}
+	for _, column := range []struct{ name, definition string }{
+		{"certainty", "certainty TEXT NOT NULL DEFAULT 'speculative'"},
+		{"needs_confirmation", "needs_confirmation INTEGER NOT NULL DEFAULT 0"},
+		{"confirmation_question", "confirmation_question TEXT NOT NULL DEFAULT ''"},
+		{"supersedes_id", "supersedes_id TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := s.ensureColumn("v3_relationship_assessments", column.name, column.definition); err != nil {
+			return fmt.Errorf("social migrate relationship column: %w", err)
+		}
+	}
 	return nil
+}
+
+func (s *SQLiteStore) ensureColumn(table, name, definition string) error {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var columnName, columnType string
+		var notNull int
+		var defaultValue any
+		var pk int
+		if err := rows.Scan(&cid, &columnName, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			return err
+		}
+		if columnName == name {
+			return rows.Err()
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + definition)
+	return err
 }
 
 func (s *SQLiteStore) PutPerson(ctx context.Context, person Person) error {
