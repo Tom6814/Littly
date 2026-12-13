@@ -90,7 +90,7 @@ func (m *TracingModel) Chat(ctx context.Context, req brain.ChatRequest) (brain.C
 			ThinkingEnabled: response.ThinkingEnabled, ReasoningEffort: response.ReasoningEffort, Streaming: response.Streaming,
 			StartedAt: started, EndedAt: ended, Status: status, ErrorMessage: errorMessage,
 			ReasoningContent: response.Message.ReasoningContent, Content: response.Message.Content, ToolCalls: append([]brain.ToolCall(nil), response.Message.ToolCalls...),
-			Usage: response.Usage, RequestJSON: requestJSON, ContextVersion: metadataValue(req.Metadata, "context_version"),
+			Usage: response.Usage, StreamEventsJSON: append(json.RawMessage(nil), response.StreamEventsJSON...), RequestJSON: requestJSON, ContextVersion: metadataValue(req.Metadata, "context_version"),
 			PromptStaticHash: metadataValue(req.Metadata, "prompt_static_hash"), MemoryRefs: splitCSV(metadataValue(req.Metadata, "memory_refs")),
 		}
 		if response.Provider != "" {

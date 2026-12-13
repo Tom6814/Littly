@@ -731,6 +731,10 @@ func (a LLMAdapter) Chat(ctx context.Context, req brain.ChatRequest) (brain.Chat
 		ThinkingEnabled: response.ThinkingEnabled, ReasoningEffort: response.ReasoningEffort,
 		Streaming: response.Streaming, Complete: response.Complete,
 	}
+	if len(response.StreamEvents) != 0 {
+		streamEvents, _ := json.Marshal(response.StreamEvents)
+		out.StreamEventsJSON = streamEvents
+	}
 	for _, call := range response.ToolCalls {
 		out.Message.ToolCalls = append(out.Message.ToolCalls, brain.ToolCall{
 			ID: call.ID, Name: call.Function.Name, Arguments: json.RawMessage(call.Function.Arguments),

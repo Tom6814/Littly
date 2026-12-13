@@ -65,6 +65,9 @@ type Response struct {
 	ToolCalls        []ToolCall
 	Usage            Usage
 	Model            string
+	// StreamEvents preserves the provider-original SSE chunk payloads in
+	// arrival order. They are observability metadata, not a merged transcript.
+	StreamEvents []json.RawMessage
 
 	Provider           string
 	ProviderResponseID string
@@ -412,6 +415,7 @@ func (c *chatClient) chatStream(ctx context.Context, body []byte, meta Response)
 				if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 					return meta, &PartialResponseError{Response: meta, Err: fmt.Errorf("llm stream decode: %w", err)}
 				}
+				meta.StreamEvents = append(meta.StreamEvents, append(json.RawMessage(nil), payload...))
 				if chunk.Error != nil {
 					return meta, &PartialResponseError{Response: meta, Err: fmt.Errorf("llm stream error: %s", chunk.Error.Message)}
 				}

@@ -56,6 +56,7 @@ type ModelCallRecord struct {
 	Content            string           `json:"content,omitempty"`
 	ToolCalls          []brain.ToolCall `json:"tool_calls,omitempty"`
 	Usage              brain.Usage      `json:"usage,omitempty"`
+	StreamEventsJSON   json.RawMessage  `json:"stream_events_json,omitempty"`
 	RequestJSON        json.RawMessage  `json:"request_json,omitempty"`
 	ContextVersion     string           `json:"context_version,omitempty"`
 	PromptStaticHash   string           `json:"prompt_static_hash,omitempty"`
@@ -161,6 +162,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			content TEXT NOT NULL DEFAULT '',
 			tool_calls_json TEXT NOT NULL DEFAULT '[]',
 			usage_json TEXT NOT NULL DEFAULT '{}',
+			stream_events_json TEXT NOT NULL DEFAULT '[]',
 			request_json TEXT NOT NULL DEFAULT '{}',
 			context_version TEXT NOT NULL DEFAULT '',
 			prompt_static_hash TEXT NOT NULL DEFAULT '',
@@ -208,8 +210,13 @@ func (s *Store) migrate(ctx context.Context) error {
 	// trace.db may already have been created by an early v3 build. SQLite has no
 	// portable ADD COLUMN IF NOT EXISTS, so duplicate-column is the successful
 	// migration case and every other error is real.
-	if _, err := s.db.ExecContext(ctx, `ALTER TABLE reasoning_model_calls ADD COLUMN provider_request_id TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-		return err
+	for _, migration := range []string{
+		`ALTER TABLE reasoning_model_calls ADD COLUMN provider_request_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE reasoning_model_calls ADD COLUMN stream_events_json TEXT NOT NULL DEFAULT '[]'`,
+	} {
+		if _, err := s.db.ExecContext(ctx, migration); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
+		}
 	}
 	return nil
 }
@@ -326,6 +333,14 @@ func (s *Store) RecordModelCall(ctx context.Context, record ModelCallRecord) err
 	requestText, truncated = redactSecretShapes(requestText)
 	record.Redacted = record.Redacted || truncated
 	record.RequestJSON = json.RawMessage(requestText)
+	streamEventsText, truncated := truncateJSONField(string(record.StreamEventsJSON))
+	record.Truncated = record.Truncated || truncated
+	streamEventsText, truncated = redactSecretShapes(streamEventsText)
+	record.Redacted = record.Redacted || truncated
+	if strings.TrimSpace(streamEventsText) == "" {
+		streamEventsText = "[]"
+	}
+	record.StreamEventsJSON = json.RawMessage(streamEventsText)
 
 	toolCalls, _ := json.Marshal(record.ToolCalls)
 	if record.ToolCalls == nil {
@@ -337,13 +352,13 @@ func (s *Store) RecordModelCall(ctx context.Context, record ModelCallRecord) err
 	_, err := s.db.ExecContext(ctx, `INSERT INTO reasoning_model_calls(
 		id, provider, model, provider_response_id, provider_request_id, route, correlation_id, turn_id, round,
 		thinking_enabled, reasoning_effort, streaming, started_at, ended_at, status, error_message,
-		reasoning_content, content, tool_calls_json, usage_json, request_json, context_version,
+		reasoning_content, content, tool_calls_json, usage_json, stream_events_json, request_json, context_version,
 		prompt_static_hash, memory_refs_json, reasoning_origin, reasoning_state, content_state,
 		redacted, truncated, persisted, created_at
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		record.ID, record.Provider, record.Model, record.ProviderResponseID, record.ProviderRequestID, record.Route, record.CorrelationID, record.TurnID, record.Round,
 		boolInt(record.ThinkingEnabled), record.ReasoningEffort, boolInt(record.Streaming), nano(record.StartedAt), nano(record.EndedAt), record.Status, record.ErrorMessage,
-		record.ReasoningContent, record.Content, string(toolCalls), string(usage), string(record.RequestJSON), record.ContextVersion,
+		record.ReasoningContent, record.Content, string(toolCalls), string(usage), string(record.StreamEventsJSON), string(record.RequestJSON), record.ContextVersion,
 		record.PromptStaticHash, string(memoryRefs), record.ReasoningOrigin, record.ReasoningState, record.ContentState,
 		boolInt(record.Redacted), boolInt(record.Truncated), 1, nano(now))
 	return err
@@ -408,7 +423,7 @@ func (s *Store) Trace(ctx context.Context, correlationID string) (TraceReplay, e
 	replay := TraceReplay{CorrelationID: correlationID}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, provider, model, provider_response_id, provider_request_id, route, correlation_id, turn_id, round,
 		thinking_enabled, reasoning_effort, streaming, started_at, ended_at, status, error_message,
-		reasoning_content, content, tool_calls_json, usage_json, request_json, context_version,
+		reasoning_content, content, tool_calls_json, usage_json, stream_events_json, request_json, context_version,
 		prompt_static_hash, memory_refs_json, reasoning_origin, reasoning_state, content_state,
 		redacted, truncated, persisted
 		FROM reasoning_model_calls WHERE correlation_id=? ORDER BY started_at, round, id`, correlationID)
@@ -420,10 +435,10 @@ func (s *Store) Trace(ctx context.Context, correlationID string) (TraceReplay, e
 		var record ModelCallRecord
 		var thinking, streaming, redacted, truncated, persisted int
 		var started, ended int64
-		var toolCalls, usage, request, memoryRefs string
+		var toolCalls, usage, streamEvents, request, memoryRefs string
 		if err := rows.Scan(&record.ID, &record.Provider, &record.Model, &record.ProviderResponseID, &record.ProviderRequestID, &record.Route, &record.CorrelationID, &record.TurnID, &record.Round,
 			&thinking, &record.ReasoningEffort, &streaming, &started, &ended, &record.Status, &record.ErrorMessage,
-			&record.ReasoningContent, &record.Content, &toolCalls, &usage, &request, &record.ContextVersion,
+			&record.ReasoningContent, &record.Content, &toolCalls, &usage, &streamEvents, &request, &record.ContextVersion,
 			&record.PromptStaticHash, &memoryRefs, &record.ReasoningOrigin, &record.ReasoningState, &record.ContentState,
 			&redacted, &truncated, &persisted); err != nil {
 			return replay, err
@@ -437,6 +452,7 @@ func (s *Store) Trace(ctx context.Context, correlationID string) (TraceReplay, e
 		record.Persisted = persisted != 0
 		_ = json.Unmarshal([]byte(toolCalls), &record.ToolCalls)
 		_ = json.Unmarshal([]byte(usage), &record.Usage)
+		record.StreamEventsJSON = json.RawMessage(streamEvents)
 		record.RequestJSON = json.RawMessage(request)
 		_ = json.Unmarshal([]byte(memoryRefs), &record.MemoryRefs)
 		replay.ModelCalls = append(replay.ModelCalls, record)

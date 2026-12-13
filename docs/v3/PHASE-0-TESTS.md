@@ -274,7 +274,7 @@ Phase 0 完成的最低条件：
 ### 3.21 DeepSeek Reasoning Trace 与 Harness 对照
 
 - thinking 模式下 DeepSeek 返回的 provider 原始 `reasoning_content` MUST 与最终 `content`、tool calls、harness tool results 分开保存；不得合并成普通 transcript。
-- streaming SSE MUST 分别拼接 `delta.reasoning_content` 与 `delta.content`，合并 incremental tool calls，保存 usage/reasoning tokens，并把 `[DONE]` 前中断标为 partial。
+- streaming SSE MUST 分别拼接 `delta.reasoning_content` 与 `delta.content`，保留 provider 原始 chunks 顺序，合并 incremental tool calls，保存 usage/reasoning tokens，并把 `[DONE]` 前中断标为 partial。
 - 缺少 reasoning 时 MUST 标记 missing/not_applicable；不得伪造本地摘要，也不得把截断内容标记 complete。
 - 多轮 tool calling MUST 保留每一轮 model call、reasoning、proposed tool call、真实 tool execution result 和下一轮 model call。
 - 带 tools 的后续 DeepSeek 请求 MUST 回传相关历史 assistant `reasoning_content` 和 tool result；重启后 reconstruction 不得伪造缺失字段。

@@ -81,6 +81,9 @@ type ChatResponse struct {
 	ReasoningEffort    string `json:"reasoning_effort,omitempty"`
 	Streaming          bool   `json:"streaming,omitempty"`
 	Complete           bool   `json:"complete,omitempty"`
+	// StreamEventsJSON is the ordered provider-original streaming chunk array
+	// when the provider used SSE. It is empty for non-streaming calls.
+	StreamEventsJSON json.RawMessage `json:"stream_events_json,omitempty"`
 }
 
 // PartialResponseError carries the incomplete provider response when a stream

@@ -116,6 +116,9 @@ func TestDeepSeekStreamingAccumulatesReasoningContentAndToolCallsSeparately(t *t
 	if res.Usage.CompletionDetails.ReasoningTokens != 4 || res.ProviderResponseID != "stream-1" {
 		t.Fatalf("stream usage/id wrong: %+v", res)
 	}
+	if len(res.StreamEvents) != 6 || !strings.Contains(string(res.StreamEvents[0]), "reasoning_content") || !strings.Contains(string(res.StreamEvents[3]), "tool_calls") {
+		t.Fatalf("provider stream chunks not preserved independently: %+v", res.StreamEvents)
+	}
 }
 
 func TestDeepSeekStreamingInterruptIsPartialNotComplete(t *testing.T) {

@@ -575,7 +575,7 @@ Prompt 和记忆原文是高敏感数据。日志 MUST 分类、轮转、限制�
 
 支持 provider-native reasoning 的模型调用 SHOULD 进入独立受控 Reasoning Trace；它是诊断证据，不是生活记忆、情绪事实或 prompt 内容。每次模型调用 MUST 尽量结构化记录 provider、model、本地 model call id、provider response/request id、thinking/effort/streaming 状态、起止时间、成功/失败/中断状态、provider 原始 `reasoning_content`、最终 `content`、模型提出的 tool calls、usage/reasoning tokens、实际请求消息、注入记忆引用、prompt/context 版本和 correlation/turn/round 坐标。`reasoning_content`、最终 content、tool calls 与 harness tool results MUST 保持为独立结构，不得合并成一个普通文本。
 
-Streaming 实现 MUST 分别累积 `delta.reasoning_content` 与 `delta.content`，合并 incremental tool calls，并把 `[DONE]` 前中断、超时或 decode 错误标为 partial/incomplete；部分内容 MUST NOT 被标成 complete。缺少 reasoning 时 MUST 诚实标记 missing/not_applicable，不得伪造本地摘要。截断/脱敏/持久化状态 MUST 明示；本地生成文本 MUST NOT 伪装成 provider 原始 reasoning。
+Streaming 实现 MUST 分别累积 `delta.reasoning_content` 与 `delta.content`，保留 provider 原始 streaming chunks 的到达顺序，合并 incremental tool calls，并把 `[DONE]` 前中断、超时或 decode 错误标为 partial/incomplete；部分内容 MUST NOT 被标成 complete。缺少 reasoning 时 MUST 诚实标记 missing/not_applicable，不得伪造本地摘要。截断/脱敏/持久化状态 MUST 明示；本地生成文本 MUST NOT 伪装成 provider 原始 reasoning。
 
 一次行为的多轮模型/工具链 MUST 可回放为 model call → reasoning → proposed tool call → harness tool result → next model call → final content。Harness tool execution MUST 记录调用参数、状态、真实结果/错误、untrusted 标记和发起它的 model call/round，使最终回答可以反向追到推理、工具和实际执行结果。上下文压缩 MUST NOT 在 assistant tool-call 与其 tool result 之间切断 provider transcript。
 

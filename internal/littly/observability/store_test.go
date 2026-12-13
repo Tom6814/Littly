@@ -52,7 +52,7 @@ func TestTracingModelPersistsStructuredProviderTraceAcrossRestart(t *testing.T) 
 	model := &stubBrainModel{response: brain.ChatResponse{
 		Message:  brain.Message{Role: brain.RoleAssistant, Content: " final ", ReasoningContent: "provider raw reasoning", ToolCalls: []brain.ToolCall{{ID: "call_1", Name: "lookup", Arguments: json.RawMessage(`{"q":"x"}`)}}},
 		Usage:    brain.Usage{InputTokens: 11, OutputTokens: 7, TotalTokens: 18, ReasoningTokens: 5},
-		Provider: "deepseek", Model: "deepseek-flash", ProviderResponseID: "cmpl-1", ThinkingEnabled: true,
+		Provider: "deepseek", Model: "deepseek-flash", ProviderResponseID: "cmpl-1", ProviderRequestID: "ds-trace-1", ThinkingEnabled: true, StreamEventsJSON: json.RawMessage(`[{"delta":{"reasoning_content":"provider raw reasoning"}}]`),
 		ReasoningEffort: "low", Streaming: true, Complete: true,
 	}}
 	traced := NewTracingModel(model, store)
@@ -80,7 +80,7 @@ func TestTracingModelPersistsStructuredProviderTraceAcrossRestart(t *testing.T) 
 		t.Fatalf("model calls after restart: %+v", replay.ModelCalls)
 	}
 	record := replay.ModelCalls[0]
-	if record.Provider != "deepseek" || record.ProviderResponseID != "cmpl-1" || !record.ThinkingEnabled || !record.Streaming || record.ReasoningEffort != "low" {
+	if record.Provider != "deepseek" || record.ProviderResponseID != "cmpl-1" || record.ProviderRequestID != "ds-trace-1" || !record.ThinkingEnabled || !record.Streaming || record.ReasoningEffort != "low" {
 		t.Fatalf("provider metadata wrong: %+v", record)
 	}
 	if record.ReasoningContent != "provider raw reasoning" || record.Content != " final " || len(record.ToolCalls) != 1 {
@@ -88,6 +88,9 @@ func TestTracingModelPersistsStructuredProviderTraceAcrossRestart(t *testing.T) 
 	}
 	if record.Usage.ReasoningTokens != 5 || record.ReasoningState != CompletenessComplete || record.ReasoningOrigin != OriginProvider || !record.Persisted {
 		t.Fatalf("trace state wrong: %+v", record)
+	}
+	if !strings.Contains(string(record.StreamEventsJSON), "reasoning_content") {
+		t.Fatalf("provider stream chunks missing: %s", record.StreamEventsJSON)
 	}
 	if !strings.Contains(string(record.RequestJSON), "private prompt") || !strings.Contains(string(record.RequestJSON), "corr-1") {
 		t.Fatalf("request json missing actual prompt/context: %s", record.RequestJSON)
