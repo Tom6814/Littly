@@ -148,3 +148,45 @@ func TestGrowthRunnerAutomaticallyAppliesValidatedSelfGrowth(t *testing.T) {
 		t.Fatalf("self state did not grow: %+v err=%v", state, err)
 	}
 }
+
+func TestGrowthPromptSeesCurrentSelfAndDiscountsSelfInfluencedEvidence(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	now := time.Date(2026, 3, 8, 21, 0, 0, 0, time.UTC)
+	if _, err := eventStore.AppendEvents(ctx, store.SourceEvent{ID: "quiet-after-self", PersonID: "littly", ConversationID: "conv-a", ActorID: "littly", PeerID: "person-a", AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"person-a"}, Role: "assistant", Kind: store.EventKindMessage, Content: "我今天说得比较少。", OccurredAt: now.Add(2 * time.Hour), RecordedAt: now.Add(2 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	personaStore := openGrowthPersonaStore(t)
+	clock := kernel.NewVirtualClock(time.Date(2026, 3, 9, 3, 0, 0, 0, time.UTC))
+	self := persona.NewSelfService(personaStore, clock, "littly")
+	if _, err := self.EnsureSeeded(ctx, "稳定底色"); err != nil {
+		t.Fatal(err)
+	}
+	state, err := self.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.PublicAddendum = "我近来更安静。"
+	state.PrivateSelf = "这只是近期观察。"
+	state.Version++
+	state.UpdatedAt = now.Add(time.Hour)
+	if err := personaStore.PutSelf(ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"summary":"没有足够证据支持稳定变化","public_self_draft":"我仍在观察自己最近的安静。","evidence_event_ids":["quiet-after-self"]}`)
+	runner := NewGrowthRunner(eventStore, personaStore, model, clock)
+	if _, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-context"}); err != nil {
+		t.Fatal(err)
+	}
+	prompt := model.Requests[0].Messages[1].Content
+	for _, want := range []string{"我近来更安静", "可能已受当前自我理解影响", "2026-03-08 23:00"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("growth prompt lacks %q:\n%s", want, prompt)
+		}
+	}
+	system := model.Requests[0].Messages[0].Content
+	if !strings.Contains(system, "不是另一个人格") || !strings.Contains(system, "不能直接证明稳定人格") {
+		t.Fatalf("growth system prompt does not bound observer/self-reinforcement semantics:\n%s", system)
+	}
+}

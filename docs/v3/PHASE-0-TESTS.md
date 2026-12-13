@@ -185,6 +185,9 @@ Phase 0 完成的最低条件：
 
 - [ ] evidence-bound growth 通过 schema/privacy/immutable-base 校验后自动修改 SELF，并留下可回滚版本和 receipt；
 - [ ] evidence id 不存在时校验失败；
+- [ ] Growth prompt 包含当前 SELF 版本/时间与事件时间戳；当前 SELF 更新后的行为被标记为弱证据；
+- [ ] SELF public addendum 注入聊天时被明确 frame 为描述性自我理解，而非行为指令；
+- [ ] SELF 每次修改都有完整历史快照、diff 与 append-only rollback（恢复也产生新版本）；
 - [ ] immutable base diff 出现时校验失败；
 - [ ] private evidence 生成 public self 时触发 audience 检查；
 - [ ] growth version 可回滚；无效 proposal 失败且不进入人工审批等待态；

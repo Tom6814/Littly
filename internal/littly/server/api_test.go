@@ -609,3 +609,59 @@ func TestAPIChannelPollHonorsConversationAndChannelFilters(t *testing.T) {
 		t.Fatalf("poll leaked another conversation: %+v", decoded.Messages)
 	}
 }
+
+func TestAPISelfHistoryAndRollbackAreAppendOnly(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	state, err := runtime.Self.Current(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.PublicAddendum = "我近来更安静。"
+	state.Version++
+	state.UpdatedAt = runtime.Clock.Now()
+	if err := runtime.Persona.PutSelf(context.Background(), state); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(NewAPI(runtime, model, "secret").Handler())
+	defer server.Close()
+	req, _ := http.NewRequest(http.MethodGet, server.URL+"/v3/self/history", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history struct {
+		Revisions []struct {
+			Revision         persona.SelfState `json:"revision"`
+			DiffFromPrevious string            `json:"diff_from_previous"`
+		} `json:"revisions"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&history); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if len(history.Revisions) != 2 || !strings.Contains(history.Revisions[0].DiffFromPrevious, "我近来更安静") {
+		t.Fatalf("self history/diff wrong: %+v", history)
+	}
+	req, _ = http.NewRequest(http.MethodPost, server.URL+"/v3/self/rollback", bytes.NewReader([]byte(`{"version":1}`)))
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rollback struct {
+		Self persona.SelfState `json:"self"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rollback); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if rollback.Self.Version != 3 || rollback.Self.PublicAddendum != "" {
+		t.Fatalf("rollback did not append restored head: %+v", rollback.Self)
+	}
+}

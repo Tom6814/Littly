@@ -71,6 +71,17 @@ func TestPromptRendersExperienceWithoutOperationalNoise(t *testing.T) {
 	}
 }
 
+func TestSelfPublicIsFramedAsDescriptiveSelfUnderstanding(t *testing.T) {
+	built := NewPromptBuilder().Build(testPromptInput())
+	messages := built.Messages()
+	if len(messages) < 2 || !strings.Contains(messages[1].Content, "不是必须逐条执行的行为指令") || !strings.Contains(messages[1].Content, "习惯可以变化") {
+		t.Fatalf("self public was injected as raw instruction-like text: %+v", messages)
+	}
+	if built.SemiStatic != "她近来更喜欢直接而温和的表达。" {
+		t.Fatalf("stored self text was rewritten by prompt framing: %q", built.SemiStatic)
+	}
+}
+
 func TestPromptBudgetDropsLowerPriorityKnowledgeBeforeMemory(t *testing.T) {
 	input := testPromptInput()
 	input.MaxContextChars = 260

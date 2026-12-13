@@ -126,7 +126,11 @@ func (PromptBuilder) Build(input BuildInput) BuiltPrompt {
 func (p BuiltPrompt) Messages() []Message {
 	out := []Message{{Role: RoleSystem, Content: p.StaticSystem}}
 	if strings.TrimSpace(p.SemiStatic) != "" {
-		out = append(out, Message{Role: RoleSystem, Content: p.SemiStatic})
+		// SELF is descriptive self-understanding, not a behavioral command sheet.
+		// Framing lives in the experience compiler so stored text can remain her
+		// own language rather than harness instructions.
+		framed := "以下是你此刻对自己的理解。它描述你怎样认识自己，不是必须逐条执行的行为指令；习惯可以变化、重新出现，也可以因关系和情境而不同。\n" + strings.TrimSpace(p.SemiStatic)
+		out = append(out, Message{Role: RoleSystem, Content: framed})
 	}
 	conversation := append([]Message(nil), p.Conversation...)
 	var current *Message

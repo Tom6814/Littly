@@ -261,6 +261,45 @@ func ValidateGrowthProposal(proposal GrowthProposal) error {
 	return nil
 }
 
+// DiffSelfText is a compact human-readable line diff used for audit/history.
+// It is not a semantic merge algorithm; rollback always creates a new version
+// copied from a complete historical snapshot.
+func DiffSelfText(before, after string) string {
+	beforeLines := cleanLines(strings.Split(before, "\n"))
+	afterLines := cleanLines(strings.Split(after, "\n"))
+	beforeSet := map[string]bool{}
+	for _, line := range beforeLines {
+		beforeSet[line] = true
+	}
+	afterSet := map[string]bool{}
+	for _, line := range afterLines {
+		afterSet[line] = true
+	}
+	added := []string{}
+	removed := []string{}
+	for _, line := range afterLines {
+		if !beforeSet[line] {
+			added = append(added, line)
+		}
+	}
+	for _, line := range beforeLines {
+		if !afterSet[line] {
+			removed = append(removed, line)
+		}
+	}
+	parts := []string{}
+	if len(added) > 0 {
+		parts = append(parts, "新增："+strings.Join(added, " / "))
+	}
+	if len(removed) > 0 {
+		parts = append(parts, "移除："+strings.Join(removed, " / "))
+	}
+	if len(parts) == 0 {
+		return "无文本变化"
+	}
+	return strings.Join(parts, "；")
+}
+
 const maxSelfPublicChars = 2400
 
 // SelfState is the versioned self-text surface. ImmutableBase is seeded by the

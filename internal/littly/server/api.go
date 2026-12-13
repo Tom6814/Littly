@@ -33,12 +33,20 @@ var localIndexHTML string
 type API struct {
 	runtime       *Runtime
 	model         brain.ChatModel
+	growthModel   brain.ChatModel
 	ownerToken    string
 	webhookSecret string
 }
 
 func NewAPI(runtime *Runtime, model brain.ChatModel, ownerToken string) *API {
 	return &API{runtime: runtime, model: model, ownerToken: ownerToken}
+}
+
+// WithGrowthModel installs an optional observer model for long-horizon Growth.
+// When absent, Growth deliberately falls back to the same core Brain.
+func (a *API) WithGrowthModel(model brain.ChatModel) *API {
+	a.growthModel = model
+	return a
 }
 
 // WithWebhookSecret enables the generic signed inbound webhook surface. The
@@ -72,6 +80,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v3/goals", a.withAuth(a.handleGoals))
 	mux.HandleFunc("GET /v3/activities", a.withAuth(a.handleActivities))
 	mux.HandleFunc("GET /v3/self", a.withAuth(a.handleSelf))
+	mux.HandleFunc("GET /v3/self/history", a.withAuth(a.handleSelfHistory))
+	mux.HandleFunc("POST /v3/self/rollback", a.withAuth(a.handleRollbackSelf))
 	mux.HandleFunc("GET /v3/channels", a.withAuth(a.handleChannels))
 	mux.HandleFunc("GET /v3/budget", a.withAuth(a.handleBudget))
 	mux.HandleFunc("POST /v3/goals/status", a.withAuth(a.handleGoalStatus))
@@ -195,6 +205,13 @@ func (a *API) handleInboundWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.handleChatInput(w, r, input)
+}
+
+func firstNonNilChatModel(first, fallback brain.ChatModel) brain.ChatModel {
+	if first != nil {
+		return first
+	}
+	return fallback
 }
 
 func parseWebhookTimestamp(raw string) (time.Time, error) {
@@ -427,7 +444,7 @@ func (a *API) handleGrowthProposals(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleGrowth(w http.ResponseWriter, r *http.Request) {
-	result, err := a.runtime.RunGrowth(r.Context(), a.model, life.GrowthRequest{})
+	result, err := a.runtime.RunGrowth(r.Context(), firstNonNilChatModel(a.growthModel, a.model), life.GrowthRequest{})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -668,6 +685,39 @@ func (a *API) handleSelf(w http.ResponseWriter, r *http.Request) {
 	}
 	state.PrivateSelf = ""
 	writeJSON(w, http.StatusOK, state)
+}
+
+func (a *API) handleSelfHistory(w http.ResponseWriter, r *http.Request) {
+	revisions, err := a.runtime.SelfRevisions(r.Context(), 50)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	items := make([]map[string]any, 0, len(revisions))
+	for index, revision := range revisions {
+		diff := ""
+		if index+1 < len(revisions) {
+			diff = persona.DiffSelfText(revisions[index+1].PublicAddendum, revision.PublicAddendum)
+		}
+		items = append(items, map[string]any{"revision": revision, "diff_from_previous": diff})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revisions": items})
+}
+
+func (a *API) handleRollbackSelf(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Version int64 `json:"version"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil || input.Version <= 0 {
+		writeError(w, http.StatusBadRequest, "valid version is required")
+		return
+	}
+	state, err := a.runtime.RollbackSelf(r.Context(), input.Version)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"self": state})
 }
 
 func (a *API) handleACPDetail(w http.ResponseWriter, r *http.Request) {

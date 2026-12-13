@@ -42,6 +42,7 @@ func main() {
 	ownerToken := flag.String("owner-token", os.Getenv("LITTLY_V3_OWNER_TOKEN"), "owner bearer token for the local API")
 	webhookURL := flag.String("webhook-url", os.Getenv("LITTLY_V3_WEBHOOK_URL"), "generic outbound webhook URL for non-local channels")
 	webhookSecret := flag.String("webhook-secret", os.Getenv("LITTLY_V3_WEBHOOK_SECRET"), "optional HMAC secret for outbound webhook delivery")
+	growthModelName := flag.String("growth-model", os.Getenv("LITTLY_GROWTH_MODEL"), "optional separate model for long-horizon Growth; empty uses the main Brain")
 	flag.Parse()
 
 	format := envDefault("LITTLY_FORMAT", "openai")
@@ -53,6 +54,17 @@ func main() {
 		os.Exit(1)
 	}
 	model := server.LLMAdapter{Client: client}
+	growthModel := model
+	if strings.TrimSpace(*growthModelName) != "" {
+		growthFormat := envDefault("LITTLY_GROWTH_FORMAT", format)
+		growthBaseURL := envDefault("LITTLY_GROWTH_BASE_URL", baseURL)
+		growthClient, err := llm.NewForFormat(growthFormat, growthBaseURL, *growthModelName, os.Getenv("LITTLY_GROWTH_API_KEY"), 90, 0)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "configure growth model: %v\n", err)
+			os.Exit(1)
+		}
+		growthModel = server.LLMAdapter{Client: growthClient}
+	}
 	var channel brain.Channel = stdoutChannel{}
 	if *serve {
 		localChannel := server.NewLocalChannel(kernel.RealClock{})
@@ -81,7 +93,7 @@ func main() {
 	defer runtime.Close()
 	ctx := context.Background()
 	if *serve {
-		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, *ownerToken).WithWebhookSecret(*webhookSecret).Handler()}
+		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, *ownerToken).WithGrowthModel(growthModel).WithWebhookSecret(*webhookSecret).Handler()}
 		signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		go func() {
@@ -101,7 +113,7 @@ func main() {
 					_, _ = runtime.Outbox.DeliverPending(signalCtx, "littly", 20)
 					_, _ = runtime.TickLife(signalCtx)
 					_, _, _ = runtime.RunDreamIfDue(signalCtx, model)
-					_, _, _ = runtime.RunGrowthIfDue(signalCtx, model)
+					_, _, _ = runtime.RunGrowthIfDue(signalCtx, growthModel)
 				}
 			}
 		}()
@@ -122,7 +134,7 @@ func main() {
 		return
 	}
 	if *growth {
-		result, err := runtime.RunGrowth(ctx, model, life.GrowthRequest{InstanceID: "littly"})
+		result, err := runtime.RunGrowth(ctx, growthModel, life.GrowthRequest{InstanceID: "littly"})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "growth failed: %v\n", err)
 			os.Exit(1)

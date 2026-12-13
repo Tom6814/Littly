@@ -142,8 +142,15 @@ func (r *GrowthRunner) run(ctx context.Context, request GrowthRequest, contract 
 	for i, j := 0, len(events)-1; i < j; i, j = i+1, j-1 {
 		events[i], events[j] = events[j], events[i]
 	}
+	selfState, selfFound, selfErr := r.persona.Self(ctx, request.InstanceID)
+	if selfErr != nil {
+		return GrowthResult{}, selfErr
+	}
+	if !selfFound {
+		selfState = persona.SelfState{}
+	}
 	response, err := r.model.Chat(ctx, brain.ChatRequest{
-		Route: "growth_shadow", Messages: growthMessages(events),
+		Route: "growth_shadow", Messages: growthMessages(events, selfState),
 		Metadata: map[string]string{"phase": "growth_shadow", "correlation_id": contract.CorrelationID},
 	})
 	if err != nil {
@@ -220,14 +227,26 @@ func echoesPrivateEvidence(draft string, events []store.SourceEvent) bool {
 	return false
 }
 
-func growthMessages(events []store.SourceEvent) []brain.Message {
+func growthMessages(events []store.SourceEvent, selfState persona.SelfState) []brain.Message {
 	var transcript strings.Builder
+	selfUpdated := ""
+	if !selfState.UpdatedAt.IsZero() {
+		selfUpdated = selfState.UpdatedAt.UTC().Format("2006-01-02 15:04:05 UTC")
+	}
 	for _, event := range events {
-		fmt.Fprintf(&transcript, "[%s] %s/%s: %s\n", event.ID, event.Kind, event.Role, event.Content)
+		marker := ""
+		if !selfState.UpdatedAt.IsZero() && event.OccurredAt.After(selfState.UpdatedAt) {
+			marker = " [可能已受当前自我理解影响，不能当作完全独立证据]"
+		}
+		fmt.Fprintf(&transcript, "[%s] %s %s/%s %s: %s%s\n", event.ID, event.OccurredAt.UTC().Format("2006-01-02 15:04"), event.Kind, event.Role, dreamSpeakerLabel(event), event.Content, marker)
+	}
+	var selfText strings.Builder
+	if strings.TrimSpace(selfState.PublicAddendum) != "" || strings.TrimSpace(selfState.PrivateSelf) != "" {
+		fmt.Fprintf(&selfText, "当前自我理解（版本 %d，更新于 %s）：\n公开层：%s\n内部层：%s\n\n", selfState.Version, selfUpdated, selfState.PublicAddendum, selfState.PrivateSelf)
 	}
 	return []brain.Message{
-		{Role: brain.RoleSystem, Content: "你在为一个连续存在的数字人准备影子成长提案。只输出 JSON：{\"summary\":\"...\",\"public_self_draft\":\"可以公开呈现的自我表述\",\"private_notes\":\"内部观察\",\"evidence_event_ids\":[\"...\"]}。必须引用真实 event id；公开草稿不能泄露任何私人关系细节；这会经过证据和隐私校验；通过后会真实成为她新的自我表述。"},
-		{Role: brain.RoleUser, Content: transcript.String()},
+		{Role: brain.RoleSystem, Content: "你在帮助一个连续存在的数字人回望自己的生活，准备一份影子成长观察。你不是另一个人格，也不是在给她下达行为指令。只输出 JSON：{\"summary\":\"...\",\"public_self_draft\":\"可以公开呈现的自我理解\",\"private_notes\":\"内部观察\",\"evidence_event_ids\":[\"...\"]}。必须引用真实 event id；公开草稿不能泄露任何私人关系细节；这会经过证据和隐私校验。自我理解是描述性的，不是命令她以后必须怎样表现；短期情绪、单次事件和已经被当前自我理解影响过的行为，都不能直接证明稳定人格或价值观改变。"},
+		{Role: brain.RoleUser, Content: selfText.String() + transcript.String()},
 	}
 }
 

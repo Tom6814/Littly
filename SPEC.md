@@ -408,7 +408,7 @@ NOW MUST 由结构化状态或专用 `update_now` 工具安全渲染；模型 MU
 
 ### §12.1 SELF.md 结构
 
-SELF MUST 分为 immutable base、public-safe addendum、private/internal self。Growth MUST NOT 修改 immutable base。
+SELF MUST 分为 immutable base、public-safe addendum、private/internal self。Growth MUST NOT 修改 immutable base。注入对话时，public-safe addendum MUST 被经验编译器明确表述为“她此刻对自己的理解”，不得裸奔成逐条必须执行的行为指令；习惯、口癖和近期倾向是描述性、可变化、可重新出现的表现，而不是 obedience rules。
 
 所有 SELF 修改 MUST 有版本、diff、证据、生成时间和回滚路径。自动 patch MUST 支持冲突检测；若基础文本已被后续版本改变，不得盲目覆盖。
 
@@ -439,6 +439,7 @@ Growth 是周度/年度级潜意识复盘，不得处理日常流水。经过证
 每次自动生效 MUST 满足以下验证；不满足时失败并留下 receipt，而不是等待主人批准：
 
 - evidence ids 存在且可访问；
+- Growth 输入 MUST 包含当前 SELF 的版本/更新时间和带时间戳的证据；发生在当前 SELF 更新之后的行为 MUST 被标记为可能受自我理解影响的弱证据，不得被当作完全独立的人格证据；
 - diff schema 校验通过；
 - immutable base 未变；
 - 单次变化幅度受限；
@@ -573,7 +574,7 @@ Prompt 和记忆原文是高敏感数据。日志 MUST 分类、轮转、限制�
 ### §16.2 模型路由
 
 - 主对话与每日 Dream SHOULD 默认共用同一 Brain 模型，以保持第一人称连续性；
-- Growth MAY 配置独立观察者模型；
+- Growth MAY 配置独立观察者模型；未配置时 MUST 回退主 Brain。无论使用哪个模型，Growth 都是同一个 Littly 在更长时间尺度上理解自己，不得被命名、提示或路由成另一个 Agent/人格；
 - utility/cheap classification MAY 使用较小模型；
 - 模型切换 MUST NOT 重置她的身份、记忆或关系。
 

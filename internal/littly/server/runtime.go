@@ -495,6 +495,19 @@ func (r *Runtime) RunGrowthIfDue(ctx context.Context, model brain.ChatModel) (li
 	return result, err == nil, err
 }
 
+func (r *Runtime) SelfRevisions(ctx context.Context, limit int) ([]persona.SelfState, error) {
+	return r.Self.Revisions(ctx, limit)
+}
+
+func (r *Runtime) RollbackSelf(ctx context.Context, version int64) (persona.SelfState, error) {
+	state, err := r.Self.Rollback(ctx, version)
+	if err != nil {
+		return persona.SelfState{}, err
+	}
+	r.Conversation.SetSelfPublic(state.PublicAddendum)
+	return state, nil
+}
+
 func (r *Runtime) ApplyGrowthProposal(ctx context.Context, proposalID string) error {
 	state, err := r.Self.ApplyGrowthProposal(ctx, proposalID)
 	if err != nil {

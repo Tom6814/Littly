@@ -67,6 +67,15 @@ func (s *PostgresStore) migrate() error {
 			version BIGINT NOT NULL,
 			updated_at BIGINT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS v3_self_revisions (
+			instance_id TEXT NOT NULL,
+			version BIGINT NOT NULL,
+			immutable_base TEXT NOT NULL,
+			public_addendum TEXT NOT NULL,
+			private_self TEXT NOT NULL,
+			updated_at BIGINT NOT NULL,
+			PRIMARY KEY(instance_id, version)
+		)`,
 		`CREATE TABLE IF NOT EXISTS v3_workspace_items (
 			id TEXT PRIMARY KEY,
 			instance_id TEXT NOT NULL,
@@ -238,7 +247,36 @@ func (s *PostgresStore) PutSelf(ctx context.Context, state SelfState) error {
 		public_addendum=excluded.public_addendum, private_self=excluded.private_self,
 		version=excluded.version, updated_at=excluded.updated_at`,
 		state.InstanceID, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, state.Version, unixNano(state.UpdatedAt))
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO v3_self_revisions(instance_id, version, immutable_base, public_addendum, private_self, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(instance_id, version) DO NOTHING`,
+		state.InstanceID, state.Version, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, unixNano(state.UpdatedAt))
 	return err
+}
+
+func (s *PostgresStore) SelfRevisions(ctx context.Context, instanceID string, limit int) ([]SelfState, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT immutable_base, public_addendum, private_self, version, updated_at
+		FROM v3_self_revisions WHERE instance_id = ? ORDER BY version DESC LIMIT ?`, instanceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SelfState{}
+	for rows.Next() {
+		state := SelfState{InstanceID: instanceID}
+		var updatedAt int64
+		if err := rows.Scan(&state.ImmutableBase, &state.PublicAddendum, &state.PrivateSelf, &state.Version, &updatedAt); err != nil {
+			return nil, err
+		}
+		state.UpdatedAt = nanoTime(updatedAt)
+		out = append(out, state)
+	}
+	return out, rows.Err()
 }
 
 func (s *PostgresStore) PutGrowthProposal(ctx context.Context, proposal GrowthProposal) error {

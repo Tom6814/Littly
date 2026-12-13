@@ -3,6 +3,7 @@ package persona
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,5 +64,48 @@ func TestSelfRejectsMachineNoiseInPublicAddendum(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected machine noise rejection")
+	}
+}
+
+func TestSelfHistoryDiffAndRollbackAppendNewVersion(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "persona.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	clock := kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC))
+	service := NewSelfService(store, clock, "littly")
+	if _, err := service.EnsureSeeded(ctx, "稳定底色"); err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.PublicAddendum = "我近来更安静。"
+	state.PrivateSelf = "观察：也许只是这段日子累。"
+	state.Version++
+	state.UpdatedAt = clock.Now()
+	if err := store.PutSelf(ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	revisions, err := service.Revisions(ctx, 10)
+	if err != nil || len(revisions) != 2 || revisions[0].Version != 2 || revisions[1].Version != 1 {
+		t.Fatalf("self history missing: %+v err=%v", revisions, err)
+	}
+	if diff := DiffSelfText("", revisions[0].PublicAddendum); !strings.Contains(diff, "我近来更安静") {
+		t.Fatalf("self diff missing added tendency: %q", diff)
+	}
+	restored, err := service.Rollback(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Version != 3 || restored.PublicAddendum != "" {
+		t.Fatalf("rollback did not append restored snapshot: %+v", restored)
+	}
+	revisions, err = service.Revisions(ctx, 10)
+	if err != nil || len(revisions) != 3 {
+		t.Fatalf("rollback erased or failed to append history: %+v err=%v", revisions, err)
 	}
 }
