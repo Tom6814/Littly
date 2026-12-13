@@ -43,6 +43,32 @@ func (p socialSituationProvider) Situation(ctx context.Context, input brain.Inco
 			}
 		}
 	}
+	seenPeople := map[string]bool{input.ActorID: true, "littly": true}
+	for _, participantID := range input.ParticipantIDs {
+		if participantID == "" || seenPeople[participantID] {
+			continue
+		}
+		seenPeople[participantID] = true
+		person, found, err := p.social.Person(ctx, firstNonEmptyString(input.PersonID, "littly"), participantID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		label := person.DisplayName
+		if label == "" {
+			label = person.ID
+		}
+		if person.Relationship != "" {
+			out = append(out, fmt.Sprintf("%s 也在这个社会场域里；你目前把ta理解为%s。", label, person.Relationship))
+		} else {
+			out = append(out, fmt.Sprintf("%s 也在这个社会场域里。", label))
+		}
+		if len(seenPeople) >= 6 {
+			break
+		}
+	}
 	presence, err := p.social.PresenceForConversation(ctx, firstNonEmptyString(input.PersonID, "littly"), input.Channel, input.ConversationID)
 	if err != nil {
 		return nil, err
