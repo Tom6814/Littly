@@ -1,0 +1,126 @@
+:root {
+  /* Material Design 3 Tonal Palette (Organic Sage & Deep Pine) */
+  --md-surface: #f4f7f4;
+  --md-surface-lowest: #ffffff;
+  --md-surface-low: #edf2ee;
+  --md-surface-container: #e6ede8;
+  --md-surface-high: #dde6df;
+  --md-surface-highest: #d3dfd6;
+
+  --md-on-surface: #151c18;
+  --md-on-surface-variant: #424f47;
+  --md-outline: #707d75;
+  --md-outline-variant: #c4d0c7;
+
+  --md-primary: #1a5e4a;
+  --md-primary-hover: #144d3c;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #c4ebd9;
+  --md-on-primary-container: #062b20;
+
+  --md-secondary-container: #d3e5da;
+  --md-on-secondary-container: #12291f;
+
+  --md-tertiary-container: #e5e8d4;
+  --md-on-tertiary-container: #262c14;
+
+  /* Glisse tactile sheen & ambient elevation */
+  --glisse-rim: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  --glisse-shadow-sm: 0 1px 2px rgba(17, 36, 28, 0.04), 0 4px 12px rgba(17, 36, 28, 0.04);
+  --glisse-shadow-md: 0 2px 6px rgba(17, 36, 28, 0.05), 0 12px 28px rgba(17, 36, 28, 0.06);
+  --glisse-hero-bg: radial-gradient(110% 130% at 92% 10%, rgba(182, 228, 206, 0.55) 0%, rgba(230, 237, 232, 0.3) 48%, rgba(255, 255, 255, 0.92) 100%);
+  --glisse-state-hover: rgba(26, 94, 74, 0.07);
+  --glisse-state-active: rgba(26, 94, 74, 0.12);
+  --backdrop-scrim: rgba(16, 24, 20, 0.52);
+
+  /* Semantic state */
+  --status-ok: #1b6b4f;
+  --status-ok-bg: #d7efe4;
+  --status-warn: #8c5316;
+  --status-warn-bg: #f6e7d2;
+  --status-err: #a12c2c;
+  --status-err-bg: #f8dddd;
+
+  /* Observatory Tonal Slate */
+  --obs-surface: #eceff0;
+  --obs-surface-low: #e3e7e9;
+  --obs-surface-card: #f7f9f9;
+  --obs-outline: #c8d0d3;
+  --obs-bg-surface: var(--obs-surface-low);
+  --obs-border: var(--obs-outline);
+
+  /* Typography: 2 families max + tabular-nums */
+  --font-sans: 'Plus Jakarta Sans', 'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+
+  /* Strict 3 body sizes below H1 */
+  --text-sm: 0.8125rem;      /* 13px */
+  --text-body: 0.9375rem;    /* 15px */
+  --text-heading: 1.1875rem; /* 19px */
+
+  /* Exempt architectural display scale */
+  --text-wordmark: 1.125rem;
+  --text-display: clamp(1.625rem, 2.6vw, 2.25rem);
+
+  /* Expressive MD3 Radii */
+  --radius-sm: 12px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --radius-xl: 28px;
+  --radius-pill: 9999px;
+
+  /* M3 Emphasized Motion */
+  --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 180ms;
+  --dur-med: 240ms;
+
+  /* Layout */
+  --rail-width: 88px;
+  --max-width: 1120px;
+}
+
+[data-theme='dark'] {
+  --md-surface: #101512;
+  --md-surface-lowest: #0b0f0d;
+  --md-surface-low: #161c19;
+  --md-surface-container: #1c231f;
+  --md-surface-high: #232c27;
+  --md-surface-highest: #2b3630;
+
+  --md-on-surface: #e6eee8;
+  --md-on-surface-variant: #b2c0b7;
+  --md-outline: #7c8b82;
+  --md-outline-variant: #323f37;
+
+  --md-primary: #6fd0b0;
+  --md-primary-hover: #83dcbf;
+  --md-on-primary: #062a1e;
+  --md-primary-container: #144939;
+  --md-on-primary-container: #c5efdd;
+
+  --md-secondary-container: #223b31;
+  --md-on-secondary-container: #cfe7db;
+
+  --md-tertiary-container: #303722;
+  --md-on-tertiary-container: #e0e7ca;
+
+  --glisse-rim: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --glisse-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.25), 0 6px 16px rgba(0, 0, 0, 0.22);
+  --glisse-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.32), 0 14px 32px rgba(0, 0, 0, 0.28);
+  --glisse-hero-bg: radial-gradient(110% 130% at 92% 10%, rgba(36, 102, 81, 0.34) 0%, rgba(28, 35, 31, 0.72) 52%, rgba(22, 28, 25, 0.96) 100%);
+  --glisse-state-hover: rgba(111, 208, 176, 0.09);
+  --glisse-state-active: rgba(111, 208, 176, 0.16);
+  --backdrop-scrim: rgba(0, 0, 0, 0.68);
+
+  --status-ok: #6fd0b0;
+  --status-ok-bg: rgba(111, 208, 176, 0.14);
+  --status-warn: #e2aa5e;
+  --status-warn-bg: rgba(226, 170, 94, 0.14);
+  --status-err: #e57d7d;
+  --status-err-bg: rgba(229, 125, 125, 0.14);
+
+  --obs-surface: #0e1213;
+  --obs-surface-low: #14191b;
+  --obs-surface-card: #181f21;
+  --obs-outline: #2a3438;
+}

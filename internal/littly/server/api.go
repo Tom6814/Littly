@@ -36,6 +36,7 @@ type API struct {
 	growthModel   brain.ChatModel
 	ownerToken    string
 	webhookSecret string
+	setup         *SetupManager
 }
 
 func NewAPI(runtime *Runtime, model brain.ChatModel, ownerToken string) *API {
@@ -57,6 +58,11 @@ func (a *API) WithWebhookSecret(secret string) *API {
 	return a
 }
 
+func (a *API) WithSetupManager(mgr *SetupManager) *API {
+	a.setup = mgr
+	return a
+}
+
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -67,16 +73,25 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/webhook/inbound", a.handleInboundWebhook)
 	mux.HandleFunc("GET /v3/now", a.withAuth(a.handleNow))
 	mux.HandleFunc("GET /v3/status", a.withAuth(a.handleStatus))
+	mux.HandleFunc("GET /v3/setup/status", a.withAuth(a.handleSetupStatus))
+	mux.HandleFunc("POST /v3/setup/config", a.withAuth(a.handleSetupConfig))
+	mux.HandleFunc("POST /v3/setup/test", a.withAuth(a.handleSetupTest))
+	mux.HandleFunc("POST /v3/setup/complete", a.withAuth(a.handleSetupComplete))
 	mux.HandleFunc("POST /v3/people", a.withAuth(a.handlePutPerson))
 	mux.HandleFunc("GET /v3/people", a.withAuth(a.handlePeople))
+	mux.HandleFunc("GET /v3/people/{id}/accounts", a.withAuth(a.handlePersonAccounts))
 	mux.HandleFunc("GET /v3/relationships", a.withAuth(a.handleRelationships))
 	mux.HandleFunc("POST /v3/accounts/bind", a.withAuth(a.handleBindAccount))
 	mux.HandleFunc("GET /v3/accounts/lookup", a.withAuth(a.handleLookupAccount))
 	mux.HandleFunc("POST /v3/presence", a.withAuth(a.handlePutPresence))
 	mux.HandleFunc("GET /v3/channel/poll", a.withAuth(a.handleChannelPoll))
 	mux.HandleFunc("GET /v3/history", a.withAuth(a.handleHistory))
+	mux.HandleFunc("GET /v3/events/{id}", a.withAuth(a.handleEventByID))
 	mux.HandleFunc("POST /v3/events/revise", a.withAuth(a.handleReviseEvent))
+	mux.HandleFunc("GET /v3/memories", a.withAuth(a.handleMemories))
+	mux.HandleFunc("GET /v3/knowledge", a.withAuth(a.handleKnowledge))
 	mux.HandleFunc("GET /v3/debug/trace", a.withAuth(a.handleDebugTrace))
+	mux.HandleFunc("GET /v3/debug/traces", a.withTraceAuth(a.handleReasoningTraces))
 	mux.HandleFunc("GET /v3/debug/reasoning", a.withTraceAuth(a.handleReasoningTrace))
 	mux.HandleFunc("GET /v3/debug/reasoning/health", a.withTraceAuth(a.handleReasoningTraceHealth))
 	mux.HandleFunc("POST /v3/debug/reasoning/delete", a.withTraceAuth(a.handleDeleteReasoningTrace))
@@ -969,6 +984,191 @@ func (a *API) handleDebugTrace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+func (a *API) ownerViewer(r *http.Request, conversationID string) memory.Viewer {
+	viewer := memory.Viewer{PeopleID: "owner", ConversationID: conversationID}
+	if accounts, err := a.runtime.Social.AccountsForPerson(r.Context(), "littly", "owner"); err == nil {
+		for _, account := range accounts {
+			if account.Verified {
+				viewer.AliasIDs = append(viewer.AliasIDs, stableAPIID("external", account.Channel+"\x00"+account.ExternalID))
+			}
+		}
+	}
+	return viewer
+}
+
+func (a *API) handlePersonAccounts(w http.ResponseWriter, r *http.Request) {
+	personID := strings.TrimSpace(r.PathValue("id"))
+	if personID == "" {
+		writeError(w, http.StatusBadRequest, "person id is required")
+		return
+	}
+	accounts, err := a.runtime.Social.AccountsForPerson(r.Context(), "littly", personID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if accounts == nil {
+		accounts = []social.ChannelAccount{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
+}
+
+func (a *API) handleMemories(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	viewer := a.ownerViewer(r, strings.TrimSpace(r.URL.Query().Get("conversation_id")))
+	records, err := a.runtime.Projections.QueryMemories(r.Context(), memory.MemoryQuery{
+		InstanceID: "littly",
+		Viewer:     viewer,
+		Text:       strings.TrimSpace(r.URL.Query().Get("q")),
+		Limit:      limit,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	items := make([]map[string]any, 0, len(records))
+	for _, rec := range records {
+		if !memory.AudienceVisible(store.SourceEvent{
+			AudienceScope:     rec.AudienceScope,
+			AudiencePeopleIDs: rec.AudiencePeopleIDs,
+			ConversationID:    rec.AudienceConversationID,
+		}, viewer) {
+			continue
+		}
+		var occurredFrom, occurredTo time.Time
+		for _, eventID := range rec.SourceEventIDs {
+			ev, found, evErr := a.runtime.Events.CurrentEvent(r.Context(), eventID)
+			if evErr != nil || !found || ev.OccurredAt.IsZero() {
+				continue
+			}
+			if occurredFrom.IsZero() || ev.OccurredAt.Before(occurredFrom) {
+				occurredFrom = ev.OccurredAt
+			}
+			if occurredTo.IsZero() || ev.OccurredAt.After(occurredTo) {
+				occurredTo = ev.OccurredAt
+			}
+		}
+		item := map[string]any{
+			"id":                       rec.ID,
+			"text":                     rec.Text,
+			"kind":                     rec.Kind,
+			"audience_scope":           rec.AudienceScope,
+			"audience_people_ids":      rec.AudiencePeopleIDs,
+			"audience_conversation_id": rec.AudienceConversationID,
+			"source_event_ids":         rec.SourceEventIDs,
+			"confidence":               rec.Confidence,
+			"uncertain":                rec.Uncertain,
+			"lifecycle":                rec.Lifecycle,
+			"pinned":                   rec.Pinned,
+			"recall_count":             rec.RecallCount,
+			"recall_score":             rec.RecallScore,
+			"created_at":               rec.CreatedAt,
+			"updated_at":               rec.UpdatedAt,
+			"last_recalled_at":         rec.LastRecalledAt,
+		}
+		if !occurredFrom.IsZero() {
+			item["source_occurred_from"] = occurredFrom
+			item["source_occurred_to"] = occurredTo
+		}
+		items = append(items, item)
+		if len(items) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"memories": items})
+}
+
+func (a *API) handleKnowledge(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	viewer := a.ownerViewer(r, strings.TrimSpace(r.URL.Query().Get("conversation_id")))
+	records, err := a.runtime.Projections.QueryKnowledge(r.Context(), memory.KnowledgeQuery{
+		InstanceID: "littly",
+		Viewer:     viewer,
+		Text:       strings.TrimSpace(r.URL.Query().Get("q")),
+		Limit:      limit,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	items := make([]memory.KnowledgeRecord, 0, len(records))
+	for _, rec := range records {
+		if !memory.AudienceVisible(store.SourceEvent{
+			AudienceScope:     rec.AudienceScope,
+			AudiencePeopleIDs: rec.AudiencePeopleIDs,
+		}, viewer) {
+			continue
+		}
+		items = append(items, rec)
+		if len(items) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"knowledge": items})
+}
+
+func (a *API) handleEventByID(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "event id is required")
+		return
+	}
+	event, found, err := a.runtime.Events.CurrentEvent(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "event not found")
+		return
+	}
+	viewer := a.ownerViewer(r, event.ConversationID)
+	if !memory.AudienceVisible(event, viewer) {
+		writeError(w, http.StatusForbidden, "event is outside current audience scope")
+		return
+	}
+	revisions, _ := a.runtime.Events.Revisions(r.Context(), id)
+	if revisions == nil {
+		revisions = []store.EventRevision{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"event": event, "revisions": revisions})
+}
+
+func (a *API) handleReasoningTraces(w http.ResponseWriter, r *http.Request) {
+	if a.runtime.TraceStore == nil {
+		writeError(w, http.StatusNotFound, "reasoning trace store unavailable")
+		return
+	}
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	traces, err := a.runtime.TraceStore.RecentTraces(r.Context(), limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"traces": traces})
+}
+
 func (a *API) handleReasoningTrace(w http.ResponseWriter, r *http.Request) {
 	correlationID := strings.TrimSpace(r.URL.Query().Get("correlation_id"))
 	if correlationID == "" {
@@ -1046,14 +1246,7 @@ func (a *API) handleHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	viewer := memory.Viewer{PeopleID: "owner", ConversationID: conversationID}
-	if accounts, err := a.runtime.Social.AccountsForPerson(r.Context(), "littly", "owner"); err == nil {
-		for _, account := range accounts {
-			if account.Verified {
-				viewer.AliasIDs = append(viewer.AliasIDs, stableAPIID("external", account.Channel+"\x00"+account.ExternalID))
-			}
-		}
-	}
+	viewer := a.ownerViewer(r, conversationID)
 	items := make([]map[string]any, 0, len(events))
 	for i := len(events) - 1; i >= 0; i-- {
 		event := events[i]
@@ -1064,7 +1257,14 @@ func (a *API) handleHistory(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		items = append(items, map[string]any{
-			"id": event.ID, "role": event.Role, "content": event.Content, "occurred_at": event.OccurredAt,
+			"id":             event.ID,
+			"role":           event.Role,
+			"content":        event.Content,
+			"occurred_at":    event.OccurredAt,
+			"recorded_at":    event.RecordedAt,
+			"time_precision": event.TimePrecision,
+			"correlation_id": event.CorrelationID,
+			"actor_id":       event.ActorID,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": items})

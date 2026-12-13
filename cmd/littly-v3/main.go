@@ -50,28 +50,40 @@ func main() {
 	format := envDefault("LITTLY_FORMAT", "openai")
 	baseURL := os.Getenv("LITTLY_BASE_URL")
 	modelName := envDefault("LITTLY_MODEL", "deepseek-flash")
+	thinking := envDefault("LITTLY_THINKING", "enabled")
+	reasoningEffort := envDefault("LITTLY_REASONING_EFFORT", "high")
+	streamMode := envDefault("LITTLY_STREAM", "auto")
+
+	var initialModel brain.ChatModel
 	client, err := llm.New(config.Brain{
 		Format: format, BaseURL: baseURL, Model: modelName, TimeoutSeconds: 90,
-		Thinking: envDefault("LITTLY_THINKING", "enabled"), ReasoningEffort: envDefault("LITTLY_REASONING_EFFORT", "high"), Stream: envDefault("LITTLY_STREAM", "auto"),
+		Thinking: thinking, ReasoningEffort: reasoningEffort, Stream: streamMode,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "configure model: %v\n", err)
-		os.Exit(1)
+		if !*serve {
+			fmt.Fprintf(os.Stderr, "configure model: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "notice: model not configured yet (%v); starting in first-run onboarding mode\n", err)
+	} else {
+		initialModel = server.LLMAdapter{Client: client}
 	}
-	model := server.LLMAdapter{Client: client}
-	growthModel := model
+	modelSwap := server.NewSwappableModel(initialModel)
+	var model brain.ChatModel = modelSwap
+	growthSwap := server.NewSwappableModel(initialModel)
+	var growthModel brain.ChatModel = growthSwap
 	if strings.TrimSpace(*growthModelName) != "" {
 		growthFormat := envDefault("LITTLY_GROWTH_FORMAT", format)
 		growthBaseURL := envDefault("LITTLY_GROWTH_BASE_URL", baseURL)
 		growthClient, err := llm.New(config.Brain{
 			Format: growthFormat, BaseURL: growthBaseURL, Model: *growthModelName, APIKey: os.Getenv("LITTLY_GROWTH_API_KEY"), TimeoutSeconds: 90,
-			Thinking: envDefault("LITTLY_THINKING", "enabled"), ReasoningEffort: envDefault("LITTLY_REASONING_EFFORT", "high"), Stream: envDefault("LITTLY_STREAM", "auto"),
+			Thinking: thinking, ReasoningEffort: reasoningEffort, Stream: streamMode,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "configure growth model: %v\n", err)
 			os.Exit(1)
 		}
-		growthModel = server.LLMAdapter{Client: growthClient}
+		growthSwap.Swap(server.LLMAdapter{Client: growthClient})
 	}
 	var channel brain.Channel = stdoutChannel{}
 	if *serve {
@@ -101,7 +113,16 @@ func main() {
 	defer runtime.Close()
 	ctx := context.Background()
 	if *serve {
-		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, *ownerToken).WithGrowthModel(growthModel).WithWebhookSecret(*webhookSecret).Handler()}
+		setupMgr := server.NewSetupManager(*dataDir, runtime, modelSwap, growthSwap, server.StoredModelConfig{
+			Format:          format,
+			BaseURL:         baseURL,
+			Model:           modelName,
+			Thinking:        thinking,
+			ReasoningEffort: reasoningEffort,
+			Stream:          streamMode,
+			TimeoutSeconds:  90,
+		})
+		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, *ownerToken).WithGrowthModel(growthModel).WithWebhookSecret(*webhookSecret).WithSetupManager(setupMgr).Handler()}
 		signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		go func() {

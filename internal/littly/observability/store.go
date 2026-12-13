@@ -595,6 +595,69 @@ func (s *Store) Trace(ctx context.Context, correlationID string) (TraceReplay, e
 	return replay, toolRows.Err()
 }
 
+type TraceSummary struct {
+	CorrelationID string    `json:"correlation_id"`
+	TurnID        string    `json:"turn_id"`
+	Route         string    `json:"route"`
+	Provider      string    `json:"provider"`
+	Model         string    `json:"model"`
+	Status        string    `json:"status"`
+	Rounds        int       `json:"rounds"`
+	ToolCount     int       `json:"tool_count"`
+	StartedAt     time.Time `json:"started_at"`
+	EndedAt       time.Time `json:"ended_at"`
+	Redacted      bool      `json:"redacted"`
+	Truncated     bool      `json:"truncated"`
+}
+
+func (s *Store) RecentTraces(ctx context.Context, limit int) ([]TraceSummary, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT
+		mc.correlation_id,
+		MAX(mc.turn_id),
+		MAX(mc.route),
+		MAX(mc.provider),
+		MAX(mc.model),
+		CASE
+			WHEN SUM(CASE WHEN mc.status = 'error' THEN 1 ELSE 0 END) > 0 THEN 'error'
+			WHEN SUM(CASE WHEN mc.status = 'partial' THEN 1 ELSE 0 END) > 0 THEN 'partial'
+			ELSE 'success'
+		END AS status,
+		COUNT(*) AS rounds,
+		(SELECT COUNT(*) FROM reasoning_tool_executions te WHERE te.correlation_id = mc.correlation_id) AS tool_count,
+		MIN(mc.started_at),
+		MAX(mc.ended_at),
+		MAX(mc.redacted),
+		MAX(mc.truncated)
+		FROM reasoning_model_calls mc
+		WHERE mc.correlation_id != ''
+		GROUP BY mc.correlation_id
+		ORDER BY MAX(mc.started_at) DESC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TraceSummary{}
+	for rows.Next() {
+		var item TraceSummary
+		var started, ended int64
+		var redacted, truncated int
+		if err := rows.Scan(&item.CorrelationID, &item.TurnID, &item.Route, &item.Provider, &item.Model,
+			&item.Status, &item.Rounds, &item.ToolCount, &started, &ended, &redacted, &truncated); err != nil {
+			return nil, err
+		}
+		item.StartedAt = timeFromNano(started)
+		item.EndedAt = timeFromNano(ended)
+		item.Redacted = redacted != 0
+		item.Truncated = truncated != 0
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 // DeleteBefore removes controlled trace rows older than cutoff. This is an
 // explicit retention mechanism; it does not delete SourceEvents or life memory.
 func (s *Store) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, int64, error) {

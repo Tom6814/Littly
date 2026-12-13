@@ -16,6 +16,7 @@ import (
 
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/memory"
 	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/social"
 	"github.com/felinics/memoh/internal/littly/store"
@@ -781,5 +782,127 @@ func TestAPIReasoningTraceRequiresExplicitOwnerTokenEvenWhenAPIOpen(t *testing.T
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("ownerless trace status=%d", resp.StatusCode)
+	}
+}
+
+func TestAPILifeInterfaceReadEndpointsAndAudienceBoundary(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	model.QueueText("今天阳光很好。")
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	defer runtime.Close()
+	server := httptest.NewServer(NewAPI(runtime, model, "secret").Handler())
+	defer server.Close()
+
+	ctx := context.Background()
+	now := runtime.Clock.Now()
+	events, err := runtime.Events.AppendEvents(ctx,
+		store.SourceEvent{
+			ID: "ev_pub_1", PersonID: "littly", ConversationID: "local", ConversationType: "dm",
+			Channel: "local", ActorID: "owner", AudienceScope: store.AudienceDyadPrivate,
+			AudiencePeopleIDs: []string{"owner"}, Role: "user", Kind: store.EventKindMessage,
+			Content: "周末想去海边", OccurredAt: now.Add(-2 * time.Hour), RecordedAt: now.Add(-2 * time.Hour),
+			TimePrecision: "exact",
+		},
+		store.SourceEvent{
+			ID: "ev_priv_1", PersonID: "littly", ConversationID: "inner", ConversationType: "internal",
+			Channel: "internal", ActorID: "littly", AudienceScope: store.AudienceAgentPrivate,
+			Role: "assistant", Kind: store.EventKindWhisper,
+			Content: "内心悄悄话", OccurredAt: now.Add(-time.Hour), RecordedAt: now.Add(-time.Hour),
+			TimePrecision: "exact",
+		},
+	)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("append events: %v", err)
+	}
+	_ = runtime.Projections.PutMemory(ctx, memory.MemoryRecord{
+		ID: "mem_vis", InstanceID: "littly", Text: "主人周末想去海边", Kind: "episodic",
+		AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"owner"},
+		SourceEventIDs: []string{"ev_pub_1"}, SourceHash: "h1", Confidence: 0.9, Lifecycle: "active",
+		CreatedAt: now, UpdatedAt: now,
+	})
+	_ = runtime.Projections.PutMemory(ctx, memory.MemoryRecord{
+		ID: "mem_priv", InstanceID: "littly", Text: "不能泄露的内心记忆", Kind: "episodic",
+		AudienceScope: store.AudienceAgentPrivate,
+		SourceEventIDs: []string{"ev_priv_1"}, SourceHash: "h2", Confidence: 0.9, Lifecycle: "active",
+		CreatedAt: now, UpdatedAt: now,
+	})
+	_ = runtime.Projections.PutKnowledge(ctx, memory.KnowledgeRecord{
+		ID: "know_1", InstanceID: "littly", DocumentID: "doc_sea", Span: "p1",
+		Text: "潮汐表说明", AudienceScope: store.AudienceAgentPublic,
+		CreatedAt: now, UpdatedAt: now,
+	})
+
+	doGet := func(path string) *http.Response {
+		req, _ := http.NewRequest(http.MethodGet, server.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		return resp
+	}
+
+	// Memories should include mem_vis (with source_occurred_from) and exclude mem_priv.
+	resp := doGet("/v3/memories")
+	var memPayload struct {
+		Memories []map[string]any `json:"memories"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&memPayload)
+	_ = resp.Body.Close()
+	if len(memPayload.Memories) != 1 || memPayload.Memories[0]["id"] != "mem_vis" || memPayload.Memories[0]["source_occurred_from"] == nil {
+		t.Fatalf("unexpected memories payload: %+v", memPayload)
+	}
+
+	// Knowledge should return know_1.
+	resp = doGet("/v3/knowledge")
+	var knowPayload struct {
+		Knowledge []memory.KnowledgeRecord `json:"knowledge"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&knowPayload)
+	_ = resp.Body.Close()
+	if len(knowPayload.Knowledge) != 1 || knowPayload.Knowledge[0].ID != "know_1" {
+		t.Fatalf("unexpected knowledge payload: %+v", knowPayload)
+	}
+
+	// Event lookup: visible returns 200, agent_private returns 403.
+	resp = doGet("/v3/events/ev_pub_1")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("visible event status=%d", resp.StatusCode)
+	}
+	resp = doGet("/v3/events/ev_priv_1")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("private event status=%d, want 403", resp.StatusCode)
+	}
+
+	// Chat to create a trace, then verify /v3/debug/traces and enhanced /v3/history.
+	chatBody := []byte(`{"request_key":"life-ui-1","conversation_id":"local","actor_id":"owner","peer_id":"owner","content":"今天怎么样"}`)
+	chatReq, _ := http.NewRequest(http.MethodPost, server.URL+"/v3/chat", bytes.NewReader(chatBody))
+	chatReq.Header.Set("Authorization", "Bearer secret")
+	chatResp, err := http.DefaultClient.Do(chatReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = chatResp.Body.Close()
+
+	resp = doGet("/v3/debug/traces?limit=10")
+	var tracePayload struct {
+		Traces []map[string]any `json:"traces"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&tracePayload)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(tracePayload.Traces) == 0 {
+		t.Fatalf("unexpected traces payload: status=%d %+v", resp.StatusCode, tracePayload)
+	}
+
+	resp = doGet("/v3/history?conversation_id=local")
+	var histPayload struct {
+		Events []map[string]any `json:"events"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&histPayload)
+	_ = resp.Body.Close()
+	if len(histPayload.Events) == 0 || histPayload.Events[0]["recorded_at"] == nil {
+		t.Fatalf("history missing additive fields: %+v", histPayload)
 	}
 }

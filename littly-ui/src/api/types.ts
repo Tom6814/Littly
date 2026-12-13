@@ -1,206 +1,357 @@
-/** 控制台 API 数据模型（与 console-api 的视图映射对齐）。 */
+export interface NowState {
+  instance_id?: string
+  doing?: string
+  feeling?: string
+  situation?: string[] | null
+  open_loops?: string[] | null
+  updated_at?: string
+}
 
-export interface User {
+export interface RuntimeStatus {
+  instance_id: string
+  activity: string
+  background_tokens_today: number
+  background_token_limit: number
+  background_budget_pressure: number
+  latest_change_seq: number
+  dream_cursor: number
+  pending_growth_proposals: number
+}
+
+export interface SourceEvent {
   id: string
-  username: string
+  instance_id?: string
+  person_id?: string
+  conversation_id?: string
+  conversation_type?: string
+  channel?: string
+  actor_id?: string
+  audience_scope?: string
+  audience_people_ids?: string[]
   role?: string
+  kind?: string
+  content: string
+  payload?: Record<string, unknown>
+  occurred_at?: string
+  recorded_at?: string
+  time_precision?: string
+  correlation_id?: string
+  lifecycle?: string
 }
 
-export interface Bot {
+export interface EventRevision {
   id: string
-  name: string
-  avatarUrl?: string
-  createdAt?: string
-  settings?: Record<string, unknown>
-}
-
-export interface ChatMessagePiece {
-  type: 'text' | 'image' | 'voice' | 'file' | string
-  text?: string
-  url?: string
-  name?: string
-}
-
-export interface ChatMessage {
-  id: string
-  role: 'user' | 'assistant' | 'system' | string
-  sender: string
-  botId: string
-  createdAt: string
-  text: string
-  pieces: ChatMessagePiece[]
-  replyType?: string
-  call?: { callId?: string; durationSec?: number; initiator?: string; summary?: string; transcript?: string[] }
-  reasoning?: string
-  deliveryStatus?: string
-  bufferStatus?: string
-  bufferFireAt?: string
-  /** 本地乐观消息（尚未落库）。 */
-  pending?: boolean
-}
-
-export interface Conversation {
-  sender: string
-  name: string
-  isOwner: boolean
-  messageCount: number
-  lastMessage: ChatMessage
-  lastAt: string
-}
-
-export interface ChatResponse {
-  messages: ChatMessage[]
-  reply: string
-  toolCalls: unknown[]
-  thinkingLength: number
-  silent: boolean
-}
-
-export interface BufferStatus {
-  buffered: boolean
-  fireAt?: string | null
-  count: number
-}
-
-export type AgentStatus = 'thinking' | 'generating' | 'tool' | 'silent' | string
-
-export interface StreamToolCall {
-  id: string
-  name: string
-  status: string
-}
-
-export interface Character {
-  id: string
-  name: string
-  avatarUrl?: string
-  description?: string
-  persona?: string
-  scenario?: string
-  firstMes?: string
-  spec?: string
-  /** characterView 把 chara_card_v2 的 data 解析成 card 对象。 */
-  card?: Record<string, unknown>
-  createdAt?: string
-  [key: string]: unknown
-}
-
-export interface OnboardingState {
-  completed: boolean
-  steps: {
-    model?: boolean
-    persona?: boolean
-    wechat?: boolean
-  }
-  /** mock = 后端 onboarding API 尚未就绪时本地降级。 */
-  source?: 'api' | 'mock'
-}
-
-export interface TestModelResult {
-  ok: boolean
-  latencyMs?: number
-  error?: string
-  model?: string
-}
-
-export interface WechatStatus {
-  bound: boolean
-  botId?: string
-  ilinkBotId?: string
-  ilinkUserId?: string
-  nickname?: string
-  /** connected | connecting | session_expired | error | stopped */
-  status?: string
-  /** iLink 24h 会话窗口是否新鲜（可主动发消息） */
-  windowFresh?: boolean
-  lastInboundAt?: number
-  friendQrDataUrl?: string
-  friendQrExpiresAt?: string
-  /** 名片码的协议依据说明（后端提供，直接展示） */
-  note?: string
-  error?: string
-}
-
-export interface WechatQrSession {
-  sessionId: string
-  qrDataUrl: string
-  expiresAt?: string
-}
-
-export interface WechatQrPoll {
-  status: 'wait' | 'scanned' | 'scaned' | 'expired' | 'confirmed' | 'failed' | 'scaned_but_redirect' | string
-  qrDataUrl?: string
-  expiresAt?: string
-  error?: string
-  ilinkBotId?: string
-  ilinkUserId?: string
-}
-
-export interface BindStatusItem {
+  event_id: string
   kind: string
-  token: string
-  expiresAt: string
+  content?: string
+  reason?: string
+  created_by?: string
+  created_at?: string
 }
 
-export interface BindCode {
+export interface HistoryMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  occurred_at: string
+  recorded_at?: string
+  time_precision?: string
+  correlation_id?: string
+  actor_id?: string
+  pending?: boolean
+  failed?: boolean
+}
+
+export interface Goal {
+  id: string
+  instance_id?: string
+  text: string
+  kind: string
+  status: string
+  source_event_id?: string
+  target_person_id?: string
+  due_at?: string
+  due_text?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface WorkspaceItem {
+  id: string
+  kind?: string
+  title: string
+  content: string
+  source_event_id?: string
+  updated_at?: string
+}
+
+export interface MemoryItem {
+  id: string
+  text: string
+  kind: string
+  audience_scope: string
+  audience_people_ids?: string[]
+  source_event_ids: string[]
+  confidence: number
+  uncertain: boolean
+  lifecycle: string
+  pinned: boolean
+  recall_count: number
+  recall_score: number
+  created_at: string
+  updated_at: string
+  last_recalled_at?: string
+  source_occurred_from?: string
+  source_occurred_to?: string
+}
+
+export interface KnowledgeItem {
+  id: string
+  title?: string
+  text: string
+  origin?: string
+  document_id: string
+  span: string
+  audience_scope?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface Person {
+  id: string
+  display_name?: string
+  nickname?: string
+  timezone?: string
+  tier?: string
+  relationship?: string
+  boundaries?: string[]
+  important?: boolean
+  brief?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface ChannelAccount {
+  id: string
+  person_id: string
   channel: string
-  code: string
-  expiresAt?: string
-  deepLink?: string
-  instruction?: string
-  [key: string]: unknown
+  external_id: string
+  conversation_id?: string
+  verified: boolean
+  updated_at?: string
 }
 
-export interface ChannelConfig {
-  enabled?: boolean
-  [key: string]: unknown
+export interface RelationshipAssessment {
+  id: string
+  person_id: string
+  tier?: string
+  relationship?: string
+  boundaries?: string[]
+  brief?: string
+  summary?: string
+  source_event_ids?: string[]
+  certainty: 'confirmed' | 'speculative' | 'contested' | string
+  needs_confirmation?: boolean
+  confirmation_question?: string
+  supersedes_id?: string
+  created_by?: string
+  created_at?: string
 }
 
-export interface AiSettings {
-  /** Wire protocol: openai | responses | anthropic | google. */
-  format?: string
-  formats?: string[]
-  baseUrl?: string
-  apiKey?: string
-  model?: string
-  chatModel?: string
-  embeddingModel?: string
-  reasoningModel?: string
-  [key: string]: unknown
+export interface SelfState {
+  instance_id?: string
+  immutable_base?: string
+  public_addendum?: string
+  version?: number
+  updated_at?: string
 }
 
-export interface PlatformSettings {
-  [key: string]: unknown
+export interface SelfRevision {
+  version: number
+  public_addendum?: string
+  summary?: string
+  diff_from_previous?: string
+  created_at?: string
 }
 
-export interface ActivityStats {
-  daily?: Array<{ date: string; messages: number }>
-  totals?: Record<string, unknown>
-  /** 后端出参是 {name, count}（旧映射曾用 {action,c}，这里统一成 name/count）。 */
-  toolCalls?: Array<{ name: string; count: number }>
-  [key: string]: unknown
+export interface GrowthProposal {
+  id: string
+  outcome: 'no_change' | 'observation' | 'revision' | string
+  scope?: string
+  summary?: string
+  observation?: string
+  base_version?: number
+  public_self_draft?: string
+  evidence_event_ids?: string[]
+  status: string
+  created_at?: string
+  updated_at?: string
 }
 
-export interface PluginsData {
-  installed?: Array<Record<string, unknown>>
-  bundles?: Array<Record<string, unknown>>
-  mcp?: Array<Record<string, unknown>>
-  tools?: Array<Record<string, unknown>>
-  skills?: Array<Record<string, unknown>>
-  dsh?: Array<Record<string, unknown>>
-  [key: string]: unknown
+export interface BudgetSnapshot {
+  background_tokens_today: number
+  daily_limit: number
+  pressure: number
+  proactive_interruptions_today: number
 }
 
-export interface DebugPrompt {
-  prompt?: string
-  systemPrompt?: string
-  [key: string]: unknown
+export interface TraceSummary {
+  correlation_id: string
+  turn_id: string
+  route: string
+  provider: string
+  model: string
+  status: string
+  rounds: number
+  tool_count: number
+  started_at: string
+  ended_at: string
+  redacted: boolean
+  truncated: boolean
 }
 
-export interface AuditEntry {
-  id?: string
+export interface ModelCallRecord {
+  id: string
+  provider: string
+  model: string
+  route: string
+  correlation_id: string
+  turn_id: string
+  round: number
+  thinking_enabled: boolean
+  status: string
+  error_message?: string
+  reasoning_content?: string
+  content?: string
+  reasoning_origin?: string
+  reasoning_state?: string
+  content_state?: string
+  started_at: string
+  ended_at: string
+  redacted: boolean
+  truncated: boolean
+  usage?: {
+    prompt_tokens?: number
+    completion_tokens?: number
+    total_tokens?: number
+  }
+  memory_refs?: string[]
+}
+
+export interface ToolExecutionRecord {
+  id: string
+  model_call_id: string
+  correlation_id: string
+  round: number
+  call_id: string
+  tool_name: string
+  arguments_json?: unknown
+  status: string
+  result_content?: string
+  error_class?: string
+  error_message?: string
+  untrusted: boolean
+  started_at: string
+  ended_at: string
+  redacted: boolean
+  truncated: boolean
+}
+
+export interface TraceReplay {
+  correlation_id: string
+  model_calls?: ModelCallRecord[]
+  tool_executions?: ToolExecutionRecord[]
+}
+
+export interface TraceHealth {
+  model_write_failures?: number
+  tool_write_failures?: number
+  last_model_write_success_at?: string
+  persisted_model_calls?: number
+  degraded?: boolean
+}
+
+export interface ProviderDescriptor {
+  format: string
+  label: string
+  description: string
+  default_base_url: string
+  requires_api_key: boolean
+  supports_images: boolean
+  supports_tools: boolean
+  supports_thinking: boolean
+  default_model: string
+  is_dev_offline: boolean
+}
+
+export interface PublicModelConfig {
+  format: string
+  base_url: string
+  model: string
+  has_api_key: boolean
+  api_key_source: string
+  api_key_masked?: string
+  thinking: string
+  reasoning_effort: string
+  stream: string
+  timeout_seconds: number
+}
+
+export interface SetupCheckItem {
+  id: string
+  label: string
+  status: string
+  detail: string
+  duration_ms?: number
+}
+
+export interface SetupTestReport {
+  ok: boolean
+  tested_at: string
+  summary: string
+  error_code?: string
+  checks: SetupCheckItem[]
+}
+
+export interface SetupChecklistItem {
+  id: string
+  title: string
+  level: string
+  status: string
+  detail: string
+}
+
+export interface SetupStatus {
+  state: string
+  initialized: boolean
+  can_complete: boolean
+  main_model: PublicModelConfig
+  growth_model?: PublicModelConfig | null
+  providers: ProviderDescriptor[]
+  runtime_checks: SetupCheckItem[]
+  checklist: SetupChecklistItem[]
+  last_test?: SetupTestReport | null
+}
+
+export interface WorkContract {
+  id: string
+  kind?: string
+  origin?: string
+  title?: string
+  objective?: string
+  goal?: string
+  risk_tier?: string
+  status: string
+  output_artifact?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface ChangeReceipt {
+  id: string
+  work_unit_id: string
   action?: string
-  category?: string
-  createdAt?: string
-  [key: string]: unknown
+  summary?: string
+  artifact_path?: string
+  created_at?: string
 }
