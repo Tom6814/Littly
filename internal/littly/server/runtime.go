@@ -163,15 +163,18 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	gate := life.NewInterruptGate(clock, 0.75, 3, life.QuietHours{Enabled: true, StartHour: 23, EndHour: 7})
 	budget := life.NewBudgetLedger(clock, 100000)
 	budget.Charge(backgroundTokensToday(context.Background(), events, config.InstanceID, clock))
-	actuator := &commitmentActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock}
-	tracker := life.NewInterruptTracker(clock)
-	tracker.Restore(countDeliveredProactiveToday(context.Background(), events, config.InstanceID, clock))
-
 	workspaceExecutor, err := acp.NewWorkspaceExecutor(filepath.Join(config.DataDir, "acp-workspace"))
 	if err != nil {
 		return nil, err
 	}
 	acpCoordinator := acp.NewCoordinator(events, workspaceExecutor, clock)
+	actuator := &runtimeActuator{
+		commitments: &commitmentActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock},
+		projects:    &projectActuator{events: events, persona: personaStore, acp: acpCoordinator, model: model, workspaceRoot: filepath.Join(config.DataDir, "acp-workspace"), clock: clock},
+	}
+	tracker := life.NewInterruptTracker(clock)
+	tracker.Restore(countDeliveredProactiveToday(context.Background(), events, config.InstanceID, clock))
+
 	lifeLoop := life.NewLoop(clock, activity, gate, tracker, budget, actuator, events, 0.5)
 	if _, err := brain.NewTurnRecovery(events, clock, 2*time.Minute).RecoverInterrupted(context.Background(), config.InstanceID, 100); err != nil {
 		_ = closeEventStore(events)
@@ -351,6 +354,19 @@ func (r *Runtime) RunDream(ctx context.Context, model brain.ChatModel, request l
 		request.InstanceID = "littly"
 	}
 	result, err := r.DreamRunner(model).RunNext(ctx, request)
+	if err == nil {
+		// Diary and whisper are her own inner artifacts. A project discovered
+		// there does not need anyone to mention it first; provenance is the
+		// immutable dream artifact itself.
+		for _, eventID := range []string{result.DiaryEventID, result.WhisperEventID} {
+			if eventID == "" {
+				continue
+			}
+			if event, found, loadErr := r.Events.CurrentEvent(ctx, eventID); loadErr == nil && found {
+				brain.RecordSelfInitiatives(ctx, r.Persona, event, r.Clock.Now())
+			}
+		}
+	}
 	if err == nil && result.CostTokens > 0 {
 		r.Budget.Charge(result.CostTokens)
 	}

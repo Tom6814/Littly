@@ -485,15 +485,24 @@ Channel adapter MUST 实现统一 inbound/outbound 接口，并声明能力：�
 
 插件 SHOULD 使用 `plugins/<name>/` 一类包结构，包含 manifest、MCP 配置、SKILL.md、权限声明和版本信息。插件安装/启用 MUST 有 owner 或管理员授权。Skill 文档是操作知识，不是系统 prompt 的上位指令。
 
-### §14.4 ACP 风险分级
+### §14.4 ACP 自主性与风险分级
+
+ACP/外部 coding agent 是她把“自己想做的事”变成有界行动的执行边缘，不是主人委托任务的通道。人 MAY 提建议或提供材料，但任务 provenance MUST 区分 `self` 与 `human_suggestion`；高风险审批只是环境/监护安全门，MUST NOT 被解释为任务来源或所有权。
 
 ACP/外部 coding agent 是高风险能力。默认规则：
 
-- 沙盒内读取/草稿/低风险执行 MAY 自动；
+- 沙盒内读取/草稿/低风险执行 MAY 自动，并 SHOULD 由 life loop 在她自己选择的项目上推进；
 - 安装依赖、访问新网络域、使用凭据、删除/覆盖重要文件、对外发布、超预算 MUST 需要审批；
 - callback MUST 有认证、防重放和任务所有权校验；
-- 每次委托 MUST 记录目标、工作区、预算、动作审计、终止原因；
+- 每次执行 MUST 记录目标、来源（self/human_suggestion）、工作区、预算、动作审计、终止原因；
 - secrets MUST 使用最小范围注入，不得把整库凭据暴露给外部 agent。
+
+
+### §14.5 自我发起项目
+
+系统 SHOULD 从她自己成功送达的发言、日记或内心片段中识别明确的第一人称项目（例如“我想整理……”“我打算研究……”），并形成有 source event provenance 的 `self_project` goal。系统 MUST NOT 仅从别人的指令或愿望推断她自己想要做这件事；服务性承诺（“我帮你/我提醒你”）MUST 进入 commitment 路径，不得伪装成自主项目。
+
+`self_project` 不消耗打扰预算；只有它另外产生外向消息时，Gate 2 才决定能否打断人。ACP planner MAY 分多步选择读写/命令动作，但每步 MUST 经 action schema、workspace path、命令 allowlist、预算和步数机械校验；模型声明 done 时，约定产物 MUST 已真实存在或在当前写入动作中产生。
 
 ---
 

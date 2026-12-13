@@ -58,6 +58,13 @@ type TaskRequest struct {
 	Risk           RiskTier
 	Approved       bool
 	IdempotencyKey string
+	// Origin records who initiated the desire. ACP is primarily her way of
+	// acting on self-chosen projects; a person may suggest work, but approval
+	// is only a safety gate and does not make that person the task owner.
+	Origin            string
+	InitiatorPersonID string
+	SourceGoalID      string
+	SourceEventID     string
 }
 
 func ValidateTaskRequest(request TaskRequest) error {
@@ -128,16 +135,26 @@ func (c *Coordinator) Submit(ctx context.Context, request TaskRequest) (store.Wo
 		ID: id, Kind: "acp_task", Goal: request.Goal, Inputs: append([]string{}, request.Inputs...),
 		OutputArtifact: request.OutputArtifact, Constraints: append([]string{}, request.Constraints...),
 		DoneWhen: append([]string{}, request.DoneWhen...), BudgetTokens: request.BudgetTokens,
-		RetryCap: request.MaxSteps - 1, Escalation: "owner", Status: store.WorkPending,
+		RetryCap: request.MaxSteps - 1, Escalation: "safety_review", Status: store.WorkPending,
 		CorrelationID: corrID, CreatedAt: now, UpdatedAt: now,
 		Metadata: map[string]any{
 			"instance_id": request.InstanceID, "risk": string(request.Risk),
 			"requires_approval": RequiresApproval(request.Risk), "approved": request.Approved || !RequiresApproval(request.Risk),
+			"origin": taskOrigin(request), "initiator_person_id": request.InitiatorPersonID,
+			"source_goal_id": request.SourceGoalID, "source_event_id": request.SourceEventID,
 			"steps": 0, "tokens_used": int64(0),
 		},
 	}
 	err := c.events.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutWorkContract(contract) })
 	return contract, err
+}
+
+func taskOrigin(request TaskRequest) string {
+	origin := strings.TrimSpace(request.Origin)
+	if origin == "" {
+		return "human_suggestion"
+	}
+	return origin
 }
 
 func (c *Coordinator) Approve(ctx context.Context, taskID string) (store.WorkContract, error) {
@@ -171,12 +188,12 @@ func (c *Coordinator) Step(ctx context.Context, taskID string, action Action) (s
 		return contract, StepResult{}, fmt.Errorf("acp task %q is terminal with status %q", taskID, contract.Status)
 	}
 	if metadataBool(contract.Metadata, "requires_approval") && !metadataBool(contract.Metadata, "approved") {
-		return contract, StepResult{}, fmt.Errorf("acp task %q requires owner approval", taskID)
+		return contract, StepResult{}, fmt.Errorf("acp task %q requires safety approval", taskID)
 	}
 	steps := metadataInt(contract.Metadata, "steps")
 	if steps > contract.RetryCap {
 		contract.Status = store.WorkFailed
-		contract.Escalation = "owner"
+		contract.Escalation = "safety_review"
 		if finishErr := c.finish(ctx, contract, StepResult{}, "step cap exceeded", nil); finishErr != nil {
 			return contract, StepResult{}, finishErr
 		}

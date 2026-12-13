@@ -430,9 +430,10 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 	return ConversationResult{Turn: turn, AssistantEvent: assistantEvent, Response: final, ToolCalls: toolResults, PromptStaticHash: built.StaticHash}, "", ""
 }
 
-// RecordCommitments projects first-person commitments from an assistant
-// utterance only after the channel accepted it for delivery. Proactive
-// follow-ups are excluded so one reminder cannot recursively promise another.
+// RecordCommitments projects first-person commitments and self-initiated
+// projects from an assistant utterance only after the channel accepted it for
+// delivery. Proactive follow-ups are excluded so one reminder cannot
+// recursively promise another.
 func RecordCommitments(ctx context.Context, personaStore persona.Store, assistantEvent store.SourceEvent, now time.Time) {
 	if personaStore == nil || assistantEvent.Role != "assistant" {
 		return
@@ -440,6 +441,7 @@ func RecordCommitments(ctx context.Context, personaStore persona.Store, assistan
 	if proactive, _ := assistantEvent.Payload["proactive"].(bool); proactive {
 		return
 	}
+	RecordSelfInitiatives(ctx, personaStore, assistantEvent, now)
 	for _, candidate := range persona.ExtractCommitments(assistantEvent.Content, now) {
 		id := persona.CommitmentGoalID(assistantEvent.ID, candidate.Text)
 		if _, found, err := personaStore.Goal(ctx, id); err != nil || found {
@@ -455,6 +457,28 @@ func RecordCommitments(ctx context.Context, personaStore persona.Store, assistan
 		}
 		// A commitment write failure must not retract or corrupt the already
 		// recorded utterance; recovery can derive it again from the assistant event.
+		_ = personaStore.PutGoal(ctx, goal)
+	}
+}
+
+// RecordSelfInitiatives projects a self-chosen long-term project from her own
+// utterance or inner artifact. Unlike commitments, these goals do not require
+// a person to ask for them; provenance only has to prove that the desire is
+// genuinely hers.
+func RecordSelfInitiatives(ctx context.Context, personaStore persona.Store, sourceEvent store.SourceEvent, now time.Time) {
+	if personaStore == nil || sourceEvent.Role != "assistant" {
+		return
+	}
+	for _, candidate := range persona.ExtractSelfInitiatives(sourceEvent.Content) {
+		id := persona.SelfInitiativeGoalID(sourceEvent.ID, candidate.Text)
+		if _, found, err := personaStore.Goal(ctx, id); err != nil || found {
+			continue
+		}
+		goal := persona.Goal{
+			ID: id, InstanceID: sourceEvent.PersonID,
+			Text: candidate.Text, Kind: "self_project", Status: persona.GoalOpen,
+			SourceEventID: sourceEvent.ID, CreatedAt: now, UpdatedAt: now,
+		}
 		_ = personaStore.PutGoal(ctx, goal)
 	}
 }

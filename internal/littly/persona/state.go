@@ -13,6 +13,7 @@ const (
 	GoalOpen      = "open"
 	GoalDone      = "done"
 	GoalCancelled = "cancelled"
+	GoalFailed    = "failed"
 )
 
 const MaxNowLines = 10
@@ -204,7 +205,7 @@ func ValidateGoal(goal Goal) error {
 		return fmt.Errorf("goal %q must cite its source event", goal.ID)
 	}
 	switch goal.Status {
-	case GoalOpen, GoalDone, GoalCancelled:
+	case GoalOpen, GoalDone, GoalCancelled, GoalFailed:
 	default:
 		return fmt.Errorf("goal %q status %q is invalid", goal.ID, goal.Status)
 	}

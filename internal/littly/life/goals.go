@@ -15,6 +15,20 @@ func IntentionsFromGoals(goals []persona.Goal, now time.Time) []Intention {
 		if goal.Status != persona.GoalOpen {
 			continue
 		}
+		if goal.Kind == "self_project" {
+			// A self-chosen project does not need to interrupt anyone. It is
+			// eligible whenever its local backoff has passed, and Gate 2 is not
+			// involved because the work itself is silent unless it separately
+			// produces an outward message.
+			if !goal.DueAt.IsZero() && now.Before(goal.DueAt) {
+				continue
+			}
+			out = append(out, Intention{
+				ID: "goal:" + goal.ID, Kind: "self_project", Score: 0.62,
+				CanActSilently: true,
+			})
+			continue
+		}
 		due := goal.DueAt
 		if due.IsZero() {
 			switch goal.DueText {

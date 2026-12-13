@@ -519,6 +519,7 @@ func (a *API) handleSubmitACP(w http.ResponseWriter, r *http.Request) {
 		InstanceID: "littly", Goal: input.Goal, Inputs: input.Inputs, OutputArtifact: input.OutputArtifact,
 		Constraints: input.Constraints, DoneWhen: input.DoneWhen, BudgetTokens: input.BudgetTokens,
 		MaxSteps: input.MaxSteps, Risk: acp.RiskTier(input.Risk), Approved: input.Approved, IdempotencyKey: input.IdempotencyKey,
+		Origin: "human_suggestion",
 	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -538,6 +539,10 @@ func (a *API) handleApproveACP(w http.ResponseWriter, r *http.Request) {
 	task, err := a.runtime.ACP.Approve(r.Context(), input.TaskID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.runtime.ReleaseACPProjectGoal(r.Context(), task); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, task)

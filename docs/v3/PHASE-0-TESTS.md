@@ -202,6 +202,13 @@ Phase 0 完成的最低条件：
 - [ ] secrets 不进入 ACP prompt/log；
 - [ ] tool audit 能关联 corr_id。
 
+### 3.14 ACP 自主项目
+
+- 她自己说出的“我想/我打算 + 具体行动”会形成 `self_project` goal，且 provenance 指向她的 source event；“帮你/提醒你”不会误归入自主项目。
+- life tick 在无人提及该任务时也会选择并推进 `self_project`；sandbox 任务自动执行，network/publish/credential/delete 在执行前停在安全审批门。
+- ACP contract metadata 明确 `origin=self` 或 `human_suggestion`；审批只改变执行许可，不改写 provenance。
+- planner 可以多步读写 workspace；路径穿越、非 allowlist 命令、虚假 done、超预算和缺失 artifact 全部 fail-closed。
+
 ---
 
 ### 3.15 迁移账号绑定质量门

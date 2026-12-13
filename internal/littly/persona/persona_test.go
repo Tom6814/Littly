@@ -146,3 +146,13 @@ func TestWorkspaceItemsSeparateNotesDraftsAndSkills(t *testing.T) {
 		t.Fatal("workspace accepted memory kind")
 	}
 }
+
+func TestExtractSelfInitiativesSeparatesHerProjectsFromServicePromises(t *testing.T) {
+	items := ExtractSelfInitiatives("我想整理自己的读书笔记。我想帮你整理书架。我打算开始研究影像生成！今天天气不错。")
+	if len(items) != 2 {
+		t.Fatalf("initiatives=%+v", items)
+	}
+	if items[0].Text != "我想整理自己的读书笔记" || items[1].Text != "我打算开始研究影像生成" {
+		t.Fatalf("initiative text wrong: %+v", items)
+	}
+}

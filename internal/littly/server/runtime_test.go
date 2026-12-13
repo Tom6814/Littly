@@ -408,3 +408,140 @@ func TestTickLifeCountsProactiveDeliveryThatHappenedOutsideLifeLoop(t *testing.T
 		t.Fatalf("externally delivered proactive attention was not counted: tick=%+v calls=%d/%d", tick, calls, model.CallCount())
 	}
 }
+
+func TestSelfInitiativeBecomesAutonomousACPWork(t *testing.T) {
+	ctx := context.Background()
+	clock := kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC))
+	model := &brain.FakeChatModel{}
+	model.QueueText("我想整理自己的读书笔记，把零散想法慢慢串起来。")
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	if _, err := runtime.HandleMessage(ctx, brain.IncomingMessage{RequestKey: "self-project-source", ConversationID: "local", Channel: "web", ActorID: "owner", PeerID: "owner", Content: "你最近想做点什么吗"}); err != nil {
+		t.Fatal(err)
+	}
+	goalText := "我想整理自己的读书笔记，把零散想法慢慢串起来"
+	goals, err := runtime.Persona.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen, Limit: 10})
+	if err != nil || len(goals) != 1 || goals[0].Kind != "self_project" || goals[0].Text != goalText {
+		t.Fatalf("self initiative goal missing: %+v err=%v", goals, err)
+	}
+	model.QueueText(`{"artifact_content":"# 读书笔记整理\n\n先把零散想法按主题串起来，并保留还不确定的部分。","evidence":"drafted the contracted notes"}`)
+	tick, err := runtime.TickLife(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tick.Acted || tick.Decision.Intention.Kind != "self_project" {
+		t.Fatalf("self project was not chosen autonomously: %+v", tick)
+	}
+	contracts, err := runtime.Events.WorkContracts(ctx, store.WorkQuery{Kind: "acp_task", Limit: 10})
+	if err != nil || len(contracts) != 1 {
+		t.Fatalf("acp contract missing: %+v err=%v", contracts, err)
+	}
+	contract := contracts[0]
+	if contract.Status != store.WorkSucceeded || contract.Metadata["origin"] != "self" || contract.Metadata["source_goal_id"] != goals[0].ID {
+		t.Fatalf("autonomous acp contract wrong: %+v", contract)
+	}
+	artifact, err := os.ReadFile(filepath.Join(runtime.WorkspaceRoot, contract.OutputArtifact))
+	if err != nil || !strings.Contains(string(artifact), "读书笔记整理") {
+		t.Fatalf("artifact missing: %q err=%v", artifact, err)
+	}
+	goal, found, err := runtime.Persona.Goal(ctx, goals[0].ID)
+	if err != nil || !found || goal.Status != persona.GoalDone {
+		t.Fatalf("project goal not completed truthfully: %+v found=%v err=%v", goal, found, err)
+	}
+	if model.CallsWithMetadata("phase", "acp_step") != 1 {
+		t.Fatalf("planner did not run exactly once: %+v", model.Requests)
+	}
+}
+
+func TestSelfInitiativeNeedingSafetyApprovalDoesNotExecuteOrBecomeHumanDelegation(t *testing.T) {
+	ctx := context.Background()
+	clock := kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC))
+	model := &brain.FakeChatModel{}
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	now := clock.Now()
+	source := store.SourceEvent{ID: "self-network-source", PersonID: "littly", ConversationID: "internal", ConversationType: "internal", ActorID: "littly", Role: "assistant", Kind: store.EventKindWhisper, Content: "我想搜索一些关于夜间记忆整理的资料。", OccurredAt: now, RecordedAt: now}
+	if _, err := runtime.Events.AppendEvents(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	brain.RecordSelfInitiatives(ctx, runtime.Persona, source, now)
+	tick, err := runtime.TickLife(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tick.Acted || !strings.Contains(tick.Decision.Intention.ID, "goal:") {
+		t.Fatalf("approval-gated project acted too early: %+v", tick)
+	}
+	contracts, err := runtime.Events.WorkContracts(ctx, store.WorkQuery{Kind: "acp_task", Limit: 10})
+	if err != nil || len(contracts) != 1 {
+		t.Fatalf("contract missing: %+v err=%v", contracts, err)
+	}
+	contract := contracts[0]
+	if contract.Metadata["origin"] != "self" || contract.Metadata["requires_approval"] != true || contract.Metadata["approved"] == true {
+		t.Fatalf("risk contract metadata wrong: %+v", contract.Metadata)
+	}
+	if model.CallCount() != 0 {
+		t.Fatalf("planner model ran before safety approval: %+v", model.Requests)
+	}
+	if _, err := runtime.ACP.Approve(ctx, contract.ID); err != nil {
+		t.Fatal(err)
+	}
+	updatedContract, _, _ := runtime.Events.WorkContract(ctx, contract.ID)
+	if err := runtime.ReleaseACPProjectGoal(ctx, updatedContract); err != nil {
+		t.Fatal(err)
+	}
+	model.QueueText(`{"artifact_content":"# 夜间记忆整理资料\n\n先列出要查证的问题；当前没有联网证据，不能假装已经搜索。","evidence":"bounded offline draft"}`)
+	tick, err = runtime.TickLife(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tick.Acted {
+		t.Fatalf("approved project did not resume: %+v", tick)
+	}
+	stored, _, _ := runtime.Events.WorkContract(ctx, contract.ID)
+	if stored.Status != store.WorkSucceeded {
+		t.Fatalf("approved project contract not completed: %+v", stored)
+	}
+}
+
+func TestACPPlannerCanTakeIterativeWorkspaceActions(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	contract, err := runtime.ACP.Submit(ctx, acp.TaskRequest{InstanceID: "littly", Goal: "整理一份报告", OutputArtifact: "report.md", DoneWhen: []string{"report exists"}, BudgetTokens: 10000, MaxSteps: 4, Risk: acp.RiskSandbox, IdempotencyKey: "iterative-acp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.QueueText(`{"kind":"write_file","target":"draft.md","content":"# 草稿\n\n先收集结构。","evidence":"created a working draft","done":false}`)
+	updated, result, err := runtime.RunACPPlannerStep(ctx, model, contract.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != store.WorkRunning || result.Done {
+		t.Fatalf("first step should continue running: %+v %+v", updated, result)
+	}
+	model.QueueText(`{"kind":"write_file","target":"report.md","content":"# 报告\n\n根据 draft.md 整理完成。","evidence":"completed contracted artifact","done":true}`)
+	updated, result, err = runtime.RunACPPlannerStep(ctx, model, contract.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != store.WorkSucceeded || !result.Done {
+		t.Fatalf("second step did not complete: %+v %+v", updated, result)
+	}
+	if _, err := os.Stat(filepath.Join(runtime.WorkspaceRoot, "draft.md")); err != nil {
+		t.Fatalf("intermediate workspace artifact missing: %v", err)
+	}
+	if got := updated.Metadata["steps"]; got != 2 && got != float64(2) {
+		t.Fatalf("step ledger wrong: %+v", updated.Metadata)
+	}
+}
