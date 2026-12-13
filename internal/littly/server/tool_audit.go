@@ -37,6 +37,12 @@ func newToolAuditSink(events store.EventStore, instanceID string, clock kernel.C
 			recordedAt = now
 		}
 		callPart := audit.CallID
+		if audit.CorrelationID != "" {
+			// Tool call ids are only model-local. Providers may reuse the same
+			// simple id in every turn, so audit identity must include the turn
+			// correlation; audit rows are evidence of actual executions.
+			callPart += "\x00" + audit.CorrelationID
+		}
 		if callPart == "" {
 			callPart = audit.ToolName + "\x00" + audit.CorrelationID + "\x00" + recordedAt.UTC().Format(time.RFC3339Nano)
 		}
