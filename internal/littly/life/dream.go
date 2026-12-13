@@ -49,6 +49,7 @@ type DreamRelationshipInput struct {
 	PersonID             string
 	Tier                 string
 	Relationship         string
+	Boundaries           string
 	Summary              string
 	SourceEventIDs       []string
 	Certainty            string
@@ -305,6 +306,7 @@ type dreamOutput struct {
 		PersonID             string   `json:"person_id"`
 		Tier                 string   `json:"tier"`
 		Relationship         string   `json:"relationship"`
+		Boundaries           string   `json:"boundaries"`
 		Summary              string   `json:"summary"`
 		SourceEventIDs       []string `json:"source_event_ids"`
 		Certainty            string   `json:"certainty"`
@@ -401,7 +403,7 @@ func (r *DreamRunner) recordDreamRelationships(ctx context.Context, output dream
 		}
 		assessment, err := r.assessor.Assess(ctx, DreamRelationshipInput{
 			InstanceID: instanceID, PersonID: candidate.PersonID, Tier: candidate.Tier, Relationship: candidate.Relationship,
-			Summary: candidate.Summary, SourceEventIDs: refs, Certainty: candidate.Certainty,
+			Boundaries: candidate.Boundaries, Summary: candidate.Summary, SourceEventIDs: refs, Certainty: candidate.Certainty,
 			ConfirmationQuestion: candidate.ConfirmationQuestion, CreatedBy: "dream",
 		})
 		if err != nil {

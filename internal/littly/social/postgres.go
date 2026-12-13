@@ -45,6 +45,7 @@ func (s *PostgresStore) migrate() error {
 			timezone TEXT NOT NULL,
 			tier TEXT NOT NULL,
 			relationship TEXT NOT NULL,
+			boundaries TEXT NOT NULL,
 			important BIGINT NOT NULL,
 			brief TEXT NOT NULL,
 			created_at BIGINT NOT NULL,
@@ -80,6 +81,7 @@ func (s *PostgresStore) migrate() error {
 			person_id TEXT NOT NULL,
 			tier TEXT NOT NULL,
 			relationship TEXT NOT NULL,
+			boundaries TEXT NOT NULL,
 			brief TEXT NOT NULL,
 			summary TEXT NOT NULL,
 			source_event_ids TEXT NOT NULL,
@@ -96,6 +98,12 @@ func (s *PostgresStore) migrate() error {
 		if _, err := s.db.Exec(statement); err != nil {
 			return fmt.Errorf("social migrate: %w", err)
 		}
+	}
+	if _, err := s.db.Exec(`ALTER TABLE v3_people ADD COLUMN IF NOT EXISTS boundaries TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("social migrate people column: %w", err)
+	}
+	if _, err := s.db.Exec(`ALTER TABLE v3_relationship_assessments ADD COLUMN IF NOT EXISTS boundaries TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("social migrate relationship column: %w", err)
 	}
 	for _, statement := range []string{
 		`ALTER TABLE v3_relationship_assessments ADD COLUMN IF NOT EXISTS certainty TEXT NOT NULL DEFAULT 'speculative'`,
@@ -114,18 +122,18 @@ func (s *PostgresStore) PutPerson(ctx context.Context, person Person) error {
 	if err := ValidatePerson(person); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_people(id,instance_id,display_name,nickname,timezone,tier,relationship,important,brief,created_at,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_people(id,instance_id,display_name,nickname,timezone,tier,relationship,boundaries,important,brief,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(instance_id,id) DO UPDATE SET display_name=excluded.display_name,nickname=excluded.nickname,
-		timezone=excluded.timezone,tier=excluded.tier,relationship=excluded.relationship,important=excluded.important,
+		timezone=excluded.timezone,tier=excluded.tier,relationship=excluded.relationship,boundaries=excluded.boundaries,important=excluded.important,
 		brief=excluded.brief,updated_at=excluded.updated_at`,
 		person.ID, person.InstanceID, person.DisplayName, person.Nickname, person.Timezone, tierOrDefault(person.Tier), person.Relationship,
-		boolInt(person.Important), person.Brief, unixNano(person.CreatedAt), unixNano(person.UpdatedAt))
+		person.Boundaries, boolInt(person.Important), person.Brief, unixNano(person.CreatedAt), unixNano(person.UpdatedAt))
 	return err
 }
 
 func (s *PostgresStore) Person(ctx context.Context, instanceID, id string) (Person, bool, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,instance_id,display_name,nickname,timezone,tier,relationship,important,brief,created_at,updated_at
+	row := s.db.QueryRowContext(ctx, `SELECT id,instance_id,display_name,nickname,timezone,tier,relationship,boundaries,important,brief,created_at,updated_at
 		FROM v3_people WHERE instance_id=? AND id=?`, instanceID, id)
 	person, err := scanPerson(row)
 	if err == sql.ErrNoRows {
@@ -138,7 +146,7 @@ func (s *PostgresStore) People(ctx context.Context, instanceID string, limit int
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,instance_id,display_name,nickname,timezone,tier,relationship,important,brief,created_at,updated_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id,instance_id,display_name,nickname,timezone,tier,relationship,boundaries,important,brief,created_at,updated_at
 		FROM v3_people WHERE instance_id=? ORDER BY updated_at DESC LIMIT ?`, instanceID, limit)
 	if err != nil {
 		return nil, err
@@ -249,10 +257,10 @@ func (s *PostgresStore) PutRelationshipAssessment(ctx context.Context, assessmen
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO v3_relationship_assessments(id,instance_id,person_id,tier,relationship,brief,summary,source_event_ids,certainty,needs_confirmation,confirmation_question,supersedes_id,created_by,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO v3_relationship_assessments(id,instance_id,person_id,tier,relationship,boundaries,brief,summary,source_event_ids,certainty,needs_confirmation,confirmation_question,supersedes_id,created_by,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO NOTHING`,
-		assessment.ID, assessment.InstanceID, assessment.PersonID, assessment.Tier, assessment.Relationship, assessment.Brief,
+		assessment.ID, assessment.InstanceID, assessment.PersonID, assessment.Tier, assessment.Relationship, assessment.Boundaries, assessment.Brief,
 		assessment.Summary, string(refs), assessment.Certainty, boolInt(assessment.NeedsConfirmation), assessment.ConfirmationQuestion, assessment.SupersedesID, assessment.CreatedBy, unixNano(assessment.CreatedAt))
 	return err
 }
@@ -261,7 +269,7 @@ func (s *PostgresStore) RelationshipAssessments(ctx context.Context, instanceID,
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,instance_id,person_id,tier,relationship,brief,summary,source_event_ids,certainty,needs_confirmation,confirmation_question,supersedes_id,created_by,created_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id,instance_id,person_id,tier,relationship,boundaries,brief,summary,source_event_ids,certainty,needs_confirmation,confirmation_question,supersedes_id,created_by,created_at
 		FROM v3_relationship_assessments WHERE instance_id=? AND person_id=? ORDER BY created_at DESC LIMIT ?`, instanceID, personID, limit)
 	if err != nil {
 		return nil, err
@@ -274,7 +282,7 @@ func (s *PostgresStore) RelationshipAssessments(ctx context.Context, instanceID,
 		var needsConfirmation int
 		var created int64
 		if err := rows.Scan(&assessment.ID, &assessment.InstanceID, &assessment.PersonID, &assessment.Tier, &assessment.Relationship,
-			&assessment.Brief, &assessment.Summary, &refs, &assessment.Certainty, &needsConfirmation, &assessment.ConfirmationQuestion, &assessment.SupersedesID, &assessment.CreatedBy, &created); err != nil {
+			&assessment.Boundaries, &assessment.Brief, &assessment.Summary, &refs, &assessment.Certainty, &needsConfirmation, &assessment.ConfirmationQuestion, &assessment.SupersedesID, &assessment.CreatedBy, &created); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(refs), &assessment.SourceEventIDs)

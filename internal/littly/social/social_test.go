@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,7 +130,7 @@ func TestRelationshipAssessmentAllowsDashedInferenceButRequiresCredibleEvidence(
 	}
 	assessment, err := service.Assess(ctx, RelationshipInput{
 		PersonID: "person-a", Tier: TierAcquaintance, Relationship: "熟人，可能正在经历友情裂痕",
-		Summary:        "她亲口说自己和小周闹掰了；我知道她的处境，但还不知道小周是谁。",
+		Boundaries: "她不喜欢别人替她追问小周", Summary: "她亲口说自己和小周闹掰了；我知道她的处境，但还不知道小周是谁。",
 		SourceEventIDs: []string{"ev-a"}, Certainty: RelationshipSpeculative,
 		ConfirmationQuestion: "小周和你是什么关系？",
 	})
@@ -143,7 +144,7 @@ func TestRelationshipAssessmentAllowsDashedInferenceButRequiresCredibleEvidence(
 		t.Fatalf("speculative confirmation did not become a possible autonomous intention: %+v", confirmationGoals)
 	}
 	updated, found, err := socialStore.Person(ctx, "littly", "person-a")
-	if err != nil || !found || updated.Tier != TierAcquaintance || updated.Relationship == "" {
+	if err != nil || !found || updated.Tier != TierAcquaintance || updated.Relationship == "" || !strings.Contains(updated.Boundaries, "不喜欢") {
 		t.Fatalf("person projection not revised: %+v found=%v err=%v", updated, found, err)
 	}
 	confirmed, err := service.Assess(ctx, RelationshipInput{

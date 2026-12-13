@@ -15,6 +15,7 @@ type RelationshipInput struct {
 	PersonID             string
 	Tier                 string
 	Relationship         string
+	Boundaries           string
 	Brief                string
 	Summary              string
 	SourceEventIDs       []string
@@ -83,7 +84,7 @@ func (s *RelationshipService) Assess(ctx context.Context, input RelationshipInpu
 	now := s.clock.Now()
 	assessment := RelationshipAssessment{
 		ID: RelationshipAssessmentID(input.PersonID, input.Summary, refs), InstanceID: input.InstanceID, PersonID: input.PersonID,
-		Tier: input.Tier, Relationship: input.Relationship, Brief: input.Brief, Summary: strings.TrimSpace(input.Summary),
+		Tier: input.Tier, Relationship: input.Relationship, Boundaries: input.Boundaries, Brief: input.Brief, Summary: strings.TrimSpace(input.Summary),
 		SourceEventIDs: refs, Certainty: input.Certainty, NeedsConfirmation: input.NeedsConfirmation,
 		ConfirmationQuestion: strings.TrimSpace(input.ConfirmationQuestion), SupersedesID: strings.TrimSpace(input.SupersedesID),
 		CreatedBy: input.CreatedBy, CreatedAt: now,
@@ -109,6 +110,9 @@ func (s *RelationshipService) Assess(ctx context.Context, input RelationshipInpu
 	}
 	if assessment.Relationship != "" {
 		person.Relationship = assessment.Relationship
+	}
+	if assessment.Boundaries != "" {
+		person.Boundaries = assessment.Boundaries
 	}
 	if assessment.Brief != "" {
 		person.Brief = assessment.Brief

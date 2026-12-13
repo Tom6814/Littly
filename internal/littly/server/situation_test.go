@@ -21,7 +21,7 @@ func TestSituationIncludesMultipleSocialParticipantsWithoutFlatteningThem(t *tes
 	now := time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC)
 	for _, person := range []social.Person{
 		{ID: "person-a", InstanceID: "littly", DisplayName: "小安", Relationship: "朋友", CreatedAt: now, UpdatedAt: now},
-		{ID: "person-b", InstanceID: "littly", DisplayName: "小周", Relationship: "刚认识的人", CreatedAt: now, UpdatedAt: now},
+		{ID: "person-b", InstanceID: "littly", DisplayName: "小周", Relationship: "刚认识的人", Boundaries: "不喜欢深夜被打扰", CreatedAt: now, UpdatedAt: now},
 	} {
 		if err := store.PutPerson(context.Background(), person); err != nil {
 			t.Fatal(err)
@@ -36,7 +36,7 @@ func TestSituationIncludesMultipleSocialParticipantsWithoutFlatteningThem(t *tes
 		t.Fatal(err)
 	}
 	joined := strings.Join(items, "\n")
-	if !strings.Contains(joined, "小周") || !strings.Contains(joined, "刚认识的人") {
+	if !strings.Contains(joined, "小周") || !strings.Contains(joined, "刚认识的人") || !strings.Contains(joined, "不喜欢深夜被打扰") {
 		t.Fatalf("group participant situation missing: %+v", items)
 	}
 	if strings.Contains(joined, "littly 也在") {

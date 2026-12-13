@@ -41,6 +41,9 @@ func (p socialSituationProvider) Situation(ctx context.Context, input brain.Inco
 					out = append(out, fmt.Sprintf("在你的理解里，%s 是%s：%s。", person.DisplayName, person.Relationship, latest.Summary))
 				}
 			}
+			if person.Boundaries != "" {
+				out = append(out, fmt.Sprintf("你记得与 %s 相处时需要注意：%s。", person.DisplayName, person.Boundaries))
+			}
 		}
 	}
 	seenPeople := map[string]bool{input.ActorID: true, "littly": true}
@@ -64,6 +67,9 @@ func (p socialSituationProvider) Situation(ctx context.Context, input brain.Inco
 			out = append(out, fmt.Sprintf("%s 也在这个社会场域里；你目前把ta理解为%s。", label, person.Relationship))
 		} else {
 			out = append(out, fmt.Sprintf("%s 也在这个社会场域里。", label))
+		}
+		if person.Boundaries != "" {
+			out = append(out, fmt.Sprintf("你记得与 %s 相处时需要注意：%s。", label, person.Boundaries))
 		}
 		if len(seenPeople) >= 6 {
 			break

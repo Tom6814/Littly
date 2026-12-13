@@ -25,17 +25,21 @@ const (
 )
 
 type Person struct {
-	ID           string    `json:"id"`
-	InstanceID   string    `json:"instance_id"`
-	DisplayName  string    `json:"display_name"`
-	Nickname     string    `json:"nickname"`
-	Timezone     string    `json:"timezone"`
-	Tier         string    `json:"tier"`
-	Relationship string    `json:"relationship"`
-	Important    bool      `json:"important"`
-	Brief        string    `json:"brief"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           string `json:"id"`
+	InstanceID   string `json:"instance_id"`
+	DisplayName  string `json:"display_name"`
+	Nickname     string `json:"nickname"`
+	Timezone     string `json:"timezone"`
+	Tier         string `json:"tier"`
+	Relationship string `json:"relationship"`
+	// Boundaries are her evidence-shaped understanding of what this person has
+	// asked for or objected to. They inform refusal/care; they are not an owner
+	// permission rule and they may be revised by later evidence.
+	Boundaries string    `json:"boundaries,omitempty"`
+	Important  bool      `json:"important"`
+	Brief      string    `json:"brief"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 func ValidatePerson(person Person) error {
@@ -130,6 +134,7 @@ type RelationshipAssessment struct {
 	PersonID       string   `json:"person_id"`
 	Tier           string   `json:"tier,omitempty"`
 	Relationship   string   `json:"relationship,omitempty"`
+	Boundaries     string   `json:"boundaries,omitempty"`
 	Brief          string   `json:"brief,omitempty"`
 	Summary        string   `json:"summary"`
 	SourceEventIDs []string `json:"source_event_ids"`
