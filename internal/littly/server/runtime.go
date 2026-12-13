@@ -161,6 +161,11 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		_ = closeAnyStore(socialStore)
 		return nil, err
 	}
+	workspaceRoot := filepath.Join(config.DataDir, "acp-workspace")
+	workspaceExecutor, err := acp.NewWorkspaceExecutor(workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
 	registry := tools.NewRegistry()
 	if err := registry.Register(nowToolSpec()); err != nil {
 		return nil, err
@@ -168,6 +173,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	if err := registry.Register(webReadToolSpec()); err != nil {
 		return nil, err
 	}
+	refreshSelfCapabilities(registry, workspaceRoot)
 	webFetcher := acp.NewSafeHTTPFetcher(10*time.Second, 64*1024)
 	coreToolHandler := func(ctx context.Context, call tools.Call) (tools.Result, error) {
 		switch call.Name {
@@ -176,6 +182,9 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		case "web.read":
 			return runWebRead(ctx, webFetcher, call.Arguments)
 		default:
+			if strings.HasPrefix(call.Name, "self.") {
+				return runSelfCapability(ctx, workspaceExecutor, workspaceRoot, call)
+			}
 			return tools.Result{OK: false, ErrorClass: tools.ToolErrorUnknown, ErrorMessage: "unknown tool"}, nil
 		}
 	}
@@ -210,7 +219,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	conversation.SetPersonaStore(personaStore)
 	conversation.SetKnowledgeStore(projections)
 	conversation.SetSituationProvider(socialSituationProvider{social: socialStore, clock: clock})
-	conversation.SetToolSelector(lazyToolSelector{registry: registry, core: []string{"update_now"}, max: 4})
+	conversation.SetToolSelector(lazyToolSelector{registry: registry, core: []string{"update_now"}, max: 4, refresh: func() { refreshSelfCapabilities(registry, workspaceRoot) }})
 	proactive := brain.NewProactiveService(events, model, channel, clock, conversationConfig)
 	outbox := brain.NewOutbox(events, channel, clock)
 	outbox.SetPersonaStore(personaStore)
@@ -227,14 +236,10 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	}
 	budget := life.NewBudgetLedger(clock, backgroundBudget)
 	budget.Charge(backgroundTokensToday(context.Background(), events, config.InstanceID, clock))
-	workspaceExecutor, err := acp.NewWorkspaceExecutor(filepath.Join(config.DataDir, "acp-workspace"))
-	if err != nil {
-		return nil, err
-	}
 	acpCoordinator := acp.NewCoordinator(events, workspaceExecutor, clock)
 	actuator := &runtimeActuator{
 		commitments: &commitmentActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock},
-		projects:    &projectActuator{events: events, persona: personaStore, now: nowService, acp: acpCoordinator, model: model, workspaceRoot: filepath.Join(config.DataDir, "acp-workspace"), clock: clock},
+		projects:    &projectActuator{events: events, persona: personaStore, now: nowService, acp: acpCoordinator, model: model, workspaceRoot: workspaceRoot, clock: clock},
 		outreach:    &socialOutreachActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock},
 	}
 	tracker := life.NewInterruptTracker(clock)
@@ -261,7 +266,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
 		Life: lifeLoop, Signals: signalBus, Activity: activity, Budget: budget, Attention: tracker,
 		Now: nowService, Tools: registry, MCPRouter: mcpRouter, ACP: acpCoordinator, Clock: clock,
-		Social: socialStore, Self: selfService, Channel: channel, WorkspaceRoot: filepath.Join(config.DataDir, "acp-workspace"),
+		Social: socialStore, Self: selfService, Channel: channel, WorkspaceRoot: workspaceRoot,
 		closers: append([]interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}}, mcpClients...),
 	}, nil
 }

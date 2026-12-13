@@ -15,9 +15,13 @@ type lazyToolSelector struct {
 	registry *tools.Registry
 	core     []string
 	max      int
+	refresh  func()
 }
 
 func (s lazyToolSelector) SelectTools(ctx context.Context, input brain.IncomingMessage) []tools.Spec {
+	if s.refresh != nil {
+		s.refresh()
+	}
 	if s.registry == nil {
 		return nil
 	}

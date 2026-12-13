@@ -81,6 +81,62 @@ func TestUpdateNowToolChangesOnlyStructuredNowState(t *testing.T) {
 	}
 }
 
+func TestSelfBuiltCapabilityBecomesAvailableInsideSandbox(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	capabilityDir := filepath.Join(dir, "acp-workspace", "capabilities", "self.echo")
+	if err := os.MkdirAll(capabilityDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `import json,sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    data=json.load(f)
+print("回声:"+data.get("text", ""))
+`
+	if err := os.WriteFile(filepath.Join(capabilityDir, "tool.py"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"self.echo","description":"用自己做的回声小工具检查一段输入","command":"python3 capabilities/self.echo/tool.py {input}","timeout_seconds":10}`
+	if err := os.WriteFile(filepath.Join(capabilityDir, "capability.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	model := &brain.FakeChatModel{}
+	model.Queue(brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, ToolCalls: []brain.ToolCall{{ID: "self-echo-call", Name: "self.echo", Arguments: json.RawMessage(`{"text":"我自己做的东西能用了"}`)}}}}, nil)
+	model.QueueText("能用了，是我自己做的。")
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: dir}, model, &captureChannel{}, kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	if _, found := runtime.Tools.Spec("self.echo"); !found {
+		t.Fatal("self-built capability was not registered")
+	}
+	result, err := runtime.Conversation.HandleMessage(ctx, brain.IncomingMessage{
+		RequestKey: "selfcap-chat", ConversationID: "local", ConversationType: "private", Channel: "cli",
+		ActorID: "owner", PeerID: "owner", Content: "用一下你的回声小工具",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Turn.Status != store.TurnCompleted {
+		t.Fatalf("self capability conversation failed: %+v", result.Turn)
+	}
+	if len(model.Requests) < 2 {
+		t.Fatalf("tool result did not return to model: %+v", model.Requests)
+	}
+	foundToolResult := false
+	for _, request := range model.Requests {
+		for _, message := range request.Messages {
+			if message.Role == "tool" && strings.Contains(message.Content, "回声:我自己做的东西能用了") {
+				foundToolResult = true
+			}
+		}
+	}
+	if !foundToolResult {
+		t.Fatalf("sandbox capability output missing from model context: %+v", model.Requests)
+	}
+}
+
 func TestUserInterruptCancelsAllBackgroundContexts(t *testing.T) {
 	runtime := openGoldenRuntime(t, &brain.FakeChatModel{}, &captureChannel{})
 	first, releaseFirst := runtime.backgroundContext(context.Background())

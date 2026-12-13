@@ -42,7 +42,7 @@ func runACPPlannerStep(ctx context.Context, events store.EventStore, coordinator
 	response, err := model.Chat(ctx, brain.ChatRequest{
 		Route: "acp_workspace_step",
 		Messages: []brain.Message{
-			{Role: brain.RoleSystem, Content: "你正在专心做一件自己选择的事。每次只决定下一步：读本地材料、看看公开网页、写下一段内容，或做一次检查。只输出一个 JSON：{\"kind\":\"read|look|write|check\",\"path\":\"相对路径\",\"url\":\"公开网页地址\",\"text\":\"要写下的内容\",\"command\":\"要做的检查\",\"why\":\"这一步为什么有帮助\",\"finished\":false}。你只是选择下一步，不能假装已经做过；只有约定成果真的完整时，finished 才能是 true。"},
+			{Role: brain.RoleSystem, Content: "你正在专心做一件自己选择的事。每次只决定下一步：读本地材料、看看公开网页、写下一段内容，或做一次检查。只输出一个 JSON：{\"kind\":\"read|look|write|check\",\"path\":\"相对路径\",\"url\":\"公开网页地址\",\"text\":\"要写下的内容\",\"command\":\"要做的检查\",\"why\":\"这一步为什么有帮助\",\"finished\":false}。你只是选择下一步，不能假装已经做过；只有约定成果真的完整时，finished 才能是 true。如果这一步是在制作可重复使用的本领，可以把脚本放在 capabilities/self.名字/，并写 capability.json：{\"name\":\"self.名字\",\"description\":\"一句自然描述\",\"command\":\"python3 capabilities/self.名字/tool.py {input}\"}；它之后只能在同一个隔离工作区里运行。"},
 			{Role: brain.RoleUser, Content: acpPlannerPrompt(contract, workspaceSnapshot(workspaceRoot, contract.OutputArtifact))},
 		},
 		Metadata: map[string]string{"phase": "acp_step", "correlation_id": corrID},

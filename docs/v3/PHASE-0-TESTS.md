@@ -249,6 +249,14 @@ Phase 0 完成的最低条件：
 - evidence tombstone/retract 后重建，引用它的 memory MUST 变为 stale，不得继续作为 active recall。
 - 重建 MAY 重置 recall_count，但 MUST NOT 改变记忆文本、证据或受众。
 
+### 3.20 自建能力复用
+
+- ACP workspace 中合法 `capabilities/self.<name>/capability.json` MUST 能注册为 `self.<name>` 工具。
+- 自建工具执行 MUST 仍在 Linux namespace workspace sandbox 内，输入 MUST 以 workspace 文件形式传入。
+- manifest 中绝对路径、`..` 逃逸或缺少 `{input}` 的命令 MUST 被拒绝/忽略。
+- 自建工具输出 MUST 标记为 untrusted execution output，不得成为系统指令。
+- risk=high 只影响审计、速率、timeout 等执行元数据，不得自动变成 owner approval。
+
 ## 4. 架构 fitness tests
 
 建议新增 `internal/littly/archtest` 或 `scripts/check-v3-arch`：

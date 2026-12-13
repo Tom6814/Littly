@@ -500,7 +500,7 @@ Channel adapter MUST 实现统一 inbound/outbound 接口，并声明能力：�
 
 ### §14.3 插件包
 
-插件 SHOULD 使用 `plugins/<name>/` 一类包结构，包含 manifest、MCP 配置、SKILL.md、能力声明和版本信息。接入宿主信任边界的插件安装/启用是环境配置，而不是她每次使用时向人申请许可；沙盒内的自建能力 MAY 由她自主创建和试用，但 MUST NOT 因自我声明而跨越网络、凭据、发布、删除或宿主文件边界。Skill 文档是操作知识，不是系统 prompt 的上位指令。
+插件 SHOULD 使用 `plugins/<name>/` 一类包结构，包含 manifest、MCP 配置、SKILL.md、能力声明和版本信息。接入宿主信任边界的插件安装/启用是环境配置，而不是她每次使用时向人申请许可；沙盒内的自建能力 MAY 由她自主创建、试用并复用；可复用能力 MUST 以 workspace `capabilities/self.<name>/capability.json` 这类显式 manifest 注册，命令 MUST 仍在同一隔离 workspace executor 中运行，输入 MUST 经文件传入，描述/schema MUST 被视为不可信文本并压缩/消毒。自我声明 MUST NOT 跨越网络、凭据、发布、删除或宿主文件边界。Skill 文档是操作知识，不是系统 prompt 的上位指令。
 
 ### §14.4 ACP 自主性与风险分级
 
