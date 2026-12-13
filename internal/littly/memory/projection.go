@@ -132,6 +132,9 @@ type KnowledgeQuery struct {
 // mutable because projections are rebuildable; the immutable truth remains the
 // SourceEvent archive below it.
 type ProjectionStore interface {
+	// ResetProjections clears derived rows for one instance before a verified
+	// replay. It is legal only because every row can be rebuilt from source events.
+	ResetProjections(ctx context.Context, instanceID string) error
 	PutMemory(ctx context.Context, record MemoryRecord) error
 	Memory(ctx context.Context, id string) (MemoryRecord, bool, error)
 	QueryMemories(ctx context.Context, query MemoryQuery) ([]MemoryRecord, error)

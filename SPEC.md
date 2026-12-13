@@ -111,6 +111,8 @@ Markdown 和数据库 MUST NOT 同时作为同一事实的竞争性真源。若�
 
 检索索引 MUST 可从真源重建。若索引与真源不一致，以真源为准并重建索引。索引损坏 MUST NOT 导致原始记忆丢失。
 
+Dream 写入派生 memory projection 前，MUST 先把该 projection 的机器可重放 artifact 追加为 system SourceEvent；知识摄入同理 MUST 先追加 knowledge-ingest event。该 artifact 不取代记忆引用的原始证据，只记录“这次派生结果是什么”，使投影表可以 reset 后确定性 replay。召回次数等排序 hint MAY 在重建中重置，不得被视为语义事实。
+
 ### §3.4 跨 Store 一致性
 
 SourceEvent、记忆投影、persona/goals、social/presence MAY 使用不同物理 store；系统 MUST NOT 假装它们天然共享一个分布式事务。跨 store 写入 MUST 使用确定 id、幂等重放、resume cursor 或启动/周期 reconciliation 收敛。恢复流程 MUST NOT 覆盖 owner 后来做出的完成、取消或删除决定。

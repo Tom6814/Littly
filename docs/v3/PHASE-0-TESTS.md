@@ -242,6 +242,13 @@ Phase 0 完成的最低条件：
 - 带 confirmation_question 的 speculative assessment MAY 生成自主 social_outreach 目标；该目标不得需要 owner approval。
 - 会话 situation MUST 能把当前联系人关系理解为第一人称语境，同时明确猜测仍是猜测。
 
+### 3.19 派生投影重建
+
+- memory/knowledge projection artifact MUST 先进入 append-only archive，再写 mutable projection。
+- `POST /v3/projections/rebuild` 清空并重放投影后，memory/knowledge 内容、audience、证据引用 MUST 与 artifact 一致。
+- evidence tombstone/retract 后重建，引用它的 memory MUST 变为 stale，不得继续作为 active recall。
+- 重建 MAY 重置 recall_count，但 MUST NOT 改变记忆文本、证据或受众。
+
 ## 4. 架构 fitness tests
 
 建议新增 `internal/littly/archtest` 或 `scripts/check-v3-arch`：

@@ -85,6 +85,17 @@ func (s *PostgresProjectionStore) migrate() error {
 	return nil
 }
 
+func (s *PostgresProjectionStore) ResetProjections(ctx context.Context, instanceID string) error {
+	if strings.TrimSpace(instanceID) == "" {
+		return fmt.Errorf("projection reset instance id is required")
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM v3_memory_projections WHERE instance_id = ?`, instanceID); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM v3_knowledge_projections WHERE instance_id = ?`, instanceID)
+	return err
+}
+
 func (s *PostgresProjectionStore) PutMemory(ctx context.Context, record MemoryRecord) error {
 	if record.Lifecycle == "" {
 		record.Lifecycle = MemoryActive

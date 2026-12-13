@@ -247,3 +247,63 @@ func TestHybridRecallPrefersProjectionAndFillsFromRawSources(t *testing.T) {
 		t.Fatalf("raw fallback did not fill gaps: %+v", items)
 	}
 }
+
+func TestProjectionsRebuildFromArchivedProjectionArtifacts(t *testing.T) {
+	ctx := context.Background()
+	events, err := store.OpenSQLiteEventStore(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer events.Close()
+	projections := openProjectionStore(t)
+	at := projectionTime()
+	evidence := store.SourceEvent{
+		ID: "evidence-rebuild", PersonID: "littly", ConversationID: "conv-a", ActorID: "person-a", PeerID: "person-a",
+		AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"person-a"}, Role: "user", Kind: store.EventKindMessage,
+		Content: "我喜欢下雨天", OccurredAt: at, RecordedAt: at,
+	}
+	if _, err := events.AppendEvents(ctx, evidence); err != nil {
+		t.Fatal(err)
+	}
+	record := memoryRecord("mem-rebuild", "A 喜欢下雨天", store.AudienceDyadPrivate, []string{"person-a"}, "conv-a")
+	record.SourceEventIDs = []string{"evidence-rebuild"}
+	if _, err := events.AppendEvents(ctx, MemoryProjectionEvent("littly", "dream-rebuild", record, at.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	knowledge := KnowledgeRecord{ID: "know-rebuild", InstanceID: "littly", Title: "天气", Text: "雨天是降水天气", Origin: "web", DocumentID: "doc-rain", Span: "p1", AudienceScope: store.AudienceAgentPublic, CreatedAt: at, UpdatedAt: at}
+	if _, err := events.AppendEvents(ctx, KnowledgeIngestEvent(knowledge, at.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := RebuildProjections(ctx, events, projections, "littly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Memories != 1 || stats.Knowledge != 1 || stats.StaleMemories != 0 {
+		t.Fatalf("rebuild stats wrong: %+v", stats)
+	}
+	rebuilt, found, err := projections.Memory(ctx, "mem-rebuild")
+	if err != nil || !found || rebuilt.Text != record.Text || rebuilt.Lifecycle != MemoryActive {
+		t.Fatalf("rebuilt memory wrong: %+v found=%v err=%v", rebuilt, found, err)
+	}
+	rebuiltKnowledge, found, err := projections.Knowledge(ctx, "know-rebuild")
+	if err != nil || !found || rebuiltKnowledge.Text != knowledge.Text {
+		t.Fatalf("rebuilt knowledge wrong: %+v found=%v err=%v", rebuiltKnowledge, found, err)
+	}
+	if _, err := events.AppendRevision(ctx, store.EventRevision{
+		ID: "rev-tombstone-rebuild", EventID: "evidence-rebuild", Kind: store.RevisionTombstone,
+		Reason: "person asked to forget", ActorID: "person-a", RecordedAt: at.Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = RebuildProjections(ctx, events, projections, "littly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.StaleMemories != 1 {
+		t.Fatalf("tombstoned evidence did not stale memory: %+v", stats)
+	}
+	rebuilt, found, err = projections.Memory(ctx, "mem-rebuild")
+	if err != nil || !found || rebuilt.Lifecycle != MemoryStale {
+		t.Fatalf("stale rebuilt memory wrong: %+v found=%v err=%v", rebuilt, found, err)
+	}
+}

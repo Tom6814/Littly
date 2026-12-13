@@ -261,6 +261,18 @@ func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest,
 	if request.DryRun {
 		return result, nil
 	}
+	projectionEvents := make([]store.SourceEvent, 0, len(memories))
+	for _, record := range memories {
+		projectionEvents = append(projectionEvents, memory.MemoryProjectionEvent(request.InstanceID, contract.ID, record, r.clock.Now()))
+	}
+	if len(projectionEvents) > 0 {
+		// Projection artifacts are written to the append-only archive before the
+		// mutable index so a crash can be repaired by replay instead of trusted
+		// database state.
+		if _, err := r.events.AppendEvents(ctx, projectionEvents...); err != nil {
+			return result, err
+		}
+	}
 	for _, record := range memories {
 		if err := r.projections.PutMemory(ctx, record); err != nil {
 			return result, err

@@ -59,6 +59,12 @@ const (
 	EventKindActivity = "activity"
 	// EventKindAudit is an explicit privileged-access audit record.
 	EventKindAudit = "audit"
+	// EventKindMemoryProjection records one validated derived memory artifact.
+	// The memory still cites its original evidence; this event makes the derived
+	// index itself replayable instead of a second undocumented truth.
+	EventKindMemoryProjection = "memory_projection"
+	// EventKindKnowledgeIngest records an external knowledge document/span intake.
+	EventKindKnowledgeIngest = "knowledge_ingest"
 )
 
 // Source event lifecycle states.

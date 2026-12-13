@@ -78,6 +78,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/workspace", a.withAuth(a.handlePutWorkspace))
 	mux.HandleFunc("GET /v3/workspace", a.withAuth(a.handleWorkspaceItems))
 	mux.HandleFunc("POST /v3/knowledge", a.withAuth(a.handlePutKnowledge))
+	mux.HandleFunc("POST /v3/projections/rebuild", a.withAuth(a.handleRebuildProjections))
 	mux.HandleFunc("GET /v3/acp/tasks", a.withAuth(a.handleACPTasks))
 	mux.HandleFunc("GET /v3/acp/detail", a.withAuth(a.handleACPDetail))
 	mux.HandleFunc("POST /v3/acp/tasks", a.withAuth(a.handleSubmitACP))
@@ -721,11 +722,24 @@ func (a *API) handlePutKnowledge(w http.ResponseWriter, r *http.Request) {
 	if record.AudienceScope == "" {
 		record.AudienceScope = store.AudienceAgentPrivate
 	}
+	if _, err := a.runtime.Events.AppendEvents(r.Context(), memory.KnowledgeIngestEvent(record, now)); err != nil {
+		writeError(w, http.StatusInternalServerError, "knowledge ingest archive write failed")
+		return
+	}
 	if err := a.runtime.Projections.PutKnowledge(r.Context(), record); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, record)
+}
+
+func (a *API) handleRebuildProjections(w http.ResponseWriter, r *http.Request) {
+	stats, err := memory.RebuildProjections(r.Context(), a.runtime.Events, a.runtime.Projections, "littly")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, stats)
 }
 
 type breakGlassAPIRequest struct {
