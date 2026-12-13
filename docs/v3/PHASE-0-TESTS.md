@@ -213,6 +213,17 @@ Phase 0 完成的最低条件：
 - [ ] secrets 不进入 ACP prompt/log；
 - [ ] tool audit 能关联 corr_id。
 
+### 3.13 Work contract 与 change receipt
+
+对应 SPEC §2.4、§15.6。
+
+- [ ] Dream/Growth/ACP/插件长程任务启动前存在结构化 work contract：goal、inputs、output、constraints、done_when、budget、retry cap、escalation；
+- [ ] 超过 retry cap 或 budget 后 harness 停止重试并进入 escalation/aborted 状态；
+- [ ] 模型提出的高风险动作不会绕过 policy check 直接执行；
+- [ ] 完成/中止后 receipt 记录 context sources、policy/config version、model route、tools、verification evidence、retries、cost、artifact、rollback point/failure reason；
+- [ ] receipt 能通过 corr_id 关联 prompt/tool/delivery/job trace；
+- [ ] 私密原文不直接复制进 receipt，只存引用/hash/分级摘要。
+
 ### 3.14 ACP 自主项目
 
 - 她自己说出的“我想/我打算 + 具体行动”会形成 `self_project` goal，且 provenance 指向她的 source event；“帮你/提醒你”不会误归入自主项目。
@@ -241,6 +252,19 @@ Phase 0 完成的最低条件：
 - 已接入 server 上的工具默认成为她的能力；runtime MUST 自动建立本地 risk/side-effect/timeout 元数据，operator policy 只能覆盖、限流、关闭或显式审批，不得把逐项请示主人当成默认人格边界；
 - MCP 超时不能让迟到响应串到下一次调用；
 - MCP 文本结果作为 untrusted external data 记录，默认 audience 是 agent-private。
+
+---
+
+### 3.17 模型可见体验界面
+
+对应 SPEC §9.5、§14.7。
+
+- [ ] 普通对话 prompt snapshot 不包含 `corr_id`、`seq cursor`、`prompt block`、`retry budget`、`Gate 1/2`、`outbox attempt` 等机器黑话；
+- [ ] 操作/安全约束主要由 schema、policy、validator 或 fake executor 拒绝来生效，而不是仅靠长提示词；
+- [ ] static prompt 中程序性说明行数/token 数有预算上限，超出即失败；
+- [ ] 工具描述 snapshot 简短、单一职责、明确失败状态，不暴露无关内部实现；
+- [ ] 工具副作用与权限边界在 schema/描述中如实表达，不被“沉浸感”隐藏；
+- [ ] recall/time/tool 结果以自然第一人称语境渲染，数据库字段和调试标签只在结构化 metadata 中出现。
 
 ---
 
@@ -284,6 +308,15 @@ Phase 0 完成的最低条件：
 - persistence failure injection MUST 证明对话/工具结果不被 observability 写入失败改写，同时健康状态记录失败计数、最近成功、最近错误；重启后不得伪造缺失 rows。
 - reasoning/content/tool calls/tool execution arguments/results/raw SSE chunks/request JSON/error messages MUST 一致脱敏常见 password/token/secret/client_secret/private_key 形状，包括嵌套 JSON 副本；普通业务数据如 token_count 不得误删。
 - 真实 DeepSeek 验收 MUST 至少覆盖一次普通回答和一次多轮 tool calling；如果 provider 在某轮没有暴露 reasoning，记录应显示 honest missing，而不是测试伪造成功。
+
+### 3.22 效率质量门与能力持有成本
+
+对应 SPEC §7.6、§9.6。
+
+- 成本优化报告缺少质量/隐私/承诺履约对照时 MUST 验收失败；
+- 主动消息计数必须作为人的注意力消耗，而不是免费动作；
+- 工具/插件完整 schema 不得无条件随数量增长进入每轮 prompt；
+- compaction 后原始事件必须仍可按 seq/turn 找回，且不得替代 Dream 的证据链。
 
 ## 4. 架构 fitness tests
 

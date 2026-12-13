@@ -1,6 +1,6 @@
 # Littly Life v3 规范（SPEC）
 
-状态：Draft v0.1  
+状态：Draft v0.2
 适用范围：`littly-v3` 重写及其后续维护  
 权威关系：本文件是 v3 行为的规范源；代码、测试和文档与本文件冲突时，先修代码或修订本文件，不允许长期分叉。
 
@@ -81,6 +81,14 @@ v3 不是“物理删除一切 Memoh”，而是“Littly 领域内核脱离 Mem
 - adapter MUST 隐藏在窄接口后；
 - 当替代实现达到 parity 后，adapter MAY 删除；
 - 新 Littly 内核代码 MUST NOT 依赖 Memoh 的多租户 bot/session/memory 概念。
+
+### §2.4 Harness 工程
+
+Littly v3 MUST 被设计为模型外面的 harness，而不是一组越来越长的提示词。Brain（模型推理）、Hands（工具/沙箱执行）、History（append-only 事实与审计记录）MUST 分离；模型可以提出动作，但只有 harness 能授权、执行、验证和记账。
+
+Dream、Growth、ACP、插件任务等会长程运行或产生外部副作用的工作单元 MUST 先收敛为有边界的工作契约，至少包含：目标、输入、预期产物、约束、完成条件、预算、重试上限和升级/中止路径。模型 MAY 决定如何修复局部失败；harness MUST 决定是否还允许下一次尝试。
+
+重要规则 SHOULD 同时以两种形式存在： agent 可读的指导，以及 agent 无法绕过的机械检查（测试、schema validator、权限 gate、architecture fitness check）。
 
 ---
 
@@ -276,6 +284,14 @@ Salience appraisal MUST 使用廉价确定性 heuristics、配置、时间和预
 - 工具、ACP、research、插件读取 MAY 有独立硬上限；
 - 所有成本和预算决策 MUST 可查询。
 
+### §7.6 效率与质量门
+
+系统效率 MUST 定义为“被接受的成果 / 稀缺资源”，而不是单纯少花 token。稀缺资源至少包括机器 token、人的注意力、可复用能力的持有成本。
+
+任何效率优化 MUST 通过质量门：记忆保真、隐私边界、承诺履约、回复质量和安全验证不得降级。为省 token 而减少证据校验、audience 检查或 delivery 确认 MUST NOT 被视为优化。
+
+人的注意力是预算，不是免费输出通道。主动消息、通知、审批请求和错误升级 SHOULD 记录注意力消耗；衡量后台自主性时 MUST 同时看成果与打扰次数，不能只看任务完成数。
+
 ---
 
 ## §8 — 主动性的两道闸门
@@ -337,6 +353,25 @@ PromptBuilder MUST 明确区分：
 ### §9.4 溢出丢弃优先级
 
 Prompt 超预算 MUST 有明确丢弃顺序。身份、底线、当前用户消息、安全约束 MUST NOT 被丢弃。Recall、knowledge、examples、旧摘要等动态块 MUST 有可测试的 drop priority。
+
+### §9.5 第一人称体验界面
+
+模型可见 prompt MUST 区分机器控制面与她的生活体验面。控制面属于 harness、工具 schema、validator、权限 gate 和 trace；生活体验面 SHOULD 以第一人称、自然关系和当下处境表达。
+
+- 普通对话 prompt MUST NOT 填充大段操作流程、内部 checklist 或 harness 黑话，例如 `corr_id`、`seq cursor`、`prompt block`、`retry budget`、`Gate 1/2`、`outbox attempt`；这些术语只属于机器 trace/调试界面。
+- 安全与权限约束 MUST 优先由 schema、policy check、validator 和执行层机械执行，而不是依赖冗长提示词让模型自律。
+- 记忆、时间、关系和工具结果 SHOULD 被翻译成她能生活的语境，例如“她记得/她意识到/她查到/她决定稍后说”，而不是把数据库字段、系统流程和调试标签铺进叙事。
+- 系统 MUST NOT 欺骗模型：副作用、权限边界、失败和不确定性必须如实、简洁表达；目标是隐藏机器官僚感，不是伪装事实。
+- 工具能力 SHOULD 以少而清晰的自然 affordance 呈现。模型不需要背诵操作手册；schema 和 harness 负责防止误用。
+
+### §9.6 非破坏性 compaction
+
+长对话 MAY 使用 compaction 控制上下文成本，但 compaction MUST 是非破坏性的上下文装配优化：
+
+- 原始 SourceEvent MUST 完整保留；
+- 被压缩的历史 MUST 可按 seq/turn 检索回原文；
+- compaction 不得冒充长期记忆，不得绕过 Dream 的证据链；
+- 压缩边界和静态前缀 SHOULD 在一个窗口内冻结，中途变化以尾部 notice 注入，避免使整段历史缓存失效。
 
 ---
 
@@ -543,6 +578,10 @@ MCP server SHOULD 通过 stdio 子进程接入，使用 newline-delimited JSON-R
 
 MCP stdio 调用 MUST 序列化 request/response；超时后 MUST 终止或重建该 server 进程，不能让迟到响应污染后续调用。
 
+### §14.7 工具体验层
+
+工具的机器接口 MUST 精确、结构化、可审计；模型可见描述 SHOULD 简短、单一职责、结果导向，并明确失败状态。工具描述 MUST NOT 暴露无关内部实现、调试术语或大段操作流程，也 MUST NOT 隐瞒副作用、权限边界或失败可能性。
+
 ---
 
 ## §15 — 可观测性与调试
@@ -586,6 +625,12 @@ DeepSeek 这类要求 tool-calling 历史回传 reasoning 的 provider，在带 
 Reasoning Trace 可能包含私密 prompt、记忆和推理原文，MUST NOT 写入普通运行日志。存储 SHOULD 与业务事件分离、文件权限受控、查询接口要求认证，并 MUST 提供明确 retention/deletion 机制；正数 retention MUST 由轻量周期清理执行，负值表示不自动清理，清理失败 MUST 进入健康状态。系统 MUST NOT 记录 API key 或认证 secret；reasoning/content/tool calls/tool arguments/tool results/raw stream chunks/request/error message MUST 使用一致的 secret-shape 脱敏，包含嵌套 JSON 副本，并正确设置 redacted 标记。脱敏只能处理明显 secret 形状，不能把私人内容误认为已匿名化。采集 MUST 复用原始 API 响应，不得为了日志额外调用模型。
 
 Trace persistence health MUST 区分成功的生命/工具结果与观测性写入失败：系统 SHOULD 记录 model/tool trace 写入失败计数、最近成功写入、最近错误及时间，并提供认证保护的健康查询。持久化失败 MUST NOT 伪造不存在的历史记录，也 MUST NOT 改写原本成功的对话或工具执行结果；重启后 SHOULD 结合持久化健康状态、已有 trace rows 和当前进程状态判断完整性。
+
+### §15.6 Change receipt
+
+每个长程或产生外部副作用的工作单元完成/中止后 MUST 留下一份紧凑 change receipt，并通过 `corr_id` 关联 trace。Receipt 至少记录：输入/上下文来源、policy/config 版本、模型路由、使用工具、验证证据、重试次数、成本、接受或拒绝的产物、rollback point 或失败原因。
+
+Receipt MUST NOT 用最终自然语言回答替代过程证据；敏感内容 SHOULD 以引用、hash 或分级摘要记录，而不是复制原文。
 
 ---
 
@@ -677,6 +722,10 @@ go test ./internal/littly/...
 ```
 
 新增行为 SHOULD 先补 SPEC 或测试，再写实现。禁止只改代码让规范腐化。
+
+### §18.4 失败必须升级系统
+
+发现重复故障、事故或 agent 绕边行为时，修复 SHOULD 同时升级一类 harness 防线：测试、architecture fitness check、schema validator、工具契约、权限 gate、预算/重试控制或 trace。只允许修补当前输出、不修补故障类别的修复 MUST NOT 被视为完成。
 
 ---
 
