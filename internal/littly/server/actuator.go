@@ -10,6 +10,7 @@ import (
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/life"
 	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/felinics/memoh/internal/littly/social"
 	"github.com/felinics/memoh/internal/littly/store"
 )
 
@@ -82,6 +83,7 @@ func (a *commitmentActuator) Act(ctx context.Context, request life.ActRequest) (
 type socialOutreachActuator struct {
 	events    store.EventStore
 	persona   persona.Store
+	social    social.Store
 	proactive *brain.ProactiveService
 	outbox    *brain.Outbox
 	clock     kernel.Clock
@@ -106,20 +108,47 @@ func (a *socialOutreachActuator) Act(ctx context.Context, request life.ActReques
 	if err != nil {
 		return life.ActResult{}, err
 	}
-	recipient := source.PeerID
+	recipient := strings.TrimSpace(goal.TargetPersonID)
+	if recipient == "" {
+		recipient = source.PeerID
+	}
 	if recipient == "" && source.ActorID != "" && source.ActorID != "littly" {
 		recipient = source.ActorID
 	}
-	if !found || recipient == "" || source.ConversationID == "" {
+	conversationID := source.ConversationID
+	conversationType := source.ConversationType
+	channel := source.Channel
+	participants := source.ParticipantIDs
+	audienceScope := source.AudienceScope
+	audiencePeople := source.AudiencePeopleIDs
+	if recipient != "" && a.social != nil {
+		accounts, err := a.social.AccountsForPerson(ctx, firstNonEmptyString(goal.InstanceID, "littly"), recipient)
+		if err != nil {
+			return life.ActResult{}, err
+		}
+		for _, account := range accounts {
+			if strings.TrimSpace(account.ConversationID) == "" {
+				continue
+			}
+			conversationID = account.ConversationID
+			conversationType = "private"
+			channel = account.Channel
+			participants = []string{recipient, firstNonEmptyString(goal.InstanceID, "littly")}
+			audienceScope = store.AudienceDyadPrivate
+			audiencePeople = []string{recipient}
+			break
+		}
+	}
+	if !found || recipient == "" || conversationID == "" {
 		goal.Status = persona.GoalFailed
 		goal.UpdatedAt = a.clock.Now()
 		_ = a.persona.PutGoal(ctx, goal)
 		return life.ActResult{}, fmt.Errorf("social outreach %q lacks a real conversation recipient", goal.ID)
 	}
 	proactive, err := a.proactive.Generate(ctx, brain.ProactiveRequest{
-		ConversationID: source.ConversationID, ConversationType: source.ConversationType,
-		Channel: source.Channel, RecipientID: recipient, ParticipantIDs: source.ParticipantIDs,
-		AudienceScope: source.AudienceScope, AudiencePeopleIDs: source.AudiencePeopleIDs,
+		ConversationID: conversationID, ConversationType: conversationType,
+		Channel: channel, RecipientID: recipient, ParticipantIDs: participants,
+		AudienceScope: audienceScope, AudiencePeopleIDs: audiencePeople,
 		CommitmentText: goal.Text, Occasion: "这个想联系对方的愿望已经到了可以表达的时候",
 		Style: "self_initiated_social", IdempotencyKey: "social_outreach_" + goal.ID,
 	})

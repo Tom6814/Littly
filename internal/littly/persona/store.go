@@ -51,6 +51,29 @@ func OpenSQLiteStore(path string) (*SQLiteStore, error) {
 	return store, nil
 }
 
+func (s *SQLiteStore) ensureColumn(table, name, definition string) error {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var columnName, columnType string
+		var notNull int
+		var defaultValue any
+		var pk int
+		if err := rows.Scan(&cid, &columnName, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			return err
+		}
+		if columnName == name {
+			return nil
+		}
+	}
+	_, err = s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + definition)
+	return err
+}
+
 func (s *SQLiteStore) Close() error { return s.db.Close() }
 
 func (s *SQLiteStore) migrate() error {
@@ -71,6 +94,7 @@ func (s *SQLiteStore) migrate() error {
 			kind TEXT NOT NULL,
 			status TEXT NOT NULL,
 			source_event_id TEXT NOT NULL,
+			target_person_id TEXT NOT NULL,
 			due_text TEXT NOT NULL,
 			due_at INTEGER NOT NULL,
 			created_at INTEGER NOT NULL,
@@ -112,6 +136,9 @@ func (s *SQLiteStore) migrate() error {
 		if _, err := s.db.Exec(statement); err != nil {
 			return fmt.Errorf("persona migrate: %w", err)
 		}
+	}
+	if err := s.ensureColumn("v3_goals", "target_person_id", "target_person_id TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("persona migrate goal target column: %w", err)
 	}
 	return nil
 }
@@ -157,17 +184,17 @@ func (s *SQLiteStore) PutGoal(ctx context.Context, goal Goal) error {
 	if err := ValidateGoal(goal); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_goals(id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_goals(id, instance_id, text, kind, status, source_event_id, target_person_id, due_text, due_at, created_at, updated_at, completed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET text=excluded.text, kind=excluded.kind, status=excluded.status,
-		source_event_id=excluded.source_event_id, due_text=excluded.due_text, due_at=excluded.due_at, updated_at=excluded.updated_at, completed_at=excluded.completed_at`,
-		goal.ID, goal.InstanceID, goal.Text, goal.Kind, goal.Status, goal.SourceEventID, goal.DueText,
+		source_event_id=excluded.source_event_id, target_person_id=excluded.target_person_id, due_text=excluded.due_text, due_at=excluded.due_at, updated_at=excluded.updated_at, completed_at=excluded.completed_at`,
+		goal.ID, goal.InstanceID, goal.Text, goal.Kind, goal.Status, goal.SourceEventID, goal.TargetPersonID, goal.DueText,
 		unixNano(goal.DueAt), unixNano(goal.CreatedAt), unixNano(goal.UpdatedAt), unixNano(goal.CompletedAt))
 	return err
 }
 
 func (s *SQLiteStore) Goal(ctx context.Context, id string) (Goal, bool, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT id, instance_id, text, kind, status, source_event_id, target_person_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE id = ?`, id)
 	goal, err := scanGoal(row)
 	if err == sql.ErrNoRows {
 		return Goal{}, false, nil
@@ -182,7 +209,7 @@ func (s *SQLiteStore) Goals(ctx context.Context, query GoalQuery) ([]Goal, error
 	if query.Limit <= 0 {
 		query.Limit = 50
 	}
-	sqlText := `SELECT id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE instance_id = ?`
+	sqlText := `SELECT id, instance_id, text, kind, status, source_event_id, target_person_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE instance_id = ?`
 	args := []any{query.InstanceID}
 	if query.Status != "" {
 		sqlText += ` AND status = ?`
@@ -363,7 +390,7 @@ func scanWorkspaceItem(rows interface{ Scan(...any) error }) (WorkspaceItem, err
 func scanGoal(row scanner) (Goal, error) {
 	var goal Goal
 	var dueAt, createdAt, updatedAt, completedAt int64
-	err := row.Scan(&goal.ID, &goal.InstanceID, &goal.Text, &goal.Kind, &goal.Status, &goal.SourceEventID, &goal.DueText,
+	err := row.Scan(&goal.ID, &goal.InstanceID, &goal.Text, &goal.Kind, &goal.Status, &goal.SourceEventID, &goal.TargetPersonID, &goal.DueText,
 		&dueAt, &createdAt, &updatedAt, &completedAt)
 	goal.DueAt = nanoTime(dueAt)
 	goal.CreatedAt = nanoTime(createdAt)

@@ -559,14 +559,21 @@ func (r *DreamRunner) recordDreamInitiatives(ctx context.Context, output dreamOu
 			continue
 		}
 		kind := "self_project"
+		targetPersonID := ""
 		if persona.IsSocialOutreachText(text) {
-			if source, ok := byID[refs[0]]; ok && strings.TrimSpace(source.PeerID) != "" {
-				kind = "social_outreach"
+			if source, ok := byID[refs[0]]; ok {
+				targetPersonID = strings.TrimSpace(source.PeerID)
+				if targetPersonID == "" && source.ActorID != "" && source.ActorID != "littly" {
+					targetPersonID = source.ActorID
+				}
+				if targetPersonID != "" {
+					kind = "social_outreach"
+				}
 			}
 		}
 		goal := persona.Goal{
 			ID: id, InstanceID: instanceID, Text: text, Kind: kind, Status: persona.GoalOpen,
-			SourceEventID: refs[0], CreatedAt: now, UpdatedAt: now,
+			SourceEventID: refs[0], TargetPersonID: targetPersonID, CreatedAt: now, UpdatedAt: now,
 		}
 		if err := r.persona.PutGoal(ctx, goal); err != nil {
 			return nil, err

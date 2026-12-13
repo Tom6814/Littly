@@ -132,13 +132,17 @@ func (a *API) handleChatInput(w http.ResponseWriter, r *http.Request, input chat
 		writeError(w, http.StatusBadRequest, "request_key is required")
 		return
 	}
-	input.ActorID = a.resolvePersonID(r, input.Channel, input.ActorID)
-	input.PeerID = a.resolvePersonID(r, input.Channel, input.PeerID)
+	directConversationID := ""
+	if input.ConversationType != "group" {
+		directConversationID = input.ConversationID
+	}
+	input.ActorID = a.resolvePersonID(r, input.Channel, input.ActorID, directConversationID)
+	input.PeerID = a.resolvePersonID(r, input.Channel, input.PeerID, directConversationID)
 	for index, id := range input.ParticipantIDs {
-		input.ParticipantIDs[index] = a.resolvePersonID(r, input.Channel, id)
+		input.ParticipantIDs[index] = a.resolvePersonID(r, input.Channel, id, "")
 	}
 	for index, id := range input.AudiencePeopleIDs {
-		input.AudiencePeopleIDs[index] = a.resolvePersonID(r, input.Channel, id)
+		input.AudiencePeopleIDs[index] = a.resolvePersonID(r, input.Channel, id, "")
 	}
 	result, err := a.runtime.HandleMessage(r.Context(), brain.IncomingMessage{
 		RequestKey: input.RequestKey, ConversationID: input.ConversationID, ConversationType: input.ConversationType,
@@ -452,7 +456,7 @@ func (a *API) handleApplyGrowth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, state)
 }
 
-func (a *API) resolvePersonID(r *http.Request, channel, externalOrPersonID string) string {
+func (a *API) resolvePersonID(r *http.Request, channel, externalOrPersonID, conversationID string) string {
 	if externalOrPersonID == "" || externalOrPersonID == "littly" {
 		return externalOrPersonID
 	}
@@ -477,10 +481,11 @@ func (a *API) resolvePersonID(r *http.Request, channel, externalOrPersonID strin
 		})
 	}
 	accountID := stableAPIID("account", channel+"\x00"+externalOrPersonID)
-	if _, found, err := a.runtime.Social.AccountByExternal(r.Context(), "littly", channel, externalOrPersonID); err == nil && !found {
+	if existing, found, err := a.runtime.Social.AccountByExternal(r.Context(), "littly", channel, externalOrPersonID); err == nil &&
+		(!found || (conversationID != "" && existing.ConversationID != conversationID)) {
 		_ = a.runtime.Social.BindAccount(r.Context(), social.ChannelAccount{
 			ID: accountID, InstanceID: "littly", PersonID: personID, Channel: channel,
-			ExternalID: externalOrPersonID, Verified: false, CreatedAt: now, UpdatedAt: now,
+			ExternalID: externalOrPersonID, ConversationID: conversationID, Verified: false, CreatedAt: now, UpdatedAt: now,
 		})
 	}
 	return personID

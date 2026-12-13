@@ -240,7 +240,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	actuator := &runtimeActuator{
 		commitments: &commitmentActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock},
 		projects:    &projectActuator{events: events, persona: personaStore, now: nowService, acp: acpCoordinator, model: model, workspaceRoot: workspaceRoot, clock: clock},
-		outreach:    &socialOutreachActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock},
+		outreach:    &socialOutreachActuator{events: events, persona: personaStore, social: socialStore, proactive: proactive, outbox: outbox, clock: clock},
 	}
 	tracker := life.NewInterruptTracker(clock)
 	tracker.Restore(countDeliveredProactiveToday(context.Background(), events, config.InstanceID, clock))
@@ -532,7 +532,7 @@ func (r *Runtime) DreamRunner(model brain.ChatModel) *life.DreamRunner {
 		goal := persona.Goal{
 			ID: "goal_confirm_" + assessment.ID, InstanceID: assessment.InstanceID,
 			Text: "我想联系" + assessment.PersonID + "，确认：" + assessment.ConfirmationQuestion,
-			Kind: "social_outreach", Status: persona.GoalOpen, SourceEventID: assessment.SourceEventIDs[0],
+			Kind: "social_outreach", Status: persona.GoalOpen, SourceEventID: assessment.SourceEventIDs[0], TargetPersonID: assessment.PersonID,
 			CreatedAt: now, UpdatedAt: now,
 		}
 		return r.Persona.PutGoal(ctx, goal)

@@ -665,8 +665,15 @@ func TestSelfInitiatedSocialOutreachDoesNotWaitForOwnerApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	goals, err := runtime.Persona.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen, Limit: 10})
-	if err != nil || len(goals) != 1 || goals[0].Kind != "social_outreach" {
+	if err != nil || len(goals) != 1 || goals[0].Kind != "social_outreach" || goals[0].TargetPersonID != "owner" {
 		t.Fatalf("social outreach goal missing: %+v err=%v", goals, err)
+	}
+	now := runtime.Clock.Now()
+	if err := runtime.Social.PutPerson(ctx, social.Person{ID: "owner", InstanceID: "littly", DisplayName: "主人", Tier: social.TierIntimate, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Social.BindAccount(ctx, social.ChannelAccount{ID: "owner-web", InstanceID: "littly", PersonID: "owner", Channel: "web", ExternalID: "owner", ConversationID: "dm-owner", Verified: true, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
 	}
 	model.QueueText("刚才忽然想到你。你最近睡得好一点了吗？")
 	tick, err := runtime.TickLife(ctx)
@@ -676,8 +683,8 @@ func TestSelfInitiatedSocialOutreachDoesNotWaitForOwnerApproval(t *testing.T) {
 	if !tick.Acted || !tick.Delivered {
 		t.Fatalf("self-initiated social outreach was suppressed: %+v", tick)
 	}
-	if len(channel.messages) != 2 || !strings.Contains(channel.messages[1].Body, "睡得好一点") {
-		t.Fatalf("outreach message missing: %+v", channel.messages)
+	if len(channel.messages) != 2 || !strings.Contains(channel.messages[1].Body, "睡得好一点") || channel.messages[1].ConversationID != "dm-owner" {
+		t.Fatalf("outreach message missing or not routed to the person's real conversation: %+v", channel.messages)
 	}
 	goal, found, err := runtime.Persona.Goal(ctx, goals[0].ID)
 	if err != nil || !found || goal.Status != persona.GoalDone {

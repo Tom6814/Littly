@@ -51,6 +51,7 @@ func (s *PostgresStore) migrate() error {
 			kind TEXT NOT NULL,
 			status TEXT NOT NULL,
 			source_event_id TEXT NOT NULL,
+			target_person_id TEXT NOT NULL,
 			due_text TEXT NOT NULL,
 			due_at BIGINT NOT NULL,
 			created_at BIGINT NOT NULL,
@@ -92,6 +93,9 @@ func (s *PostgresStore) migrate() error {
 		if _, err := s.db.Exec(statement); err != nil {
 			return fmt.Errorf("persona migrate: %w", err)
 		}
+	}
+	if _, err := s.db.Exec(`ALTER TABLE v3_goals ADD COLUMN IF NOT EXISTS target_person_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("persona migrate goal target column: %w", err)
 	}
 	return nil
 }
@@ -137,17 +141,17 @@ func (s *PostgresStore) PutGoal(ctx context.Context, goal Goal) error {
 	if err := ValidateGoal(goal); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_goals(id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_goals(id, instance_id, text, kind, status, source_event_id, target_person_id, due_text, due_at, created_at, updated_at, completed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET text=excluded.text, kind=excluded.kind, status=excluded.status,
-		source_event_id=excluded.source_event_id, due_text=excluded.due_text, due_at=excluded.due_at, updated_at=excluded.updated_at, completed_at=excluded.completed_at`,
-		goal.ID, goal.InstanceID, goal.Text, goal.Kind, goal.Status, goal.SourceEventID, goal.DueText,
+		source_event_id=excluded.source_event_id, target_person_id=excluded.target_person_id, due_text=excluded.due_text, due_at=excluded.due_at, updated_at=excluded.updated_at, completed_at=excluded.completed_at`,
+		goal.ID, goal.InstanceID, goal.Text, goal.Kind, goal.Status, goal.SourceEventID, goal.TargetPersonID, goal.DueText,
 		unixNano(goal.DueAt), unixNano(goal.CreatedAt), unixNano(goal.UpdatedAt), unixNano(goal.CompletedAt))
 	return err
 }
 
 func (s *PostgresStore) Goal(ctx context.Context, id string) (Goal, bool, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT id, instance_id, text, kind, status, source_event_id, target_person_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE id = ?`, id)
 	goal, err := scanGoal(row)
 	if err == sql.ErrNoRows {
 		return Goal{}, false, nil
@@ -162,7 +166,7 @@ func (s *PostgresStore) Goals(ctx context.Context, query GoalQuery) ([]Goal, err
 	if query.Limit <= 0 {
 		query.Limit = 50
 	}
-	sqlText := `SELECT id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE instance_id = ?`
+	sqlText := `SELECT id, instance_id, text, kind, status, source_event_id, target_person_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE instance_id = ?`
 	args := []any{query.InstanceID}
 	if query.Status != "" {
 		sqlText += ` AND status = ?`
