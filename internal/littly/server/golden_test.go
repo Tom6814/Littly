@@ -1,0 +1,123 @@
+package server
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/felinics/memoh/internal/littly/brain"
+	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/felinics/memoh/internal/littly/store"
+)
+
+func openGoldenRuntime(t *testing.T, model *brain.FakeChatModel, channel brain.Channel) *Runtime {
+	t.Helper()
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, channel, kernel.NewVirtualClock(time.Date(2026, 3, 8, 20, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	t.Cleanup(func() { _ = runtime.Close() })
+	return runtime
+}
+
+func TestGoldenRetryDoesNotDuplicateSendOrModelCall(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	model.QueueText("我在。")
+	channel := &captureChannel{}
+	runtime := openGoldenRuntime(t, model, channel)
+	input := brain.IncomingMessage{
+		RequestKey: "same-human-request", ConversationID: "local", ConversationType: "private",
+		Channel: "cli", ActorID: "owner", PeerID: "owner", Content: "你在吗",
+	}
+	first, err := runtime.Conversation.HandleMessage(ctx, input)
+	if err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	second, err := runtime.Conversation.HandleMessage(ctx, input)
+	if err != nil {
+		t.Fatalf("retry turn: %v", err)
+	}
+	if !second.Duplicate || first.Turn.TurnID != second.Turn.TurnID {
+		t.Fatalf("retry was not deduplicated: %+v / %+v", first.Turn, second.Turn)
+	}
+	if model.CallCount() != 1 || len(channel.messages) != 1 {
+		t.Fatalf("retry duplicated side effects: model=%d sends=%d", model.CallCount(), len(channel.messages))
+	}
+}
+
+func TestGoldenHerOwnPromiseBecomesOpenCommitment(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	model.QueueText("我记得。我明天提醒你面试的事。")
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	_, err := runtime.Conversation.HandleMessage(ctx, brain.IncomingMessage{
+		RequestKey: "promise-turn", ConversationID: "local", ConversationType: "private",
+		Channel: "cli", ActorID: "owner", PeerID: "owner", Content: "我明天面试，好紧张",
+	})
+	if err != nil {
+		t.Fatalf("promise turn: %v", err)
+	}
+	goals, err := runtime.Persona.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen, Limit: 10})
+	if err != nil {
+		t.Fatalf("goals: %v", err)
+	}
+	if len(goals) != 1 || !strings.Contains(goals[0].Text, "明天提醒") || goals[0].SourceEventID == "" {
+		t.Fatalf("commitment was not recorded with provenance: %+v", goals)
+	}
+}
+
+func TestGoldenDyadMemoryDoesNotLeakToAnotherPerson(t *testing.T) {
+	ctx := context.Background()
+	runtime := openGoldenRuntime(t, &brain.FakeChatModel{}, &captureChannel{})
+	now := runtime.Clock.Now()
+	events := []store.SourceEvent{
+		{ID: "owner-secret", PersonID: "littly", ConversationID: "owner-chat", ConversationType: "private", Channel: "cli", ActorID: "owner", PeerID: "owner", ParticipantIDs: []string{"owner"}, AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"owner"}, Role: "user", Kind: store.EventKindMessage, Content: "我其实特别怕明天面试失败", OccurredAt: now, RecordedAt: now},
+		{ID: "other-message", PersonID: "littly", ConversationID: "other-chat", ConversationType: "private", Channel: "cli", ActorID: "other", PeerID: "other", ParticipantIDs: []string{"other"}, AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"other"}, Role: "user", Kind: store.EventKindMessage, Content: "我喜欢摇滚现场", OccurredAt: now, RecordedAt: now},
+	}
+	if _, err := runtime.Events.AppendEvents(ctx, events...); err != nil {
+		t.Fatalf("append events: %v", err)
+	}
+	recaller := memory.NewLexicalRecaller(runtime.Events)
+	ownerItems, err := recaller.Recall(ctx, memory.RecallQuery{Viewer: memory.Viewer{PeopleID: "owner", ConversationID: "owner-chat"}, Text: "面试失败", Limit: 5})
+	if err != nil || len(ownerItems) != 1 {
+		t.Fatalf("owner recall wrong: %+v err=%v", ownerItems, err)
+	}
+	otherItems, err := recaller.Recall(ctx, memory.RecallQuery{Viewer: memory.Viewer{PeopleID: "other", ConversationID: "other-chat"}, Text: "面试失败", Limit: 5})
+	if err != nil {
+		t.Fatalf("other recall: %v", err)
+	}
+	if len(otherItems) != 0 {
+		t.Fatalf("dyad-private memory leaked to another person: %+v", otherItems)
+	}
+}
+
+func TestGoldenPromptDoesNotExposeHarnessBureaucracy(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	model.QueueText("我在听。")
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	_, err := runtime.Conversation.HandleMessage(ctx, brain.IncomingMessage{
+		RequestKey: "prompt-check", ConversationID: "local", ConversationType: "private",
+		Channel: "cli", ActorID: "owner", PeerID: "owner", Content: "今天过得怎么样",
+	})
+	if err != nil {
+		t.Fatalf("prompt turn: %v", err)
+	}
+	if len(model.Requests) != 1 {
+		t.Fatalf("model requests missing: %+v", model.Requests)
+	}
+	var promptText strings.Builder
+	for _, message := range model.Requests[0].Messages {
+		promptText.WriteString(message.Content)
+		promptText.WriteByte('\n')
+	}
+	for _, forbidden := range []string{"corr_id", "change_seq", "outbox", "Gate 1", "Gate 2", "tool_call", "prompt block"} {
+		if strings.Contains(strings.ToLower(promptText.String()), strings.ToLower(forbidden)) {
+			t.Fatalf("model-facing prompt exposes harness bureaucracy %q:\n%s", forbidden, promptText.String())
+		}
+	}
+}

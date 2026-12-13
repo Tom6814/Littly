@@ -55,6 +55,48 @@ func NewDreamRunner(events store.EventStore, projections memory.ProjectionStore,
 	return &DreamRunner{events: events, projections: projections, model: model, clock: clock}
 }
 
+// LatestDreamCursor returns the highest high-watermark proven by a succeeded
+// dream receipt. A failed or interrupted batch never advances the cursor.
+func LatestDreamCursor(ctx context.Context, events store.EventStore) (int64, error) {
+	contracts, err := events.WorkContracts(ctx, store.WorkQuery{Kind: "dream", Status: store.WorkSucceeded, Limit: 50})
+	if err != nil {
+		return 0, err
+	}
+	var cursor int64
+	for _, contract := range contracts {
+		if value, ok := numberMetadata(contract.Metadata["until_change_seq"]); ok && value > cursor {
+			cursor = value
+		}
+	}
+	return cursor, nil
+}
+
+func numberMetadata(raw any) (int64, bool) {
+	switch value := raw.(type) {
+	case int64:
+		return value, true
+	case int:
+		return int64(value), true
+	case float64:
+		return int64(value), true
+	default:
+		return 0, false
+	}
+}
+
+// RunNext resumes from the latest proven dream cursor. It is the normal
+// scheduled entrypoint; Run remains useful for explicit replay/dry-run ranges.
+func (r *DreamRunner) RunNext(ctx context.Context, request DreamRequest) (DreamResult, error) {
+	if request.SinceChangeSeq == 0 {
+		cursor, err := LatestDreamCursor(ctx, r.events)
+		if err != nil {
+			return DreamResult{}, err
+		}
+		request.SinceChangeSeq = cursor
+	}
+	return r.Run(ctx, request)
+}
+
 func (r *DreamRunner) Run(ctx context.Context, request DreamRequest) (DreamResult, error) {
 	if request.InstanceID == "" {
 		request.InstanceID = "littly"
