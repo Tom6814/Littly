@@ -726,6 +726,35 @@ func TestAPIReasoningTraceEndpointRequiresAuthAndReplaysStructuredTrace(t *testi
 		t.Fatalf("trace does not preserve actual prompt: %s", replay.ModelCalls[0].RequestJSON)
 	}
 
+	resp, err = http.Get(server.URL + "/v3/debug/reasoning/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated reasoning health status=%d", resp.StatusCode)
+	}
+	req, _ = http.NewRequest(http.MethodGet, server.URL+"/v3/debug/reasoning/health", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var health struct {
+		ModelWriteFailures      int64     `json:"model_write_failures"`
+		ToolWriteFailures       int64     `json:"tool_write_failures"`
+		LastModelWriteSuccessAt time.Time `json:"last_model_write_success_at"`
+		PersistedModelCalls     int64     `json:"persisted_model_calls"`
+		Degraded                bool      `json:"degraded"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if health.ModelWriteFailures != 0 || health.ToolWriteFailures != 0 || health.Degraded || health.LastModelWriteSuccessAt.IsZero() || health.PersistedModelCalls != 1 {
+		t.Fatalf("reasoning health wrong: %+v", health)
+	}
+
 	deleteBody := []byte(`{"correlation_id":"` + chatResult.Turn.CorrelationID + `"}`)
 	req, _ = http.NewRequest(http.MethodPost, server.URL+"/v3/debug/reasoning/delete", bytes.NewReader(deleteBody))
 	req.Header.Set("Authorization", "Bearer secret")

@@ -4,6 +4,7 @@
 package observability
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -257,12 +258,101 @@ func truncateJSONField(value string) (string, bool) {
 }
 
 var bearerSecretPattern = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{12,}`)
-var jsonSecretPattern = regexp.MustCompile(`(?i)("(?:api_key|apikey|authorization|access_token|refresh_token)"\s*:\s*")[^"]*`)
+var jsonSecretPattern = regexp.MustCompile(`(?i)("(?:[^"]*(?:password|secret|private_key|api_key|apikey|authorization)[^"]*|token|[^"]*_token)"\s*:\s*")(?:\\.|[^"\\])*`)
+var keyValueSecretPattern = regexp.MustCompile(`(?i)\b(client_secret|private_key|access_token|refresh_token|password|api_key|apikey|authorization|token|secret)\b(\s*[=:]\s*)(["']?)([^\s,"';&}]+)(["']?)`)
+var privateKeyBlockPattern = regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----`)
 
 func redactSecretShapes(value string) (string, bool) {
 	redacted := bearerSecretPattern.ReplaceAllString(value, `<redacted-bearer>`)
+	redacted = privateKeyBlockPattern.ReplaceAllString(redacted, `<redacted-private-key>`)
 	redacted = jsonSecretPattern.ReplaceAllString(redacted, `${1}<redacted>`)
+	redacted = keyValueSecretPattern.ReplaceAllString(redacted, `${1}${2}${3}<redacted>${5}`)
 	return redacted, redacted != value
+}
+
+func sensitiveJSONKey(key string) bool {
+	key = strings.ToLower(key)
+	if strings.Contains(key, "password") || strings.Contains(key, "secret") || strings.Contains(key, "private_key") || strings.Contains(key, "api_key") || strings.Contains(key, "apikey") || strings.Contains(key, "authorization") {
+		return true
+	}
+	return key == "token" || strings.HasSuffix(key, "_token")
+}
+
+func redactJSONValue(value any, key string) (any, bool) {
+	if sensitiveJSONKey(key) {
+		return "<redacted>", true
+	}
+	switch typed := value.(type) {
+	case map[string]any:
+		changed := false
+		for childKey, child := range typed {
+			updated, childChanged := redactJSONValue(child, childKey)
+			if childChanged {
+				typed[childKey] = updated
+				changed = true
+			}
+		}
+		return typed, changed
+	case []any:
+		changed := false
+		for index, child := range typed {
+			updated, childChanged := redactJSONValue(child, "")
+			if childChanged {
+				typed[index] = updated
+				changed = true
+			}
+		}
+		return typed, changed
+	case string:
+		redacted, changed := redactSecretShapes(typed)
+		if changed {
+			return redacted, true
+		}
+		if nested := strings.TrimSpace(redacted); strings.HasPrefix(nested, "{") || strings.HasPrefix(nested, "[") {
+			var decoded any
+			if err := json.Unmarshal([]byte(nested), &decoded); err == nil {
+				if updated, nestedChanged := redactJSONValue(decoded, ""); nestedChanged {
+					encoded, err := marshalJSONNoHTMLEscape(updated)
+					if err == nil {
+						return encoded, true
+					}
+				}
+			}
+		}
+		return redacted, changed
+	default:
+		return value, false
+	}
+}
+
+func marshalJSONNoHTMLEscape(value any) (string, error) {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// redactJSONSecretShapes preserves valid JSON structure while redacting both
+// sensitive key/value pairs and secrets embedded inside string-encoded nested
+// JSON copies. Invalid or truncated JSON falls back to textual redaction.
+func redactJSONSecretShapes(value string) (string, bool) {
+	redacted, changed := redactSecretShapes(value)
+	var decoded any
+	if err := json.Unmarshal([]byte(redacted), &decoded); err != nil {
+		return redacted, changed
+	}
+	updated, jsonChanged := redactJSONValue(decoded, "")
+	if !jsonChanged {
+		return redacted, changed
+	}
+	encoded, err := marshalJSONNoHTMLEscape(updated)
+	if err != nil {
+		return redacted, changed
+	}
+	return encoded, true
 }
 
 func splitCSV(value string) []string {
@@ -277,6 +367,20 @@ func splitCSV(value string) []string {
 		}
 	}
 	return out
+}
+
+func secureTextField(value string) (string, bool, bool) {
+	redacted, wasRedacted := redactSecretShapes(value)
+	truncatedValue, wasTruncated := truncateField(redacted)
+	redactedAgain, redactedAfterTruncation := redactSecretShapes(truncatedValue)
+	return redactedAgain, wasTruncated, wasRedacted || redactedAfterTruncation
+}
+
+func secureJSONField(value string) (string, bool, bool) {
+	redacted, wasRedacted := redactJSONSecretShapes(value)
+	truncatedValue, wasTruncated := truncateJSONField(redacted)
+	redactedAgain, redactedAfterTruncation := redactJSONSecretShapes(truncatedValue)
+	return redactedAgain, wasTruncated, wasRedacted || redactedAfterTruncation
 }
 
 // RecordModelCall persists one complete or partial invocation. The caller owns
@@ -317,26 +421,23 @@ func (s *Store) RecordModelCall(ctx context.Context, record ModelCallRecord) err
 			record.ContentState = CompletenessComplete
 		}
 	}
-	var truncated bool
-	record.ReasoningContent, truncated = truncateField(record.ReasoningContent)
+	var truncated, redacted bool
+	record.ReasoningContent, truncated, redacted = secureTextField(record.ReasoningContent)
 	record.Truncated = record.Truncated || truncated
-	record.Content, truncated = truncateField(record.Content)
+	record.Redacted = record.Redacted || redacted
+	record.Content, truncated, redacted = secureTextField(record.Content)
 	record.Truncated = record.Truncated || truncated
-	record.ReasoningContent, truncated = redactSecretShapes(record.ReasoningContent)
-	record.Redacted = record.Redacted || truncated
-	record.Content, truncated = redactSecretShapes(record.Content)
-	record.Redacted = record.Redacted || truncated
-	record.ErrorMessage, truncated = redactSecretShapes(record.ErrorMessage)
-	record.Redacted = record.Redacted || truncated
-	requestText, truncated := truncateJSONField(string(record.RequestJSON))
+	record.Redacted = record.Redacted || redacted
+	record.ErrorMessage, truncated, redacted = secureTextField(record.ErrorMessage)
 	record.Truncated = record.Truncated || truncated
-	requestText, truncated = redactSecretShapes(requestText)
-	record.Redacted = record.Redacted || truncated
+	record.Redacted = record.Redacted || redacted
+	requestText, truncated, redacted := secureJSONField(string(record.RequestJSON))
+	record.Truncated = record.Truncated || truncated
+	record.Redacted = record.Redacted || redacted
 	record.RequestJSON = json.RawMessage(requestText)
-	streamEventsText, truncated := truncateJSONField(string(record.StreamEventsJSON))
+	streamEventsText, truncated, redacted := secureJSONField(string(record.StreamEventsJSON))
 	record.Truncated = record.Truncated || truncated
-	streamEventsText, truncated = redactSecretShapes(streamEventsText)
-	record.Redacted = record.Redacted || truncated
+	record.Redacted = record.Redacted || redacted
 	if strings.TrimSpace(streamEventsText) == "" {
 		streamEventsText = "[]"
 	}
@@ -346,6 +447,10 @@ func (s *Store) RecordModelCall(ctx context.Context, record ModelCallRecord) err
 	if record.ToolCalls == nil {
 		toolCalls = []byte(`[]`)
 	}
+	toolCallsText, truncated, redacted := secureJSONField(string(toolCalls))
+	record.Truncated = record.Truncated || truncated
+	record.Redacted = record.Redacted || redacted
+	toolCalls = []byte(toolCallsText)
 	usage, _ := json.Marshal(record.Usage)
 	memoryRefs, _ := json.Marshal(record.MemoryRefs)
 	now := time.Now().UTC()
@@ -371,22 +476,20 @@ func (s *Store) RecordToolExecution(ctx context.Context, record ToolExecutionRec
 	if record.Status == "" {
 		record.Status = StatusSuccess
 	}
-	var truncated bool
-	record.ResultContent, truncated = truncateField(record.ResultContent)
+	var truncated, redacted bool
+	record.ResultContent, truncated, redacted = secureTextField(record.ResultContent)
 	record.Truncated = record.Truncated || truncated
-	record.ResultContent, truncated = redactSecretShapes(record.ResultContent)
-	record.Redacted = record.Redacted || truncated
-	record.ErrorMessage, truncated = redactSecretShapes(record.ErrorMessage)
-	record.Redacted = record.Redacted || truncated
-	arguments, truncatedArgs := truncateJSONField(string(record.ArgumentsJSON))
+	record.Redacted = record.Redacted || redacted
+	record.ErrorMessage, truncated, redacted = secureTextField(record.ErrorMessage)
+	record.Truncated = record.Truncated || truncated
+	record.Redacted = record.Redacted || redacted
+	arguments, truncatedArgs, redactedArgs := secureJSONField(string(record.ArgumentsJSON))
 	record.Truncated = record.Truncated || truncatedArgs
-	arguments, truncatedArgs = redactSecretShapes(arguments)
-	record.Redacted = record.Redacted || truncatedArgs
+	record.Redacted = record.Redacted || redactedArgs
 	record.ArgumentsJSON = json.RawMessage(arguments)
-	resultJSON, truncatedResult := truncateJSONField(string(record.ResultJSON))
+	resultJSON, truncatedResult, redactedResult := secureJSONField(string(record.ResultJSON))
 	record.Truncated = record.Truncated || truncatedResult
-	resultJSON, truncatedResult = redactSecretShapes(resultJSON)
-	record.Redacted = record.Redacted || truncatedResult
+	record.Redacted = record.Redacted || redactedResult
 	record.ResultJSON = json.RawMessage(resultJSON)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO reasoning_tool_executions(
 		id, model_call_id, correlation_id, turn_id, round, call_id, tool_name, arguments_json,

@@ -279,8 +279,10 @@ Phase 0 完成的最低条件：
 - 多轮 tool calling MUST 保留每一轮 model call、reasoning、proposed tool call、真实 tool execution result 和下一轮 model call。
 - 带 tools 的后续 DeepSeek 请求 MUST 回传相关历史 assistant `reasoning_content` 和 tool result；重启后 reconstruction 不得伪造缺失字段。
 - 非 DeepSeek 或不需要该协议的 provider MUST NOT 被强制发送 DeepSeek 专有 thinking/reasoning 控制。
-- trace MUST 包含 provider/model/model call id/provider response id/provider request id/correlation id/turn id/round/context version/prompt hash/memory refs/start/end/status/streaming/thinking/effort/redacted/truncated/persisted 等定位与完整性元数据。
-- debug reasoning API MUST 要求认证；trace 文件权限受控；可按 correlation 或 retention cutoff 删除。
+- trace MUST 包含 provider/model/model call id/provider response id/provider request id/correlation id/turn id/round/context version/prompt hash/memory refs/start/end/status/streaming/thinking/effort/redacted/truncated/persisted 等定位与完整性元数据；tool execution MUST 通过同一 turn id 与 model call 对齐。
+- debug reasoning API 与健康查询 MUST 要求认证；trace 文件权限受控；可按 correlation 或 retention cutoff 删除；正数 retention MUST 周期执行且幂等，negative 不自动清理。
+- persistence failure injection MUST 证明对话/工具结果不被 observability 写入失败改写，同时健康状态记录失败计数、最近成功、最近错误；重启后不得伪造缺失 rows。
+- reasoning/content/tool calls/tool execution arguments/results/raw SSE chunks/request JSON/error messages MUST 一致脱敏常见 password/token/secret/client_secret/private_key 形状，包括嵌套 JSON 副本；普通业务数据如 token_count 不得误删。
 - 真实 DeepSeek 验收 MUST 至少覆盖一次普通回答和一次多轮 tool calling；如果 provider 在某轮没有暴露 reasoning，记录应显示 honest missing，而不是测试伪造成功。
 
 ## 4. 架构 fitness tests

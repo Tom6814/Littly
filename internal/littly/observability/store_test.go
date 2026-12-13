@@ -3,6 +3,7 @@ package observability
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -262,6 +263,9 @@ func TestConversationTracePreservesMultiRoundToolReasoningAndHydratesNextTurn(t 
 	if replay.ToolExecutions[0].ModelCallID != replay.ModelCalls[0].ID || replay.ToolExecutions[0].ResultContent != "工具真实结果" {
 		t.Fatalf("tool execution not linked to originating model call: %+v", replay.ToolExecutions[0])
 	}
+	if replay.ToolExecutions[0].TurnID != first.Turn.TurnID || replay.ModelCalls[0].TurnID != first.Turn.TurnID || replay.ModelCalls[1].TurnID != first.Turn.TurnID {
+		t.Fatalf("turn id did not join model calls and execution: turn=%s calls=%+v tools=%+v", first.Turn.TurnID, replay.ModelCalls, replay.ToolExecutions)
+	}
 
 	_, err = service.HandleMessage(ctx, brain.IncomingMessage{RequestKey: "req-2", PersonID: "littly", ConversationID: "conv", ActorID: "owner", PeerID: "owner", Content: "继续"})
 	if err != nil {
@@ -295,4 +299,241 @@ func TestTraceDatabaseIsOwnerReadableOnly(t *testing.T) {
 	if got := info.Mode().Perm(); got != 0o600 {
 		t.Fatalf("trace db mode=%o", got)
 	}
+}
+
+type failingModelRecorder struct{ err error }
+
+func (r failingModelRecorder) RecordModelCall(context.Context, ModelCallRecord) error { return r.err }
+
+type failingToolRecorder struct{ err error }
+
+func (r failingToolRecorder) RecordToolExecution(context.Context, ToolExecutionRecord) error {
+	return r.err
+}
+
+func TestTracePersistenceFailureIsVisibleWithoutChangingConversationOutcome(t *testing.T) {
+	ctx := context.Background()
+	tracker := NewHealthTracker()
+	model := &stubBrainModel{response: brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, Content: "回答仍然成功"}, Complete: true}}
+	tracedModel := NewTracingModel(model, failingModelRecorder{err: os.ErrPermission}, tracker)
+	response, err := tracedModel.Chat(ctx, brain.ChatRequest{Route: "conversation"})
+	if err != nil || response.Message.Content != "回答仍然成功" {
+		t.Fatalf("trace persistence failure changed model outcome: %+v err=%v", response, err)
+	}
+	if tracedModel.LastError() == nil {
+		t.Fatal("model trace persistence error not visible")
+	}
+
+	executor := &stubToolExecutor{result: tools.Result{OK: true, Content: "tool ok"}}
+	tracedExecutor := NewTracingToolExecutor(executor, failingToolRecorder{err: os.ErrPermission}, tracker)
+	result, err := tracedExecutor.Execute(ctx, tools.Call{ID: "call", Name: "lookup", TurnID: "turn-1"})
+	if err != nil || !result.OK {
+		t.Fatalf("trace persistence failure changed tool outcome: %+v err=%v", result, err)
+	}
+	if tracedExecutor.LastError() == nil {
+		t.Fatal("tool trace persistence error not visible")
+	}
+	health := tracker.Snapshot(StoreStats{})
+	if health.ModelWriteFailures != 1 || health.ToolWriteFailures != 1 || !health.Degraded || health.LastError == "" || health.LastErrorAt.IsZero() {
+		t.Fatalf("trace health did not distinguish persistence degradation: %+v", health)
+	}
+	if health.PersistedModelCalls != 0 || health.PersistedToolExecutions != 0 {
+		t.Fatalf("health fabricated missing rows: %+v", health)
+	}
+}
+
+func TestTraceHealthRecordsSuccessfulWritesAndPersistedStats(t *testing.T) {
+	ctx := context.Background()
+	store := openTraceStore(t, filepath.Join(t.TempDir(), "traces.db"))
+	defer store.Close()
+	tracker := NewHealthTracker()
+	model := &stubBrainModel{response: brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, Content: "ok"}, Complete: true}}
+	_, err := NewTracingModel(model, store, tracker).Chat(ctx, brain.ChatRequest{Metadata: map[string]string{"correlation_id": "health-corr"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewTracingToolExecutor(&stubToolExecutor{result: tools.Result{OK: true}}, store, tracker).Execute(ctx, tools.Call{Name: "lookup", CorrelationID: "health-corr", TurnID: "turn-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats, err := store.Stats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health := tracker.Snapshot(stats)
+	if health.ModelWriteFailures != 0 || health.ToolWriteFailures != 0 || health.Degraded {
+		t.Fatalf("healthy trace marked degraded: %+v", health)
+	}
+	if health.LastModelWriteSuccessAt.IsZero() || health.LastToolWriteSuccessAt.IsZero() || health.PersistedModelCalls != 1 || health.PersistedToolExecutions != 1 {
+		t.Fatalf("successful write health/stats wrong: %+v", health)
+	}
+}
+
+func TestTraceRedactsSecretsAcrossAllCopiesWithoutDeletingOrdinaryData(t *testing.T) {
+	ctx := context.Background()
+	store := openTraceStore(t, filepath.Join(t.TempDir(), "traces.db"))
+	defer store.Close()
+	secret := "abc123SECRETxyz"
+	bearer := "Bearer abcdefghijklmnop"
+	err := store.RecordModelCall(ctx, ModelCallRecord{
+		ID: "secret-model", CorrelationID: "secret-corr", StartedAt: time.Now(), EndedAt: time.Now(), Status: StatusSuccess,
+		ReasoningContent: "ordinary reasoning password=" + secret,
+		Content:          "ordinary answer token: " + secret,
+		ErrorMessage:     "upstream api_key=" + secret,
+		ToolCalls:        []brain.ToolCall{{ID: "call", Name: "lookup", Arguments: json.RawMessage(`{"client_secret":"` + secret + `","query":" ordinary "}`)}},
+		RequestJSON:      json.RawMessage(`{"password":"` + secret + `","ordinary":"keep","token_count":"42","nested":"{\"client_secret\":\"` + secret + `\"}"}`),
+		StreamEventsJSON: json.RawMessage(`[{"delta":{"content":"` + bearer + `"},"ordinary":"keep"}]`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordToolExecution(ctx, ToolExecutionRecord{
+		ID: "secret-tool", CorrelationID: "secret-corr", TurnID: "turn-secret", ToolName: "lookup", StartedAt: time.Now(), EndedAt: time.Now(),
+		ArgumentsJSON: json.RawMessage(`{"private_key":"` + secret + `","ordinary":"keep"}`),
+		ResultContent: "result password=" + secret,
+		ResultJSON:    json.RawMessage(`{"refresh_token":"` + secret + `","ordinary":"keep"}`),
+		ErrorMessage:  "tool authorization: " + bearer,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := store.Trace(ctx, "secret-corr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := replay.ModelCalls[0].ReasoningContent + replay.ModelCalls[0].Content + replay.ModelCalls[0].ErrorMessage + string(replay.ModelCalls[0].RequestJSON) + string(replay.ModelCalls[0].StreamEventsJSON) + string(mustJSON(t, replay.ModelCalls[0].ToolCalls)) + string(replay.ToolExecutions[0].ArgumentsJSON) + replay.ToolExecutions[0].ResultContent + string(replay.ToolExecutions[0].ResultJSON) + replay.ToolExecutions[0].ErrorMessage
+	if strings.Contains(joined, secret) || strings.Contains(joined, "abcdefghijklmnop") {
+		t.Fatalf("secret survived in a trace copy: %s", joined)
+	}
+	if !replay.ModelCalls[0].Redacted || !replay.ToolExecutions[0].Redacted {
+		t.Fatalf("redacted flags missing: %+v %+v", replay.ModelCalls[0], replay.ToolExecutions[0])
+	}
+	if len(replay.ModelCalls[0].ToolCalls) != 1 || !strings.Contains(string(replay.ModelCalls[0].ToolCalls[0].Arguments), "<redacted>") || !strings.Contains(string(replay.ModelCalls[0].ToolCalls[0].Arguments), " ordinary ") {
+		t.Fatalf("tool call arguments not redacted structurally: %+v", replay.ModelCalls[0].ToolCalls)
+	}
+	for _, raw := range []json.RawMessage{replay.ModelCalls[0].RequestJSON, replay.ModelCalls[0].StreamEventsJSON, replay.ToolExecutions[0].ArgumentsJSON, replay.ToolExecutions[0].ResultJSON} {
+		if !json.Valid(raw) {
+			t.Fatalf("redaction broke json: %s", raw)
+		}
+		if !strings.Contains(string(raw), "ordinary") && !strings.Contains(string(raw), "keep") {
+			t.Fatalf("ordinary business data over-redacted: %s", raw)
+		}
+	}
+	if !strings.Contains(string(replay.ModelCalls[0].RequestJSON), `"token_count":"42"`) {
+		t.Fatalf("non-secret token_count over-redacted: %s", replay.ModelCalls[0].RequestJSON)
+	}
+}
+
+func mustJSON(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestRetentionSweeperIsRepeatableAndStops(t *testing.T) {
+	ctx := context.Background()
+	store := openTraceStore(t, filepath.Join(t.TempDir(), "traces.db"))
+	old := time.Now().UTC().Add(-72 * time.Hour)
+	if err := store.RecordModelCall(ctx, ModelCallRecord{ID: "old", CorrelationID: "old-corr", StartedAt: old, EndedAt: old}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := NewHealthTracker()
+	sweeper := StartRetentionSweeper(store, tracker, 1, 10*time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		stats, err := store.Stats(ctx)
+		if err == nil && stats.ModelCalls == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sweeper did not delete old rows: stats=%+v err=%v", stats, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := sweeper.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sweeper.Close(); err != nil {
+		t.Fatal(err)
+	}
+	health := tracker.Snapshot(StoreStats{})
+	if health.RetentionFailures != 0 || health.LastRetentionSuccessAt.IsZero() {
+		t.Fatalf("retention health wrong after successful sweep: %+v", health)
+	}
+	if StartRetentionSweeper(store, tracker, -1, time.Millisecond) != nil {
+		t.Fatal("negative retention started automatic sweeper")
+	}
+}
+
+func TestRetentionSweeperFailureEntersHealth(t *testing.T) {
+	store := openTraceStore(t, filepath.Join(t.TempDir(), "traces.db"))
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tracker := NewHealthTracker()
+	sweeper := StartRetentionSweeper(store, tracker, 1, 10*time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		health := tracker.Snapshot(StoreStats{})
+		if health.RetentionFailures > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("retention failure not visible: %+v", health)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = sweeper.Close()
+}
+
+func TestPersistentTraceHealthSurvivesRestartWithoutFabricatingRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "traces.db")
+	store := openTraceStore(t, path)
+	tracker := NewFilePersistentHealthTracker(filepath.Join(filepath.Dir(path), "trace-health.json"))
+	tracker.RecordModelWrite(errors.New("injected trace write failure"))
+	healthInfo, err := os.Stat(filepath.Join(filepath.Dir(path), "trace-health.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := healthInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("trace health mode=%o", got)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened := openTraceStore(t, path)
+	restarted := NewFilePersistentHealthTracker(filepath.Join(filepath.Dir(path), "trace-health.json"))
+	stats, err := restartedSnapshotStats(reopened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health := restarted.Snapshot(stats)
+	if health.ModelWriteFailures != 1 || !health.Degraded || health.LastError == "" {
+		t.Fatalf("restart lost persisted trace degradation: %+v", health)
+	}
+	if health.PersistedModelCalls != 0 {
+		t.Fatalf("health restart fabricated missing rows: %+v", health)
+	}
+
+	now := time.Now().UTC()
+	if err := reopened.RecordModelCall(context.Background(), ModelCallRecord{ID: "after-recovery", CorrelationID: "recovery", StartedAt: now, EndedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	restarted.RecordModelWrite(nil)
+	stats, err = restartedSnapshotStats(reopened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health = restarted.Snapshot(stats)
+	if health.ModelWriteFailures != 1 || health.Degraded || health.LastModelWriteSuccessAt.IsZero() || health.PersistedModelCalls != 1 {
+		t.Fatalf("recovery did not distinguish historical failure from current health: %+v", health)
+	}
+	_ = reopened.Close()
+}
+
+func restartedSnapshotStats(store *Store) (StoreStats, error) {
+	return store.Stats(context.Background())
 }

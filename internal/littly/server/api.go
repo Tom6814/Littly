@@ -78,6 +78,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/events/revise", a.withAuth(a.handleReviseEvent))
 	mux.HandleFunc("GET /v3/debug/trace", a.withAuth(a.handleDebugTrace))
 	mux.HandleFunc("GET /v3/debug/reasoning", a.withTraceAuth(a.handleReasoningTrace))
+	mux.HandleFunc("GET /v3/debug/reasoning/health", a.withTraceAuth(a.handleReasoningTraceHealth))
 	mux.HandleFunc("POST /v3/debug/reasoning/delete", a.withTraceAuth(a.handleDeleteReasoningTrace))
 	mux.HandleFunc("GET /v3/goals", a.withAuth(a.handleGoals))
 	mux.HandleFunc("GET /v3/activities", a.withAuth(a.handleActivities))
@@ -989,6 +990,10 @@ func (a *API) handleReasoningTrace(w http.ResponseWriter, r *http.Request) {
 type deleteReasoningTraceRequest struct {
 	CorrelationID string    `json:"correlation_id"`
 	Before        time.Time `json:"before"`
+}
+
+func (a *API) handleReasoningTraceHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, a.runtime.TraceHealthSnapshot(r.Context()))
 }
 
 func (a *API) handleDeleteReasoningTrace(w http.ResponseWriter, r *http.Request) {

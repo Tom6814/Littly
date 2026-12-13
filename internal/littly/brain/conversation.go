@@ -715,7 +715,7 @@ func (s *ConversationService) recordPromptAudit(ctx context.Context, request sto
 func (s *ConversationService) executeTool(ctx context.Context, modelCall ToolCall, request store.SourceEvent, turn store.ConversationTurn, traceModelCallID string, round int) (tools.Result, error) {
 	call := tools.Call{
 		ID: modelCall.ID, Name: modelCall.Name, Arguments: modelCall.Arguments,
-		PersonID: request.PersonID, CorrelationID: turn.CorrelationID,
+		PersonID: request.PersonID, CorrelationID: turn.CorrelationID, TurnID: turn.TurnID,
 		ModelCallID: traceModelCallID, Round: round,
 	}
 	if s.approver != nil {

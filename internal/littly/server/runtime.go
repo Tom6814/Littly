@@ -78,6 +78,8 @@ type Runtime struct {
 	Channel       brain.Channel
 	WorkspaceRoot string
 	TraceStore    *observability.Store
+	TraceHealth   *observability.HealthTracker
+	traceSweeper  *observability.RetentionSweeper
 
 	closers []interface{ Close() error }
 
@@ -164,10 +166,14 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	if retentionDays == 0 {
 		retentionDays = 30
 	}
+	traceHealth := observability.NewFilePersistentHealthTracker(filepath.Join(config.DataDir, "trace-health.json"))
 	if retentionDays > 0 {
-		_, _, _ = traceStore.DeleteBefore(context.Background(), clock.Now().Add(-time.Duration(retentionDays)*24*time.Hour))
+		// Trace rows are wall-clock diagnostics, not virtual life time. Retention
+		// therefore uses real time even when tests run the domain on a virtual clock.
+		_, _, retentionErr := traceStore.DeleteBefore(context.Background(), time.Now().UTC().Add(-time.Duration(retentionDays)*24*time.Hour))
+		traceHealth.RecordRetention(retentionErr)
 	}
-	model = observability.NewTracingModel(model, traceStore)
+	model = observability.NewTracingModel(model, traceStore, traceHealth)
 	nowService := persona.NewNowService(personaStore, clock, config.InstanceID)
 	selfService := persona.NewSelfService(personaStore, clock, config.InstanceID)
 	selfBase := strings.TrimSpace(config.SelfBase)
@@ -214,7 +220,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	}
 	mcpRouter := tools.NewMCPRouter()
 	executor := tools.NewGuardedExecutor(registry, mcpRouter.Handler(coreToolHandler), newToolAuditSink(events, config.InstanceID, clock), clock)
-	tracedExecutor := observability.NewTracingToolExecutor(executor, traceStore)
+	tracedExecutor := observability.NewTracingToolExecutor(executor, traceStore, traceHealth)
 	mcpClients := []interface{ Close() error }{}
 	for _, binding := range config.MCPServers {
 		client, err := tools.StartMCPStdioClient(binding.Config)
@@ -294,8 +300,9 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
 		Life: lifeLoop, Signals: signalBus, Activity: activity, Budget: budget, Attention: tracker,
 		Now: nowService, Tools: registry, MCPRouter: mcpRouter, ACP: acpCoordinator, Clock: clock,
-		Social: socialStore, Self: selfService, Channel: channel, WorkspaceRoot: workspaceRoot, TraceStore: traceStore,
-		closers: append([]interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}, traceStore}, mcpClients...),
+		Social: socialStore, Self: selfService, Channel: channel, WorkspaceRoot: workspaceRoot, TraceStore: traceStore, TraceHealth: traceHealth,
+		traceSweeper: observability.StartRetentionSweeper(traceStore, traceHealth, retentionDays, 24*time.Hour),
+		closers:      append([]interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}, traceStore}, mcpClients...),
 	}, nil
 }
 
@@ -350,8 +357,29 @@ func reconcileDeliveredCommitments(ctx context.Context, events store.EventStore,
 	return nil
 }
 
+func (r *Runtime) TraceHealthSnapshot(ctx context.Context) observability.TraceHealth {
+	var stats observability.StoreStats
+	var statsErr error
+	if r.TraceStore != nil {
+		stats, statsErr = r.TraceStore.Stats(ctx)
+	} else {
+		statsErr = fmt.Errorf("reasoning trace store unavailable")
+	}
+	health := r.TraceHealth.Snapshot(stats)
+	if statsErr != nil {
+		health.StoreStatsError = statsErr.Error()
+		health.Degraded = true
+	}
+	return health
+}
+
 func (r *Runtime) Close() error {
 	var first error
+	if r.traceSweeper != nil {
+		if err := r.traceSweeper.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
 	for _, closer := range r.closers {
 		if err := closer.Close(); err != nil && first == nil {
 			first = err

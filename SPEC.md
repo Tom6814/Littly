@@ -577,13 +577,15 @@ Prompt 和记忆原文是高敏感数据。日志 MUST 分类、轮转、限制�
 
 Streaming 实现 MUST 分别累积 `delta.reasoning_content` 与 `delta.content`，保留 provider 原始 streaming chunks 的到达顺序，合并 incremental tool calls，并把 `[DONE]` 前中断、超时或 decode 错误标为 partial/incomplete；部分内容 MUST NOT 被标成 complete。缺少 reasoning 时 MUST 诚实标记 missing/not_applicable，不得伪造本地摘要。截断/脱敏/持久化状态 MUST 明示；本地生成文本 MUST NOT 伪装成 provider 原始 reasoning。
 
-一次行为的多轮模型/工具链 MUST 可回放为 model call → reasoning → proposed tool call → harness tool result → next model call → final content。Harness tool execution MUST 记录调用参数、状态、真实结果/错误、untrusted 标记和发起它的 model call/round，使最终回答可以反向追到推理、工具和实际执行结果。上下文压缩 MUST NOT 在 assistant tool-call 与其 tool result 之间切断 provider transcript。
+一次行为的多轮模型/工具链 MUST 可回放为 model call → reasoning → proposed tool call → harness tool result → next model call → final content。Harness tool execution MUST 记录调用参数、状态、真实结果/错误、untrusted 标记和发起它的 model call/turn/round，使最终回答可以反向追到推理、工具和实际执行结果；这些坐标 MUST NOT 参与工具授权判断。上下文压缩 MUST NOT 在 assistant tool-call 与其 tool result 之间切断 provider transcript。
 
 ### §15.5 Reasoning 协议连续性与受控存储
 
 DeepSeek 这类要求 tool-calling 历史回传 reasoning 的 provider，在带 tools 的后续请求中 SHOULD 回传相关历史 assistant message 的 provider 原始 `reasoning_content`，包括未实际触发 tool call 的相关轮次；缺失或已删除的 reasoning MUST 保持缺失，不得重建伪造。该协议 MUST 由 provider adapter 局部实现，不得强加给不需要它的 provider。进程重启后 SHOULD 能从受控 trace 恢复同一 provider transcript，但 memory/life projection MUST NOT 依赖 reasoning trace 作为生活事实。
 
-Reasoning Trace 可能包含私密 prompt、记忆和推理原文，MUST NOT 写入普通运行日志。存储 SHOULD 与业务事件分离、文件权限受控、查询接口要求认证，并 MUST 提供明确 retention/deletion 机制。系统 MUST NOT 记录 API key 或认证 secret；脱敏只能处理明显 secret 形状，不能把私人内容误认为已匿名化。采集 MUST 复用原始 API 响应，不得为了日志额外调用模型。
+Reasoning Trace 可能包含私密 prompt、记忆和推理原文，MUST NOT 写入普通运行日志。存储 SHOULD 与业务事件分离、文件权限受控、查询接口要求认证，并 MUST 提供明确 retention/deletion 机制；正数 retention MUST 由轻量周期清理执行，负值表示不自动清理，清理失败 MUST 进入健康状态。系统 MUST NOT 记录 API key 或认证 secret；reasoning/content/tool calls/tool arguments/tool results/raw stream chunks/request/error message MUST 使用一致的 secret-shape 脱敏，包含嵌套 JSON 副本，并正确设置 redacted 标记。脱敏只能处理明显 secret 形状，不能把私人内容误认为已匿名化。采集 MUST 复用原始 API 响应，不得为了日志额外调用模型。
+
+Trace persistence health MUST 区分成功的生命/工具结果与观测性写入失败：系统 SHOULD 记录 model/tool trace 写入失败计数、最近成功写入、最近错误及时间，并提供认证保护的健康查询。持久化失败 MUST NOT 伪造不存在的历史记录，也 MUST NOT 改写原本成功的对话或工具执行结果；重启后 SHOULD 结合持久化健康状态、已有 trace rows 和当前进程状态判断完整性。
 
 ---
 
@@ -663,7 +665,7 @@ v2 `Person` 资料 MAY 在字段有效时迁移为 v3 People；channel account b
 - memory UpdatedAt 不得冒充原始生活时间，多来源记忆使用范围/粗精度/unknown；
 - Dream transcript 时间元数据与可信时间排序；
 - Growth revision 的原始证据/历史反思分层、scope-section 映射、正 BaseVersion、同 base 冲突、重复应用与 SQLite/PostgreSQL 事务一致性；
-- reasoning/content/tool calls/tool results 独立保存，streaming accumulation、中断 partial、缺失 reasoning honest-missing、多轮 tool calling、跨轮 reasoning passback、重启后 trace 查询、provider request/response id、上下文压缩不切断 tool protocol round，以及最终回答到 harness 执行结果的对照回放。
+- reasoning/content/tool calls/tool results 独立保存，streaming accumulation、中断 partial、缺失 reasoning honest-missing、多轮 tool calling、跨轮 reasoning passback、重启后 trace 查询、provider request/response id、tool execution turn correlation、上下文压缩不切断 tool protocol round、trace persistence failure health、周期 retention、跨副本 secret redaction，以及最终回答到 harness 执行结果的对照回放。
 
 ### §18.3 质量门
 

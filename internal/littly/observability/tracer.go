@@ -17,20 +17,29 @@ import (
 // TracingModel records every bounded model invocation without changing model
 // behavior. Persistence failure is remembered as observability degradation and
 // is not allowed to rewrite the outcome of the underlying life turn.
+type ModelCallRecorder interface {
+	RecordModelCall(context.Context, ModelCallRecord) error
+}
+
 type TracingModel struct {
-	inner brain.ChatModel
-	store *Store
-	now   func() time.Time
+	inner   brain.ChatModel
+	store   ModelCallRecorder
+	now     func() time.Time
+	tracker *HealthTracker
 
 	mu        sync.Mutex
 	lastError error
 }
 
-func NewTracingModel(inner brain.ChatModel, store *Store) *TracingModel {
+func NewTracingModel(inner brain.ChatModel, store ModelCallRecorder, trackers ...*HealthTracker) *TracingModel {
 	if inner == nil {
 		panic("observability: nil chat model")
 	}
-	return &TracingModel{inner: inner, store: store, now: func() time.Time { return time.Now().UTC() }}
+	var tracker *HealthTracker
+	if len(trackers) != 0 {
+		tracker = trackers[0]
+	}
+	return &TracingModel{inner: inner, store: store, now: func() time.Time { return time.Now().UTC() }, tracker: tracker}
 }
 
 func (m *TracingModel) LastError() error {
@@ -100,9 +109,11 @@ func (m *TracingModel) Chat(ctx context.Context, req brain.ChatRequest) (brain.C
 		// Do not let the caller's cancelled context erase the evidence of that
 		// interruption; observability gets a short bounded write budget instead.
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		if persistErr := m.store.RecordModelCall(writeCtx, record); persistErr != nil {
+		persistErr := m.store.RecordModelCall(writeCtx, record)
+		if persistErr != nil {
 			m.setLastError(persistErr)
 		}
+		m.tracker.RecordModelWrite(persistErr)
 		cancel()
 	}
 	if err != nil {
@@ -121,20 +132,29 @@ func responseMessageModel(req brain.ChatRequest, response brain.ChatResponse) st
 // TracingToolExecutor persists the harness-side execution fact for a model
 // proposal. It deliberately stores after inner execution so a denied result is
 // also visible as a denied harness result rather than as a successful action.
+type ToolExecutionRecorder interface {
+	RecordToolExecution(context.Context, ToolExecutionRecord) error
+}
+
 type TracingToolExecutor struct {
-	inner brain.ToolExecutor
-	store *Store
-	now   func() time.Time
+	inner   brain.ToolExecutor
+	store   ToolExecutionRecorder
+	now     func() time.Time
+	tracker *HealthTracker
 
 	mu        sync.Mutex
 	lastError error
 }
 
-func NewTracingToolExecutor(inner brain.ToolExecutor, store *Store) *TracingToolExecutor {
+func NewTracingToolExecutor(inner brain.ToolExecutor, store ToolExecutionRecorder, trackers ...*HealthTracker) *TracingToolExecutor {
 	if inner == nil {
 		panic("observability: nil tool executor")
 	}
-	return &TracingToolExecutor{inner: inner, store: store, now: func() time.Time { return time.Now().UTC() }}
+	var tracker *HealthTracker
+	if len(trackers) != 0 {
+		tracker = trackers[0]
+	}
+	return &TracingToolExecutor{inner: inner, store: store, now: func() time.Time { return time.Now().UTC() }, tracker: tracker}
 }
 
 func (e *TracingToolExecutor) LastError() error {
@@ -168,7 +188,7 @@ func (e *TracingToolExecutor) Execute(ctx context.Context, call tools.Call) (too
 			resultJSON = []byte(`{}`)
 		}
 		record := ToolExecutionRecord{
-			ID: traceID("te"), ModelCallID: call.ModelCallID, CorrelationID: call.CorrelationID, Round: call.Round,
+			ID: traceID("te"), ModelCallID: call.ModelCallID, CorrelationID: call.CorrelationID, TurnID: call.TurnID, Round: call.Round,
 			CallID: call.ID, ToolName: call.Name, ArgumentsJSON: append(json.RawMessage(nil), call.Arguments...),
 			Status: status, ResultContent: result.Content, ResultJSON: resultJSON,
 			ErrorClass: result.ErrorClass, ErrorMessage: errorMessage, Untrusted: result.Untrusted,
@@ -178,9 +198,11 @@ func (e *TracingToolExecutor) Execute(ctx context.Context, call tools.Call) (too
 			record.ArgumentsJSON = []byte(`{}`)
 		}
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		if persistErr := e.store.RecordToolExecution(writeCtx, record); persistErr != nil {
+		persistErr := e.store.RecordToolExecution(writeCtx, record)
+		if persistErr != nil {
 			e.setLastError(persistErr)
 		}
+		e.tracker.RecordToolWrite(persistErr)
 		cancel()
 	}
 	return result, err
