@@ -1,0 +1,71 @@
+package life
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/felinics/memoh/internal/littly/brain"
+	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/felinics/memoh/internal/littly/store"
+)
+
+func openGrowthPersonaStore(t *testing.T) *persona.SQLiteStore {
+	t.Helper()
+	store, err := persona.OpenSQLiteStore(filepath.Join(t.TempDir(), "persona.db"))
+	if err != nil {
+		t.Fatalf("open persona: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func TestGrowthRunnerStoresEvidenceBoundShadowProposalOnly(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	personaStore := openGrowthPersonaStore(t)
+	model := &brain.FakeChatModel{}
+	model.Queue(brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, Content: `{"summary":"她开始更认真地对待别人的紧张","public_self_draft":"我会把别人托付给我的重要时刻放在心上。","private_notes":"面试承诺需要跟进","evidence_event_ids":["dream-u1","dream-a1","missing"]}`}, Usage: brain.Usage{TotalTokens: 44}}, nil)
+	runner := NewGrowthRunner(eventStore, personaStore, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 3, 0, 0, 0, time.UTC)))
+	result, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-test"})
+	if err != nil {
+		t.Fatalf("growth run: %v", err)
+	}
+	if result.Proposal.Status != persona.GrowthShadow {
+		t.Fatalf("growth was activated instead of shadow: %+v", result.Proposal)
+	}
+	if len(result.Proposal.EvidenceEventIDs) != 2 {
+		t.Fatalf("invalid evidence was not dropped: %+v", result.Proposal.EvidenceEventIDs)
+	}
+	proposals, err := personaStore.GrowthProposals(ctx, "littly", 10)
+	if err != nil || len(proposals) != 1 {
+		t.Fatalf("shadow proposal not persisted: %+v err=%v", proposals, err)
+	}
+	if result.Contract.Status != store.WorkSucceeded || result.Receipt.CostTokens != 44 {
+		t.Fatalf("growth receipt wrong: %+v / %+v", result.Contract, result.Receipt)
+	}
+	if result.Receipt.Verification["automatic_activation"] != false {
+		t.Fatalf("growth receipt does not prove shadow-only mode: %+v", result.Receipt)
+	}
+}
+
+func TestGrowthRunnerRejectsProposalWithoutValidEvidence(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	personaStore := openGrowthPersonaStore(t)
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"summary":"x","public_self_draft":"y","evidence_event_ids":["missing"]}`)
+	runner := NewGrowthRunner(eventStore, personaStore, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 3, 0, 0, 0, time.UTC)))
+	_, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-bad"})
+	if err == nil {
+		t.Fatal("expected evidence validation failure")
+	}
+	proposals, _ := personaStore.GrowthProposals(ctx, "littly", 10)
+	if len(proposals) != 0 {
+		t.Fatalf("invalid growth proposal stored: %+v", proposals)
+	}
+}

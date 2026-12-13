@@ -1,0 +1,179 @@
+package life
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/felinics/memoh/internal/littly/brain"
+	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/felinics/memoh/internal/littly/store"
+)
+
+type GrowthRequest struct {
+	InstanceID string
+	Limit      int
+	ContractID string
+}
+
+type GrowthResult struct {
+	Contract store.WorkContract
+	Receipt  store.ChangeReceipt
+	Proposal persona.GrowthProposal
+}
+
+// GrowthRunner runs shadow-mode growth only: it may produce an evidence-bound
+// proposal, but it never activates a personality rewrite by itself.
+type GrowthRunner struct {
+	events  store.EventStore
+	persona persona.Store
+	model   brain.ChatModel
+	clock   kernel.Clock
+}
+
+func NewGrowthRunner(events store.EventStore, personaStore persona.Store, model brain.ChatModel, clock kernel.Clock) *GrowthRunner {
+	if events == nil || personaStore == nil || model == nil || clock == nil {
+		panic("life: growth runner requires event store, persona store, model and clock")
+	}
+	return &GrowthRunner{events: events, persona: personaStore, model: model, clock: clock}
+}
+
+func (r *GrowthRunner) Run(ctx context.Context, request GrowthRequest) (GrowthResult, error) {
+	if request.InstanceID == "" {
+		request.InstanceID = "littly"
+	}
+	if request.Limit <= 0 {
+		request.Limit = 80
+	}
+	ctx, corrID := kernel.EnsureCorrelationID(ctx)
+	contractID := request.ContractID
+	if contractID == "" {
+		contractID = "growth_" + kernel.NewCorrelationID()
+	}
+	now := r.clock.Now()
+	contract := store.WorkContract{
+		ID: contractID, Kind: "growth_shadow", Goal: "从近期真实经历中提出一份可审查的自我成长影子提案",
+		OutputArtifact: "growth shadow proposal", RetryCap: 0, Status: store.WorkRunning,
+		CorrelationID: corrID, CreatedAt: now, UpdatedAt: now,
+		DoneWhen: []string{"proposal stored in shadow mode or validation failed"},
+	}
+	if err := r.events.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutWorkContract(contract) }); err != nil {
+		return GrowthResult{}, err
+	}
+	result, runErr := r.run(ctx, request, contract)
+	finished := r.clock.Now()
+	contract.CompletedAt = &finished
+	contract.UpdatedAt = finished
+	if runErr != nil {
+		contract.Status = store.WorkFailed
+	} else {
+		contract.Status = store.WorkSucceeded
+	}
+	result.Contract = contract
+	receipt := store.ChangeReceipt{
+		ID: "receipt_" + contract.ID, WorkUnitID: contract.ID, CorrelationID: corrID,
+		ContextSources: result.Proposal.EvidenceEventIDs, ModelRoute: "growth_shadow",
+		CostTokens: result.Receipt.CostTokens, ArtifactRef: result.Proposal.ID,
+		Outcome: contract.Status, FailureReason: errorString(runErr), CreatedAt: finished,
+		Verification: map[string]any{"shadow_mode": true, "evidence_refs_validated": true, "automatic_activation": false},
+	}
+	_ = r.events.WithTx(ctx, func(tx store.StoreTx) error {
+		if err := tx.PutWorkContract(contract); err != nil {
+			return err
+		}
+		return tx.AppendWorkReceipt(receipt)
+	})
+	result.Receipt = receipt
+	return result, runErr
+}
+
+type growthOutput struct {
+	Summary          string   `json:"summary"`
+	PublicSelfDraft  string   `json:"public_self_draft"`
+	PrivateNotes     string   `json:"private_notes"`
+	EvidenceEventIDs []string `json:"evidence_event_ids"`
+}
+
+func (r *GrowthRunner) run(ctx context.Context, request GrowthRequest, contract store.WorkContract) (GrowthResult, error) {
+	events, err := r.events.CurrentEvents(ctx, store.EventQuery{
+		PersonID: request.InstanceID, Limit: request.Limit, Ascending: false,
+		Kinds: []string{store.EventKindMessage, store.EventKindDiary, store.EventKindWhisper},
+	})
+	if err != nil {
+		return GrowthResult{}, err
+	}
+	if len(events) == 0 {
+		return GrowthResult{}, fmt.Errorf("growth has no evidence events")
+	}
+	for i, j := 0, len(events)-1; i < j; i, j = i+1, j-1 {
+		events[i], events[j] = events[j], events[i]
+	}
+	response, err := r.model.Chat(ctx, brain.ChatRequest{
+		Route: "growth_shadow", Messages: growthMessages(events),
+		Metadata: map[string]string{"phase": "growth_shadow", "correlation_id": contract.CorrelationID},
+	})
+	if err != nil {
+		return GrowthResult{}, err
+	}
+	var output growthOutput
+	if err := json.Unmarshal([]byte(extractJSONObject(response.Message.Content)), &output); err != nil {
+		return GrowthResult{}, fmt.Errorf("growth output JSON: %w", err)
+	}
+	validIDs := map[string]bool{}
+	for _, event := range events {
+		validIDs[event.ID] = true
+	}
+	evidence := []string{}
+	for _, id := range output.EvidenceEventIDs {
+		if validIDs[id] {
+			evidence = appendIfMissing(evidence, id)
+		}
+	}
+	if len(evidence) == 0 {
+		return GrowthResult{}, fmt.Errorf("growth proposal has no valid evidence refs")
+	}
+	proposal := persona.GrowthProposal{
+		ID: contract.ID + "_proposal", InstanceID: request.InstanceID,
+		Summary: strings.TrimSpace(output.Summary), PublicSelfDraft: strings.TrimSpace(output.PublicSelfDraft),
+		PrivateNotes: strings.TrimSpace(output.PrivateNotes), EvidenceEventIDs: evidence,
+		Status: persona.GrowthShadow, CreatedAt: r.clock.Now(),
+	}
+	if err := persona.ValidateGrowthProposal(proposal); err != nil {
+		return GrowthResult{}, err
+	}
+	if err := r.persona.PutGrowthProposal(ctx, proposal); err != nil {
+		return GrowthResult{}, err
+	}
+	return GrowthResult{Proposal: proposal, Receipt: store.ChangeReceipt{CostTokens: response.Usage.TotalTokens}}, nil
+}
+
+func growthMessages(events []store.SourceEvent) []brain.Message {
+	var transcript strings.Builder
+	for _, event := range events {
+		fmt.Fprintf(&transcript, "[%s] %s/%s: %s\n", event.ID, event.Kind, event.Role, event.Content)
+	}
+	return []brain.Message{
+		{Role: brain.RoleSystem, Content: "你在为一个连续存在的数字人准备影子成长提案。只输出 JSON：{\"summary\":\"...\",\"public_self_draft\":\"可以公开呈现的自我表述\",\"private_notes\":\"内部观察\",\"evidence_event_ids\":[\"...\"]}。必须引用真实 event id；公开草稿不能泄露任何私人关系细节；这只是一份提案，不会自动生效。"},
+		{Role: brain.RoleUser, Content: transcript.String()},
+	}
+}
+
+func extractJSONObject(raw string) string {
+	start := strings.Index(raw, "{")
+	end := strings.LastIndex(raw, "}")
+	if start < 0 || end <= start {
+		return raw
+	}
+	return raw[start : end+1]
+}
+
+func appendIfMissing(items []string, item string) []string {
+	for _, existing := range items {
+		if existing == item {
+			return items
+		}
+	}
+	return append(items, item)
+}

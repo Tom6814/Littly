@@ -1,0 +1,141 @@
+package life
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/felinics/memoh/internal/littly/brain"
+	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/store"
+)
+
+func seedDreamEvents(t *testing.T, eventStore store.EventStore) []store.SourceEvent {
+	t.Helper()
+	now := time.Date(2026, 3, 8, 21, 0, 0, 0, time.UTC)
+	events := []store.SourceEvent{
+		{ID: "dream-u1", PersonID: "littly", ConversationID: "conv-a", ConversationType: "private", Channel: "test", ActorID: "person-a", PeerID: "person-a", ParticipantIDs: []string{"person-a"}, AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"person-a"}, Role: "user", Kind: store.EventKindMessage, Content: "我明天面试，真的很紧张", OccurredAt: now, RecordedAt: now},
+		{ID: "dream-a1", PersonID: "littly", ConversationID: "conv-a", ConversationType: "private", Channel: "test", ActorID: "littly", PeerID: "person-a", ParticipantIDs: []string{"person-a", "littly"}, AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"person-a"}, Role: "assistant", Kind: store.EventKindMessage, Content: "我会明天提醒你，也会陪你准备", OccurredAt: now.Add(time.Minute), RecordedAt: now.Add(time.Minute)},
+	}
+	out, err := eventStore.AppendEvents(context.Background(), events...)
+	if err != nil {
+		t.Fatalf("append dream events: %v", err)
+	}
+	return out
+}
+
+func openDreamProjections(t *testing.T) *memory.SQLiteProjectionStore {
+	t.Helper()
+	projections, err := memory.OpenSQLiteProjectionStore(filepath.Join(t.TempDir(), "memory.db"))
+	if err != nil {
+		t.Fatalf("open projections: %v", err)
+	}
+	t.Cleanup(func() { _ = projections.Close() })
+	return projections
+}
+
+func dreamModelOutput(t *testing.T, refs []string) string {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"memories": []map[string]any{
+			{"text": "A 明天要面试，而且很紧张", "source_event_ids": refs, "confidence": 0.9},
+			{"text": "编造证据的记忆", "source_event_ids": []string{"missing"}, "confidence": 0.9},
+		},
+		"diary":   "今天她告诉我明天要面试，我记住了她的紧张。",
+		"whisper": "我明天真的不能忘记。",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestDreamRunnerConsolidatesValidatedMemoryDiaryWhisperAndReceipt(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	projections := openDreamProjections(t)
+	model := &brain.FakeChatModel{}
+	output := dreamModelOutput(t, []string{"dream-u1", "dream-a1"})
+	model.Queue(brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, Content: output}, Usage: brain.Usage{TotalTokens: 123}}, nil)
+	clock := kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC))
+	runner := NewDreamRunner(eventStore, projections, model, clock)
+	result, err := runner.Run(ctx, DreamRequest{InstanceID: "littly"})
+	if err != nil {
+		t.Fatalf("dream run: %v", err)
+	}
+	if len(result.MemoryIDs) != 1 {
+		t.Fatalf("invalid memory was not dropped: %+v", result.MemoryIDs)
+	}
+	record, found, err := projections.Memory(ctx, result.MemoryIDs[0])
+	if err != nil || !found {
+		t.Fatalf("memory missing: found=%v err=%v", found, err)
+	}
+	if record.AudienceScope != store.AudienceDyadPrivate || len(record.SourceEventIDs) != 2 || record.SourceHash == "" {
+		t.Fatalf("memory lacks audience/provenance: %+v", record)
+	}
+	if result.DiaryEventID == "" || result.WhisperEventID == "" {
+		t.Fatalf("dream artifacts missing: %+v", result)
+	}
+	diary, found, _ := eventStore.CurrentEvent(ctx, result.DiaryEventID)
+	if !found || diary.AudienceScope != store.AudienceAgentPrivate || diary.Kind != store.EventKindDiary {
+		t.Fatalf("diary is not private derived artifact: %+v", diary)
+	}
+	if result.Contract.Status != store.WorkSucceeded || result.Receipt.Outcome != store.WorkSucceeded || result.Receipt.CostTokens != 123 {
+		t.Fatalf("work contract/receipt wrong: contract=%+v receipt=%+v", result.Contract, result.Receipt)
+	}
+	if len(result.Receipt.ContextSources) != 2 {
+		t.Fatalf("receipt lacks context sources: %+v", result.Receipt)
+	}
+}
+
+func TestDreamRunnerDryRunWritesNoDerivedArtifacts(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	projections := openDreamProjections(t)
+	model := &brain.FakeChatModel{}
+	model.QueueText(dreamModelOutput(t, []string{"dream-u1"}))
+	runner := NewDreamRunner(eventStore, projections, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC)))
+	result, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", DryRun: true, ContractID: "dream-dry"})
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if len(result.MemoryIDs) != 1 {
+		t.Fatalf("dry run should report planned memory: %+v", result)
+	}
+	if _, found, _ := projections.Memory(ctx, result.MemoryIDs[0]); found {
+		t.Fatal("dry run wrote memory projection")
+	}
+	if result.DiaryEventID != "" || result.WhisperEventID != "" {
+		t.Fatalf("dry run wrote artifacts: %+v", result)
+	}
+}
+
+func TestDreamRunnerMalformedJSONFailsWithoutWritingMemory(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	projections := openDreamProjections(t)
+	model := &brain.FakeChatModel{}
+	model.QueueText("这不是 JSON")
+	runner := NewDreamRunner(eventStore, projections, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC)))
+	_, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-bad"})
+	if err == nil {
+		t.Fatal("expected malformed output error")
+	}
+	items, err := projections.QueryMemories(ctx, memory.MemoryQuery{InstanceID: "littly", Viewer: memory.Viewer{Internal: true}})
+	if err != nil {
+		t.Fatalf("query memories: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("failed dream wrote memories: %+v", items)
+	}
+	contract, found, _ := eventStore.WorkContract(ctx, "dream-bad")
+	if !found || contract.Status != store.WorkFailed {
+		t.Fatalf("failure contract missing: %+v found=%v", contract, found)
+	}
+}
