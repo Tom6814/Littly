@@ -244,18 +244,11 @@ func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest,
 	if len(batch) == 0 {
 		return result, nil
 	}
-	response, err := r.model.Chat(ctx, brain.ChatRequest{
-		Route: "dream", Messages: dreamMessages(batch),
-		Metadata: map[string]string{"phase": "dream", "correlation_id": contract.CorrelationID},
-	})
+	output, cost, err := r.runDreamJobs(ctx, batch, contract.CorrelationID)
 	if err != nil {
 		return result, err
 	}
-	result.CostTokens = response.Usage.TotalTokens
-	output, err := parseDreamOutput(response.Message.Content)
-	if err != nil {
-		return result, err
-	}
+	result.CostTokens = cost
 	memories := validateDreamMemories(output, batch, contract.ID, r.clock.Now())
 	result.MemoryIDs = memoryIDs(memories)
 	if request.DryRun {
@@ -321,13 +314,68 @@ type dreamOutput struct {
 	Whisper string `json:"whisper"`
 }
 
-func dreamMessages(events []store.SourceEvent) []brain.Message {
+// runDreamJobs keeps consolidation, social/self reflection and first-person
+// artifact writing as separate bounded jobs. They share one batch high-watermark
+// and receipt, but no single prompt is allowed to own every kind of output.
+func (r *DreamRunner) runDreamJobs(ctx context.Context, batch []store.SourceEvent, corrID string) (dreamOutput, int64, error) {
+	var merged dreamOutput
+	var cost int64
+	jobs := []struct {
+		name     string
+		messages func([]store.SourceEvent) []brain.Message
+		merge    func(dreamOutput)
+	}{
+		{name: "consolidator", messages: dreamMemoryMessages, merge: func(out dreamOutput) { merged.Memories = out.Memories }},
+		{name: "reflection", messages: dreamReflectionMessages, merge: func(out dreamOutput) { merged.Initiatives = out.Initiatives; merged.Relationships = out.Relationships }},
+		{name: "artifacts", messages: dreamArtifactMessages, merge: func(out dreamOutput) { merged.Diary = out.Diary; merged.Whisper = out.Whisper }},
+	}
+	for _, job := range jobs {
+		response, err := r.model.Chat(ctx, brain.ChatRequest{
+			Route: "dream", Messages: job.messages(batch),
+			Metadata: map[string]string{"phase": "dream", "job": job.name, "correlation_id": corrID},
+		})
+		if err != nil {
+			return dreamOutput{}, cost, err
+		}
+		cost += response.Usage.TotalTokens
+		output, err := parseDreamOutput(response.Message.Content)
+		if err != nil {
+			return dreamOutput{}, cost, fmt.Errorf("dream %s output: %w", job.name, err)
+		}
+		job.merge(output)
+	}
+	return merged, cost, nil
+}
+
+func dreamMemoryMessages(events []store.SourceEvent) []brain.Message {
 	var transcript strings.Builder
 	for _, event := range events {
 		fmt.Fprintf(&transcript, "[%s] %s: %s\n", event.ID, dreamSpeakerLabel(event), event.Content)
 	}
 	return []brain.Message{
-		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。只输出 JSON。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"initiatives\":[{\"text\":\"我想...\",\"source_event_ids\":[\"...\"]}],\"relationships\":[{\"person_id\":\"...\",\"tier\":\"acquaintance\",\"relationship\":\"...\",\"summary\":\"...\",\"source_event_ids\":[\"...\"],\"certainty\":\"speculative|confirmed|contested\",\"confirmation_question\":\"...\"}],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}。relationships 只收她对某个人的关系理解；猜测必须用 speculative，证据冲突用 contested，不能无证据。initiatives 只收她为自己想做、需要持续投入的事；不要收“帮你/提醒你/为你”这类对别人的承诺；没有证据就留空"},
+		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。这个 consolidator job 只输出语义记忆 JSON，不写日记、关系或计划。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"initiatives\":[],\"relationships\":[],\"diary\":\"\",\"whisper\":\"\"}。没有证据就留空"},
+		{Role: brain.RoleUser, Content: transcript.String()},
+	}
+}
+
+func dreamReflectionMessages(events []store.SourceEvent) []brain.Message {
+	var transcript strings.Builder
+	for _, event := range events {
+		fmt.Fprintf(&transcript, "[%s] %s: %s\n", event.ID, dreamSpeakerLabel(event), event.Content)
+	}
+	return []brain.Message{
+		{Role: brain.RoleSystem, Content: "你在理解一个数字人的经历中形成的自我意愿和社会关系。这个 reflection job 只输出 initiatives 和 relationships JSON。initiatives 只收她为自己想做、需要持续投入的事；不要收“帮你/提醒你/为你”这类对别人的承诺。relationships 只收她对某个人的关系理解；猜测必须用 speculative，证据冲突用 contested，不能无证据。格式：{\"memories\":[],\"initiatives\":[{\"text\":\"我想...\",\"source_event_ids\":[\"...\"}],\"relationships\":[{\"person_id\":\"...\",\"tier\":\"acquaintance\",\"relationship\":\"...\",\"summary\":\"...\",\"source_event_ids\":[\"...\"],\"certainty\":\"speculative|confirmed|contested\",\"confirmation_question\":\"...\"}],\"diary\":\"\",\"whisper\":\"\"}"},
+		{Role: brain.RoleUser, Content: transcript.String()},
+	}
+}
+
+func dreamArtifactMessages(events []store.SourceEvent) []brain.Message {
+	var transcript strings.Builder
+	for _, event := range events {
+		fmt.Fprintf(&transcript, "[%s] %s: %s\n", event.ID, dreamSpeakerLabel(event), event.Content)
+	}
+	return []brain.Message{
+		{Role: brain.RoleSystem, Content: "你在为一个数字人写夜间整理后的第一人称 artifact。这个 artifact job 只输出 diary 和 whisper JSON。日记和内心话必须忠于 transcript，不得新增事实，不得暴露机械过程。格式：{\"memories\":[],\"initiatives\":[],\"relationships\":[],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}"},
 		{Role: brain.RoleUser, Content: transcript.String()},
 	}
 }

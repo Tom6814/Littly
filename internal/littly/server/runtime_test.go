@@ -472,6 +472,8 @@ func TestSelfInitiativeBecomesAutonomousACPWork(t *testing.T) {
 		t.Fatalf("terminal acp activity wrong: %+v in %+v", terminal, activities)
 	}
 	model.QueueText(fmt.Sprintf(`{"memories":[{"text":"她完成了整理读书笔记这件自己想做的事","source_event_ids":[%q],"confidence":0.9,"uncertain":false}],"diary":"","whisper":""}`, terminal.ID))
+	model.QueueText(`{"memories":[],"initiatives":[],"relationships":[],"diary":"","whisper":""}`)
+	model.QueueText(`{"memories":[],"initiatives":[],"relationships":[],"diary":"","whisper":""}`)
 	dream, err := runtime.RunDream(ctx, model, life.DreamRequest{InstanceID: "littly"})
 	if err != nil {
 		t.Fatal(err)

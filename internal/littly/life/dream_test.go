@@ -55,6 +55,27 @@ func dreamModelOutput(t *testing.T, refs []string) string {
 	return string(raw)
 }
 
+func queueDreamOutput(t *testing.T, model *brain.FakeChatModel, raw string) {
+	t.Helper()
+	var output dreamOutput
+	if err := json.Unmarshal([]byte(raw), &output); err != nil {
+		t.Fatalf("test dream output json: %v", err)
+	}
+	parts := []dreamOutput{
+		{Memories: output.Memories},
+		{Initiatives: output.Initiatives, Relationships: output.Relationships},
+		{Diary: output.Diary, Whisper: output.Whisper},
+	}
+	tokens := []int64{40, 40, 43}
+	for index, part := range parts {
+		data, err := json.Marshal(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		model.Queue(brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, Content: string(data)}, Usage: brain.Usage{TotalTokens: tokens[index]}}, nil)
+	}
+}
+
 func TestDreamRunnerConsolidatesValidatedMemoryDiaryWhisperAndReceipt(t *testing.T) {
 	ctx := context.Background()
 	eventStore := openLifeEventStore(t)
@@ -62,7 +83,7 @@ func TestDreamRunnerConsolidatesValidatedMemoryDiaryWhisperAndReceipt(t *testing
 	projections := openDreamProjections(t)
 	model := &brain.FakeChatModel{}
 	output := dreamModelOutput(t, []string{"dream-u1", "dream-a1"})
-	model.Queue(brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, Content: output}, Usage: brain.Usage{TotalTokens: 123}}, nil)
+	queueDreamOutput(t, model, output)
 	clock := kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC))
 	runner := NewDreamRunner(eventStore, projections, model, clock)
 	result, err := runner.Run(ctx, DreamRequest{InstanceID: "littly"})
@@ -92,8 +113,15 @@ func TestDreamRunnerConsolidatesValidatedMemoryDiaryWhisperAndReceipt(t *testing
 	if len(result.Receipt.ContextSources) != 2 {
 		t.Fatalf("receipt lacks context sources: %+v", result.Receipt)
 	}
-	if len(model.Requests) != 1 || len(model.Requests[0].Messages) < 2 {
+	if len(model.Requests) != 3 || len(model.Requests[0].Messages) < 2 {
 		t.Fatalf("dream prompt missing: %+v", model.Requests)
+	}
+	jobs := map[string]bool{}
+	for _, request := range model.Requests {
+		jobs[request.Metadata["job"]] = true
+	}
+	if !jobs["consolidator"] || !jobs["reflection"] || !jobs["artifacts"] {
+		t.Fatalf("dream did not run separate bounded jobs: %+v", jobs)
 	}
 	transcript := model.Requests[0].Messages[1].Content
 	if !strings.Contains(transcript, "ME:") || !strings.Contains(transcript, "THEM(person-a):") {
@@ -107,7 +135,7 @@ func TestDreamRunnerDryRunWritesNoDerivedArtifacts(t *testing.T) {
 	seedDreamEvents(t, eventStore)
 	projections := openDreamProjections(t)
 	model := &brain.FakeChatModel{}
-	model.QueueText(dreamModelOutput(t, []string{"dream-u1"}))
+	queueDreamOutput(t, model, dreamModelOutput(t, []string{"dream-u1"}))
 	runner := NewDreamRunner(eventStore, projections, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC)))
 	result, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", DryRun: true, ContractID: "dream-dry"})
 	if err != nil {
@@ -202,19 +230,19 @@ func TestDreamRunnerReplayAfterPartialWriteDoesNotDuplicateDeterministicArtifact
 	model := &brain.FakeChatModel{}
 	refs := []string{"dream-u1", "dream-a1"}
 	output := dreamModelOutput(t, refs)
-	model.QueueText(output)
+	queueDreamOutput(t, model, output)
 	clock := kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC))
 	runner := NewDreamRunner(eventStore, projections, model, clock)
 	first, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-replay"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	model.QueueText(output)
+	queueDreamOutput(t, model, output)
 	second, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-replay"})
 	if err != nil {
 		t.Fatalf("deterministic replay failed: %v", err)
 	}
-	if model.CallCount() != 1 {
+	if model.CallCount() != 3 {
 		t.Fatalf("successful dream replay called the model again: %d", model.CallCount())
 	}
 	if first.DiaryEventID != second.DiaryEventID || first.WhisperEventID != second.WhisperEventID {
@@ -245,7 +273,7 @@ func TestDreamRunnerCanFormEvidenceBackedSpeculativeRelationship(t *testing.T) {
 	seedDreamEvents(t, eventStore)
 	projections := openDreamProjections(t)
 	model := &brain.FakeChatModel{}
-	model.QueueText(`{"memories":[],"initiatives":[],"relationships":[{"person_id":"person-a","tier":"acquaintance","relationship":"熟人","summary":"我只是在猜测她在意小周，还没有确认","source_event_ids":["dream-a1"],"certainty":"speculative","confirmation_question":"小周和你是什么关系？"}],"diary":"","whisper":""}`)
+	queueDreamOutput(t, model, `{"memories":[],"initiatives":[],"relationships":[{"person_id":"person-a","tier":"acquaintance","relationship":"熟人","summary":"我只是在猜测她在意小周，还没有确认","source_event_ids":["dream-a1"],"certainty":"speculative","confirmation_question":"小周和你是什么关系？"}],"diary":"","whisper":""}`)
 	assessor := &fakeRelationshipAssessor{}
 	runner := NewDreamRunner(eventStore, projections, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC)))
 	runner.SetRelationshipAssessor(assessor)
@@ -279,7 +307,7 @@ func TestDreamRunnerCreatesOnlyEvidenceBackedSelfInitiatives(t *testing.T) {
 		{"text":"我想帮你整理读书笔记","source_event_ids":["dream-a1"]},
 		{"text":"我想研究星星","source_event_ids":["missing"]}
 	],"diary":"","whisper":""}`
-	model.QueueText(output)
+	queueDreamOutput(t, model, output)
 	runner := NewDreamRunner(eventStore, projections, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC)))
 	runner.SetPersonaStore(personaStore)
 	result, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-initiatives"})
@@ -300,7 +328,7 @@ func TestDreamRunnerCreatesOnlyEvidenceBackedSelfInitiatives(t *testing.T) {
 	if kinds["self_project"] == "" || kinds["social_outreach"] == "" {
 		t.Fatalf("dream initiative kinds wrong: %+v", kinds)
 	}
-	model.QueueText(output)
+	queueDreamOutput(t, model, output)
 	replay, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-initiatives-replay"})
 	if err != nil {
 		t.Fatal(err)
