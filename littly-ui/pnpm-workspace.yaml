@@ -1,10 +1,4 @@
-packages:
-  - '.'
-  - 'packages/*'
 allowBuilds:
-  esbuild: set this to true or false
+  esbuild: true
 onlyBuiltDependencies:
   - esbuild
-dangerouslyAllowAllBuilds: true
-overrides:
-  '@memohai/icon': 0.22.0
