@@ -25,7 +25,7 @@ func (h *Handler) modelSettingsHTTP(c echo.Context, compat bool) error {
 	if method == "GET" {
 		format, _ := llm.NormalizeFormat(cfg.Brain.Format)
 		return respond(map[string]any{
-			"format": format, "formats": llm.SupportedFormats(),
+			"format": format, "formats": llm.SupportedProviderFormats(),
 			"baseURL": cfg.Brain.BaseURL, "apiKey": "",
 			"apiKeySet": cfg.Brain.APIKey != "" || os.Getenv(cfg.Brain.APIKeyEnv) != "",
 			"chatModel": cfg.Brain.Model, "growthModel": consoleGrowthModel(h.svc),

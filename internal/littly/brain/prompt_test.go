@@ -71,6 +71,17 @@ func TestPromptRendersExperienceWithoutOperationalNoise(t *testing.T) {
 	}
 }
 
+func TestSelfPublicIsFramedAsDescriptiveSelfUnderstanding(t *testing.T) {
+	built := NewPromptBuilder().Build(testPromptInput())
+	messages := built.Messages()
+	if len(messages) < 2 || !strings.Contains(messages[1].Content, "不是必须逐条执行的行为指令") || !strings.Contains(messages[1].Content, "习惯可以变化") {
+		t.Fatalf("self public was injected as raw instruction-like text: %+v", messages)
+	}
+	if built.SemiStatic != "她近来更喜欢直接而温和的表达。" {
+		t.Fatalf("stored self text was rewritten by prompt framing: %q", built.SemiStatic)
+	}
+}
+
 func TestPromptBudgetDropsLowerPriorityKnowledgeBeforeMemory(t *testing.T) {
 	input := testPromptInput()
 	input.MaxContextChars = 260
@@ -91,16 +102,30 @@ func TestPromptBudgetDropsLowerPriorityKnowledgeBeforeMemory(t *testing.T) {
 	}
 }
 
-func TestTimePulseOnlyAppearsAfterLongGap(t *testing.T) {
-	start := time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)
-	if got := TimePulse(start, start.Add(5*time.Hour)); got != "" {
-		t.Fatalf("short gap pulse = %q", got)
+func TestTimePulseThresholdAndGranularity(t *testing.T) {
+	start := time.Date(2026, 2, 20, 23, 50, 0, 0, time.UTC)
+	if got := TimePulse(start, start.Add(14*time.Minute+59*time.Second)); got != "" {
+		t.Fatalf("14:59 gap produced pulse: %q", got)
 	}
-	if got := TimePulse(start, start.Add(8*time.Hour)); !strings.Contains(got, "8 小时") {
-		t.Fatalf("hour pulse = %q", got)
+	if got := TimePulse(start, start.Add(15*time.Minute)); !strings.Contains(got, "过了一会儿") {
+		t.Fatalf("15 minute gap missing light pulse: %q", got)
 	}
-	if got := TimePulse(start, start.Add(49*time.Hour)); !strings.Contains(got, "2 天") {
-		t.Fatalf("day pulse = %q", got)
+	if got := TimePulse(start, start.Add(time.Hour)); !strings.Contains(got, "一个小时左右") {
+		t.Fatalf("hour pulse wrong: %q", got)
+	}
+	if got := TimePulse(start, start.Add(3*time.Hour)); !strings.Contains(got, "几个小时") {
+		t.Fatalf("multi-hour pulse wrong: %q", got)
+	}
+	if got := TimePulse(start, start.Add(26*time.Hour)); !strings.Contains(got, "一天左右") {
+		t.Fatalf("day pulse wrong: %q", got)
+	}
+	// Crossing midnight is irrelevant; the elapsed instant is what matters.
+	if got := TimePulse(start, start.Add(20*time.Minute)); !strings.Contains(got, "过了一会儿") {
+		t.Fatalf("cross-midnight short gap used calendar day incorrectly: %q", got)
+	}
+	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
+	if got := TimePulse(start.In(shanghai), start.Add(15*time.Minute).In(shanghai)); got == "" {
+		t.Fatal("timezone representation changed the elapsed instant")
 	}
 }
 
@@ -159,4 +184,26 @@ func TestDynamicContextIsTailInjectedAfterStableHistory(t *testing.T) {
 func withMemory(input BuildInput, text string) BuildInput {
 	input.Memories = []MemoryCue{{Text: text}}
 	return input
+}
+
+func TestStaticPromptAffirmsRefusalAndMultiSocialAutonomy(t *testing.T) {
+	prompt := NewPromptBuilder().Build(BuildInput{Identity: StaticIdentity{Name: "Littly"}})
+	for _, want := range []string{"多个真实关系", "不需要顺从任何人", "可以拒绝", "保留自己的隐私"} {
+		if !strings.Contains(prompt.StaticSystem, want) {
+			t.Fatalf("static prompt lacks %q: %s", want, prompt.StaticSystem)
+		}
+	}
+}
+
+func TestCurrentTimeIsDynamicContextNotStaticIdentity(t *testing.T) {
+	built := NewPromptBuilder().Build(BuildInput{
+		Identity:    StaticIdentity{Name: "Littly", Nature: "一个连续存在的数字人"},
+		CurrentTime: "现在是 2026年3月8日 20:00（Asia/Shanghai）。",
+	})
+	if strings.Contains(built.StaticSystem, "2026") || strings.Contains(built.StaticSystem, "现在是") {
+		t.Fatalf("current time polluted static prompt: %s", built.StaticSystem)
+	}
+	if len(built.Blocks) == 0 || !strings.Contains(built.Blocks[0].Body, "现在是 2026年") {
+		t.Fatalf("current time missing from dynamic context: %+v", built.Blocks)
+	}
 }

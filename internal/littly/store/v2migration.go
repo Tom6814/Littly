@@ -13,19 +13,22 @@ import (
 // It never mutates either side: it tells the operator what can become v3
 // evidence, what needs review, and what must be dropped as machine residue.
 type MigrationReport struct {
-	InputPath            string    `json:"input_path"`
-	GeneratedAt          time.Time `json:"generated_at"`
-	MessagesTotal        int       `json:"messages_total"`
-	MessageEventsPlanned int       `json:"message_events_planned"`
-	MessagesSkipped      int       `json:"messages_skipped"`
-	MemoriesTotal        int       `json:"memories_total"`
-	MemoriesPlanned      int       `json:"memories_planned"`
-	MemoriesNeedReview   int       `json:"memories_need_review"`
-	MemoriesDropped      int       `json:"memories_dropped"`
-	DiariesPlanned       int       `json:"diaries_planned"`
-	GoalsNeedReview      int       `json:"goals_need_review"`
-	MachineRowsDropped   int       `json:"machine_rows_dropped"`
-	Warnings             []string  `json:"warnings,omitempty"`
+	InputPath              string    `json:"input_path"`
+	GeneratedAt            time.Time `json:"generated_at"`
+	MessagesTotal          int       `json:"messages_total"`
+	MessageEventsPlanned   int       `json:"message_events_planned"`
+	MessagesSkipped        int       `json:"messages_skipped"`
+	MemoriesTotal          int       `json:"memories_total"`
+	MemoriesPlanned        int       `json:"memories_planned"`
+	MemoriesNeedReview     int       `json:"memories_need_review"`
+	MemoriesDropped        int       `json:"memories_dropped"`
+	DiariesPlanned         int       `json:"diaries_planned"`
+	PeoplePlanned          int       `json:"people_planned"`
+	AccountBindingsPlanned int       `json:"account_bindings_planned"`
+	AccountBindingsReview  int       `json:"account_bindings_review"`
+	GoalsNeedReview        int       `json:"goals_need_review"`
+	MachineRowsDropped     int       `json:"machine_rows_dropped"`
+	Warnings               []string  `json:"warnings,omitempty"`
 }
 
 // MemoryMigrationCandidate is a reviewable conversion candidate. It does not
@@ -42,6 +45,18 @@ type MemoryMigrationCandidate struct {
 	Reason         string   `json:"reason,omitempty"`
 }
 
+// AccountBindingCandidate is a conservative people/account migration row.
+// v2 had no explicit verified flag, so only behavioral evidence may auto-bind.
+type AccountBindingCandidate struct {
+	LegacyPersonID string   `json:"legacy_person_id"`
+	Channel        string   `json:"channel"`
+	ExternalID     string   `json:"external_id"`
+	ConversationID string   `json:"conversation_id,omitempty"`
+	EvidenceIDs    []string `json:"evidence_ids,omitempty"`
+	Decision       string   `json:"decision"` // import|review|drop
+	Reason         string   `json:"reason,omitempty"`
+}
+
 // MigrationPlan is the full dry-run artifact. The report is compact; candidate
 // rows carry enough detail for review without copying the entire v2 state.
 type MigrationPlan struct {
@@ -49,6 +64,7 @@ type MigrationPlan struct {
 	MessageEventIDs   []string                   `json:"message_event_ids"`
 	DiaryEventIDs     []string                   `json:"diary_event_ids"`
 	MemoryCandidates  []MemoryMigrationCandidate `json:"memory_candidates"`
+	BindingCandidates []AccountBindingCandidate  `json:"binding_candidates,omitempty"`
 	SkippedMessageIDs []string                   `json:"skipped_message_ids,omitempty"`
 }
 
@@ -112,6 +128,7 @@ func AnalyzeV2State(state State, now time.Time) MigrationPlan {
 		plan.Report.DiariesPlanned++
 	}
 	sort.Strings(plan.DiaryEventIDs)
+	analyzeLegacyPeopleBindings(state, &plan)
 	for _, goal := range state.Goals {
 		if strings.TrimSpace(goal.ID) != "" && strings.TrimSpace(goal.Title) != "" {
 			plan.Report.GoalsNeedReview++
@@ -124,7 +141,81 @@ func AnalyzeV2State(state State, now time.Time) MigrationPlan {
 	if plan.Report.GoalsNeedReview > 0 {
 		plan.Report.Warnings = append(plan.Report.Warnings, "v2 goals 没有可靠证据链，默认进入人工 review，不自动迁移")
 	}
+	if plan.Report.AccountBindingsReview > 0 {
+		plan.Report.Warnings = append(plan.Report.Warnings, "部分 v2 渠道身份缺少行为证据或存在冲突，默认进入人工 review，不自动绑定")
+	}
 	return plan
+}
+
+func analyzeLegacyPeopleBindings(state State, plan *MigrationPlan) {
+	people := append([]Person(nil), state.People...)
+	if state.Person != nil {
+		found := false
+		for _, person := range people {
+			if person.ID == state.Person.ID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			people = append(people, *state.Person)
+		}
+	}
+	type key struct{ channel, external string }
+	seenKeys := map[key][]string{}
+	for _, person := range people {
+		channel := strings.TrimSpace(person.Channel)
+		external := strings.TrimSpace(person.ExternalID)
+		if channel == "" || external == "" {
+			continue
+		}
+		seenKeys[key{channel, external}] = append(seenKeys[key{channel, external}], person.ID)
+	}
+	for _, person := range people {
+		if strings.TrimSpace(person.ID) == "" || strings.TrimSpace(person.DisplayName) == "" {
+			continue
+		}
+		plan.Report.PeoplePlanned++
+		channel := strings.TrimSpace(person.Channel)
+		external := strings.TrimSpace(person.ExternalID)
+		candidate := AccountBindingCandidate{LegacyPersonID: person.ID, Channel: channel, ExternalID: external}
+		if channel == "" || external == "" {
+			candidate.Decision = "review"
+			candidate.Reason = "missing channel or external id"
+			plan.BindingCandidates = append(plan.BindingCandidates, candidate)
+			plan.Report.AccountBindingsReview++
+			continue
+		}
+		if owners := seenKeys[key{channel, external}]; len(owners) != 1 {
+			candidate.Decision = "review"
+			candidate.Reason = "channel identity is ambiguous"
+			plan.BindingCandidates = append(plan.BindingCandidates, candidate)
+			plan.Report.AccountBindingsReview++
+			continue
+		}
+		evidence := []string{}
+		conversationID := ""
+		for _, message := range state.Messages {
+			if message.PeopleID == person.ID && message.Channel == channel && strings.TrimSpace(message.ID) != "" {
+				evidence = append(evidence, message.ID)
+				if conversationID == "" {
+					conversationID = message.ConversationID
+				}
+			}
+		}
+		sort.Strings(evidence)
+		if len(evidence) == 0 {
+			candidate.Decision = "review"
+			candidate.Reason = "no behavioral evidence for this channel identity"
+			plan.Report.AccountBindingsReview++
+		} else {
+			candidate.Decision = "import"
+			candidate.EvidenceIDs = evidence
+			candidate.ConversationID = conversationID
+			plan.Report.AccountBindingsPlanned++
+		}
+		plan.BindingCandidates = append(plan.BindingCandidates, candidate)
+	}
 }
 
 func migrateMemoryCandidate(memory Memory, validSources map[string]bool) MemoryMigrationCandidate {

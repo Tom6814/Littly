@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -119,5 +120,104 @@ func TestGoldenPromptDoesNotExposeHarnessBureaucracy(t *testing.T) {
 		if strings.Contains(strings.ToLower(promptText.String()), strings.ToLower(forbidden)) {
 			t.Fatalf("model-facing prompt exposes harness bureaucracy %q:\n%s", forbidden, promptText.String())
 		}
+	}
+}
+
+func TestGoldenDueCommitmentBecomesOneProactiveAssistantMessage(t *testing.T) {
+	ctx := context.Background()
+	clock := kernel.NewVirtualClock(time.Date(2026, 3, 8, 20, 0, 0, 0, time.UTC))
+	model := &brain.FakeChatModel{}
+	model.QueueText("我记得。我明天提醒你面试的事。")
+	model.QueueText("面试前记得深呼吸，我在。")
+	channel := &captureChannel{}
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, channel, clock)
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer runtime.Close()
+	_, err = runtime.HandleMessage(ctx, brain.IncomingMessage{
+		RequestKey: "commitment-source", ConversationID: "local", ConversationType: "private",
+		Channel: "cli", ActorID: "owner", PeerID: "owner", Content: "我明天面试，真的很紧张",
+	})
+	if err != nil {
+		t.Fatalf("source turn: %v", err)
+	}
+	clock.Advance(49 * time.Hour)
+	tick, err := runtime.TickLife(ctx)
+	if err != nil {
+		t.Fatalf("tick life: %v", err)
+	}
+	if !tick.Acted || !tick.Delivered {
+		t.Fatalf("commitment did not act/deliver: %+v", tick)
+	}
+	if len(channel.messages) != 2 || model.CallCount() != 2 {
+		t.Fatalf("proactive side effects wrong: messages=%d calls=%d", len(channel.messages), model.CallCount())
+	}
+	goals, err := runtime.Persona.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Limit: 10})
+	if err != nil || len(goals) != 1 || goals[0].Status != persona.GoalDone {
+		t.Fatalf("commitment not completed: %+v err=%v", goals, err)
+	}
+	// A second tick must not send the same reminder again.
+	tick, err = runtime.TickLife(ctx)
+	if err != nil {
+		t.Fatalf("second tick: %v", err)
+	}
+	if tick.Acted || len(channel.messages) != 2 || model.CallCount() != 2 {
+		t.Fatalf("completed commitment repeated: %+v messages=%d calls=%d", tick, len(channel.messages), model.CallCount())
+	}
+}
+
+func TestToolExecutionLeavesAppendOnlyAuditEvent(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	model.Queue(brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, ToolCalls: []brain.ToolCall{{ID: "call-now", Name: "update_now", Arguments: json.RawMessage(`{"activity":"整理思路"}`)}}}}, nil)
+	model.QueueText("我整理好了。")
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	_, err := runtime.Conversation.HandleMessage(ctx, brain.IncomingMessage{
+		RequestKey: "audit-tool", ConversationID: "local", ConversationType: "private",
+		Channel: "cli", ActorID: "owner", PeerID: "owner", Content: "整理一下",
+	})
+	if err != nil {
+		t.Fatalf("handle message: %v", err)
+	}
+	events, err := runtime.Events.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", Kinds: []string{store.EventKindAudit}, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) == 0 || events[0].AudienceScope != store.AudienceAgentPrivate || events[0].Payload["tool_name"] != "update_now" {
+		t.Fatalf("tool audit missing or wrong: %+v", events)
+	}
+	if events[0].Payload["arguments_hash"] == "" || strings.Contains(events[0].Content, "整理思路") {
+		t.Fatalf("audit leaked arguments or missing hash: %+v", events[0])
+	}
+}
+
+func TestPromptBuildLeavesMetadataOnlyAuditEvent(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	model.QueueText("我在。")
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	_, err := runtime.Conversation.HandleMessage(ctx, brain.IncomingMessage{
+		RequestKey: "audit-prompt", ConversationID: "local", ConversationType: "private",
+		Channel: "cli", ActorID: "owner", PeerID: "owner", Content: "这是一句不应进入审计的话",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := runtime.Events.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", Kinds: []string{store.EventKindAudit}, Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range events {
+		if event.Payload["trace"] == "prompt_build" {
+			found = true
+			if event.Payload["static_hash"] == "" || strings.Contains(event.Content, "不应进入审计") {
+				t.Fatalf("bad prompt audit: %+v", event)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("prompt audit missing: %+v", events)
 	}
 }

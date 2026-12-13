@@ -31,7 +31,7 @@ type aiSettings struct {
 func TestAISettingsAcceptsEveryProtocol(t *testing.T) {
 	s := newTestService(t)
 	e := newConsoleEcho(s)
-	for _, format := range llm.SupportedFormats() {
+	for _, format := range llm.SupportedProviderFormats() {
 		_, out := consoleTestRequest(t, e, http.MethodPut, "settings/ai",
 			`{"format":"`+format+`","apiKey":"key-`+format+`","chatModel":"m-`+format+`"}`)
 		if out["error"] != nil {
@@ -48,7 +48,7 @@ func TestAISettingsAcceptsEveryProtocol(t *testing.T) {
 	// The list is served so the UI does not hard-code it.
 	_, out := consoleTestRequest(t, e, http.MethodGet, "settings/ai", "")
 	list, _ := out["formats"].([]any)
-	if len(list) != len(llm.SupportedFormats()) {
+	if len(list) != len(llm.SupportedProviderFormats()) {
 		t.Fatalf("formats list %v", out["formats"])
 	}
 }

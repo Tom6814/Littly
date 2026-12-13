@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -25,6 +26,14 @@ type Store interface {
 	Goals(ctx context.Context, query GoalQuery) ([]Goal, error)
 	PutGrowthProposal(ctx context.Context, proposal GrowthProposal) error
 	GrowthProposals(ctx context.Context, instanceID string, limit int) ([]GrowthProposal, error)
+	GrowthProposal(ctx context.Context, id string) (GrowthProposal, bool, error)
+	Self(ctx context.Context, instanceID string) (SelfState, bool, error)
+	PutSelf(ctx context.Context, state SelfState) error
+	PutSelfIfVersion(ctx context.Context, state SelfState, expectedVersion int64) (bool, error)
+	ApplyGrowthRevision(ctx context.Context, state SelfState, expectedVersion int64, proposal GrowthProposal) (bool, error)
+	SelfRevisions(ctx context.Context, instanceID string, limit int) ([]SelfState, error)
+	PutWorkspaceItem(ctx context.Context, item WorkspaceItem) error
+	WorkspaceItems(ctx context.Context, query WorkspaceQuery) ([]WorkspaceItem, error)
 }
 
 type SQLiteStore struct {
@@ -43,6 +52,29 @@ func OpenSQLiteStore(path string) (*SQLiteStore, error) {
 		return nil, err
 	}
 	return store, nil
+}
+
+func (s *SQLiteStore) ensureColumn(table, name, definition string) error {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var columnName, columnType string
+		var notNull int
+		var defaultValue any
+		var pk int
+		if err := rows.Scan(&cid, &columnName, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			return err
+		}
+		if columnName == name {
+			return nil
+		}
+	}
+	_, err = s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + definition)
+	return err
 }
 
 func (s *SQLiteStore) Close() error { return s.db.Close() }
@@ -65,6 +97,7 @@ func (s *SQLiteStore) migrate() error {
 			kind TEXT NOT NULL,
 			status TEXT NOT NULL,
 			source_event_id TEXT NOT NULL,
+			target_person_id TEXT NOT NULL,
 			due_text TEXT NOT NULL,
 			due_at INTEGER NOT NULL,
 			created_at INTEGER NOT NULL,
@@ -72,6 +105,34 @@ func (s *SQLiteStore) migrate() error {
 			completed_at INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_v3_goals_instance_status ON v3_goals(instance_id, status, due_at)`,
+		`CREATE TABLE IF NOT EXISTS v3_self_states (
+			instance_id TEXT PRIMARY KEY,
+			immutable_base TEXT NOT NULL,
+			public_addendum TEXT NOT NULL,
+			private_self TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS v3_self_revisions (
+			instance_id TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			immutable_base TEXT NOT NULL,
+			public_addendum TEXT NOT NULL,
+			private_self TEXT NOT NULL,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY(instance_id, version)
+		)`,
+		`CREATE TABLE IF NOT EXISTS v3_workspace_items (
+			id TEXT PRIMARY KEY,
+			instance_id TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			title TEXT NOT NULL,
+			body TEXT NOT NULL,
+			source_event_ids TEXT NOT NULL DEFAULT '[]',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_v3_workspace_items_instance_kind ON v3_workspace_items(instance_id, kind, updated_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS v3_growth_proposals (
 			id TEXT PRIMARY KEY,
 			instance_id TEXT NOT NULL,
@@ -86,6 +147,20 @@ func (s *SQLiteStore) migrate() error {
 	for _, statement := range statements {
 		if _, err := s.db.Exec(statement); err != nil {
 			return fmt.Errorf("persona migrate: %w", err)
+		}
+	}
+	if err := s.ensureColumn("v3_goals", "target_person_id", "target_person_id TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("persona migrate goal target column: %w", err)
+	}
+	for name, ddl := range map[string]string{
+		"outcome":      "outcome TEXT NOT NULL DEFAULT 'revision'",
+		"scope":        "scope TEXT NOT NULL DEFAULT 'stable_trait'",
+		"observation":  "observation TEXT NOT NULL DEFAULT ''",
+		"patches":      "patches TEXT NOT NULL DEFAULT '[]'",
+		"base_version": "base_version INTEGER NOT NULL DEFAULT 0",
+	} {
+		if err := s.ensureColumn("v3_growth_proposals", name, ddl); err != nil {
+			return fmt.Errorf("persona migrate growth %s column: %w", name, err)
 		}
 	}
 	return nil
@@ -132,17 +207,17 @@ func (s *SQLiteStore) PutGoal(ctx context.Context, goal Goal) error {
 	if err := ValidateGoal(goal); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_goals(id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_goals(id, instance_id, text, kind, status, source_event_id, target_person_id, due_text, due_at, created_at, updated_at, completed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET text=excluded.text, kind=excluded.kind, status=excluded.status,
-		source_event_id=excluded.source_event_id, due_text=excluded.due_text, due_at=excluded.due_at, updated_at=excluded.updated_at, completed_at=excluded.completed_at`,
-		goal.ID, goal.InstanceID, goal.Text, goal.Kind, goal.Status, goal.SourceEventID, goal.DueText,
+		source_event_id=excluded.source_event_id, target_person_id=excluded.target_person_id, due_text=excluded.due_text, due_at=excluded.due_at, updated_at=excluded.updated_at, completed_at=excluded.completed_at`,
+		goal.ID, goal.InstanceID, goal.Text, goal.Kind, goal.Status, goal.SourceEventID, goal.TargetPersonID, goal.DueText,
 		unixNano(goal.DueAt), unixNano(goal.CreatedAt), unixNano(goal.UpdatedAt), unixNano(goal.CompletedAt))
 	return err
 }
 
 func (s *SQLiteStore) Goal(ctx context.Context, id string) (Goal, bool, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT id, instance_id, text, kind, status, source_event_id, target_person_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE id = ?`, id)
 	goal, err := scanGoal(row)
 	if err == sql.ErrNoRows {
 		return Goal{}, false, nil
@@ -157,7 +232,7 @@ func (s *SQLiteStore) Goals(ctx context.Context, query GoalQuery) ([]Goal, error
 	if query.Limit <= 0 {
 		query.Limit = 50
 	}
-	sqlText := `SELECT id, instance_id, text, kind, status, source_event_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE instance_id = ?`
+	sqlText := `SELECT id, instance_id, text, kind, status, source_event_id, target_person_id, due_text, due_at, created_at, updated_at, completed_at FROM v3_goals WHERE instance_id = ?`
 	args := []any{query.InstanceID}
 	if query.Status != "" {
 		sqlText += ` AND status = ?`
@@ -185,16 +260,163 @@ func (s *SQLiteStore) Goals(ctx context.Context, query GoalQuery) ([]Goal, error
 	return out, rows.Err()
 }
 
+func (s *SQLiteStore) GrowthProposal(ctx context.Context, id string) (GrowthProposal, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, instance_id, outcome, scope, summary, observation, patches, base_version, public_self_draft, private_notes, evidence_event_ids, status, created_at
+		FROM v3_growth_proposals WHERE id = ?`, id)
+	var proposal GrowthProposal
+	var evidence, patches string
+	var createdAt int64
+	err := row.Scan(&proposal.ID, &proposal.InstanceID, &proposal.Outcome, &proposal.Scope, &proposal.Summary, &proposal.Observation,
+		&patches, &proposal.BaseVersion, &proposal.PublicSelfDraft, &proposal.PrivateNotes, &evidence, &proposal.Status, &createdAt)
+	if err == sql.ErrNoRows {
+		return GrowthProposal{}, false, nil
+	}
+	if err != nil {
+		return GrowthProposal{}, false, err
+	}
+	_ = json.Unmarshal([]byte(evidence), &proposal.EvidenceEventIDs)
+	_ = json.Unmarshal([]byte(patches), &proposal.Patches)
+	proposal.CreatedAt = nanoTime(createdAt)
+	return proposal, true, nil
+}
+
+func (s *SQLiteStore) Self(ctx context.Context, instanceID string) (SelfState, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT immutable_base, public_addendum, private_self, version, updated_at FROM v3_self_states WHERE instance_id = ?`, instanceID)
+	state := SelfState{InstanceID: instanceID}
+	var updatedAt int64
+	err := row.Scan(&state.ImmutableBase, &state.PublicAddendum, &state.PrivateSelf, &state.Version, &updatedAt)
+	if err == sql.ErrNoRows {
+		return SelfState{}, false, nil
+	}
+	if err != nil {
+		return SelfState{}, false, err
+	}
+	state.UpdatedAt = nanoTime(updatedAt)
+	return state, true, nil
+}
+
+func (s *SQLiteStore) PutSelf(ctx context.Context, state SelfState) error {
+	if err := ValidateSelfState(state); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_self_states(instance_id, immutable_base, public_addendum, private_self, version, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(instance_id) DO UPDATE SET immutable_base=excluded.immutable_base,
+		public_addendum=excluded.public_addendum, private_self=excluded.private_self,
+		version=excluded.version, updated_at=excluded.updated_at`,
+		state.InstanceID, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, state.Version, unixNano(state.UpdatedAt))
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO v3_self_revisions(instance_id, version, immutable_base, public_addendum, private_self, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(instance_id, version) DO NOTHING`,
+		state.InstanceID, state.Version, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, unixNano(state.UpdatedAt))
+	return err
+}
+
+func (s *SQLiteStore) PutSelfIfVersion(ctx context.Context, state SelfState, expectedVersion int64) (bool, error) {
+	if err := ValidateSelfState(state); err != nil {
+		return false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, err := tx.ExecContext(ctx, `UPDATE v3_self_states SET immutable_base=?, public_addendum=?, private_self=?, version=?, updated_at=?
+		WHERE instance_id=? AND version=?`, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, state.Version, unixNano(state.UpdatedAt), state.InstanceID, expectedVersion)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected == 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO v3_self_revisions(instance_id, version, immutable_base, public_addendum, private_self, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(instance_id, version) DO NOTHING`,
+		state.InstanceID, state.Version, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, unixNano(state.UpdatedAt)); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+func (s *SQLiteStore) ApplyGrowthRevision(ctx context.Context, state SelfState, expectedVersion int64, proposal GrowthProposal) (bool, error) {
+	if err := ValidateSelfState(state); err != nil {
+		return false, err
+	}
+	if err := ValidateGrowthProposal(proposal); err != nil {
+		return false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, err := tx.ExecContext(ctx, `UPDATE v3_self_states SET immutable_base=?, public_addendum=?, private_self=?, version=?, updated_at=?
+		WHERE instance_id=? AND version=?`, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, state.Version, unixNano(state.UpdatedAt), state.InstanceID, expectedVersion)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil || affected == 0 {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO v3_self_revisions(instance_id, version, immutable_base, public_addendum, private_self, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(instance_id, version) DO NOTHING`,
+		state.InstanceID, state.Version, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, unixNano(state.UpdatedAt)); err != nil {
+		return false, err
+	}
+	result, err = tx.ExecContext(ctx, `UPDATE v3_growth_proposals SET status=?, public_self_draft=? WHERE id=? AND status=?`,
+		GrowthApplied, state.PublicAddendum, proposal.ID, GrowthShadow)
+	if err != nil {
+		return false, err
+	}
+	affected, err = result.RowsAffected()
+	if err != nil || affected == 0 {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+func (s *SQLiteStore) SelfRevisions(ctx context.Context, instanceID string, limit int) ([]SelfState, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT immutable_base, public_addendum, private_self, version, updated_at
+		FROM v3_self_revisions WHERE instance_id = ? ORDER BY version DESC LIMIT ?`, instanceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SelfState{}
+	for rows.Next() {
+		state := SelfState{InstanceID: instanceID}
+		var updatedAt int64
+		if err := rows.Scan(&state.ImmutableBase, &state.PublicAddendum, &state.PrivateSelf, &state.Version, &updatedAt); err != nil {
+			return nil, err
+		}
+		state.UpdatedAt = nanoTime(updatedAt)
+		out = append(out, state)
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLiteStore) PutGrowthProposal(ctx context.Context, proposal GrowthProposal) error {
 	if err := ValidateGrowthProposal(proposal); err != nil {
 		return err
 	}
 	raw, _ := json.Marshal(proposal.EvidenceEventIDs)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_growth_proposals(id, instance_id, summary, public_self_draft, private_notes, evidence_event_ids, status, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET summary=excluded.summary, public_self_draft=excluded.public_self_draft,
-		private_notes=excluded.private_notes, evidence_event_ids=excluded.evidence_event_ids, status=excluded.status`,
-		proposal.ID, proposal.InstanceID, proposal.Summary, proposal.PublicSelfDraft, proposal.PrivateNotes, string(raw), proposal.Status, unixNano(proposal.CreatedAt))
+	patches, _ := json.Marshal(proposal.Patches)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_growth_proposals(id, instance_id, outcome, scope, summary, observation, patches, base_version, public_self_draft, private_notes, evidence_event_ids, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET outcome=excluded.outcome, scope=excluded.scope, summary=excluded.summary,
+		observation=excluded.observation, patches=excluded.patches, base_version=excluded.base_version,
+		public_self_draft=excluded.public_self_draft, private_notes=excluded.private_notes,
+		evidence_event_ids=excluded.evidence_event_ids, status=excluded.status`,
+		proposal.ID, proposal.InstanceID, proposal.Outcome, proposal.Scope, proposal.Summary, proposal.Observation, string(patches), proposal.BaseVersion, proposal.PublicSelfDraft, proposal.PrivateNotes, string(raw), proposal.Status, unixNano(proposal.CreatedAt))
 	return err
 }
 
@@ -202,7 +424,7 @@ func (s *SQLiteStore) GrowthProposals(ctx context.Context, instanceID string, li
 	if limit <= 0 {
 		limit = 20
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, instance_id, summary, public_self_draft, private_notes, evidence_event_ids, status, created_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, instance_id, outcome, scope, summary, observation, patches, base_version, public_self_draft, private_notes, evidence_event_ids, status, created_at
 		FROM v3_growth_proposals WHERE instance_id = ? ORDER BY created_at DESC LIMIT ?`, instanceID, limit)
 	if err != nil {
 		return nil, err
@@ -211,13 +433,14 @@ func (s *SQLiteStore) GrowthProposals(ctx context.Context, instanceID string, li
 	out := []GrowthProposal{}
 	for rows.Next() {
 		var proposal GrowthProposal
-		var evidence string
+		var evidence, patches string
 		var createdAt int64
-		if err := rows.Scan(&proposal.ID, &proposal.InstanceID, &proposal.Summary, &proposal.PublicSelfDraft,
-			&proposal.PrivateNotes, &evidence, &proposal.Status, &createdAt); err != nil {
+		if err := rows.Scan(&proposal.ID, &proposal.InstanceID, &proposal.Outcome, &proposal.Scope, &proposal.Summary, &proposal.Observation,
+			&patches, &proposal.BaseVersion, &proposal.PublicSelfDraft, &proposal.PrivateNotes, &evidence, &proposal.Status, &createdAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(evidence), &proposal.EvidenceEventIDs)
+		_ = json.Unmarshal([]byte(patches), &proposal.Patches)
 		proposal.CreatedAt = nanoTime(createdAt)
 		out = append(out, proposal)
 	}
@@ -226,10 +449,72 @@ func (s *SQLiteStore) GrowthProposals(ctx context.Context, instanceID string, li
 
 type scanner interface{ Scan(dest ...any) error }
 
+func (s *SQLiteStore) PutWorkspaceItem(ctx context.Context, item WorkspaceItem) error {
+	if err := ValidateWorkspaceItem(item); err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(item.SourceEventIDs)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_workspace_items(id, instance_id, kind, title, body, source_event_ids, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, title=excluded.title, body=excluded.body,
+		source_event_ids=excluded.source_event_ids, updated_at=excluded.updated_at`,
+		item.ID, item.InstanceID, item.Kind, item.Title, item.Body, string(raw), unixNano(item.CreatedAt), unixNano(item.UpdatedAt))
+	return err
+}
+
+func (s *SQLiteStore) WorkspaceItems(ctx context.Context, query WorkspaceQuery) ([]WorkspaceItem, error) {
+	if query.InstanceID == "" {
+		query.InstanceID = "littly"
+	}
+	if query.Limit <= 0 {
+		query.Limit = 20
+	}
+	sqlText := `SELECT id, instance_id, kind, title, body, source_event_ids, created_at, updated_at FROM v3_workspace_items WHERE instance_id = ?`
+	args := []any{query.InstanceID}
+	if query.Kind != "" {
+		sqlText += ` AND kind = ?`
+		args = append(args, query.Kind)
+	}
+	sqlText += ` ORDER BY updated_at DESC LIMIT ?`
+	args = append(args, query.Limit)
+	rows, err := s.db.QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []WorkspaceItem{}
+	needle := strings.ToLower(strings.TrimSpace(query.Text))
+	for rows.Next() {
+		item, err := scanWorkspaceItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(item.Title+"\n"+item.Body), needle) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func scanWorkspaceItem(rows interface{ Scan(...any) error }) (WorkspaceItem, error) {
+	var item WorkspaceItem
+	var raw string
+	var created, updated int64
+	err := rows.Scan(&item.ID, &item.InstanceID, &item.Kind, &item.Title, &item.Body, &raw, &created, &updated)
+	if err != nil {
+		return WorkspaceItem{}, err
+	}
+	_ = json.Unmarshal([]byte(raw), &item.SourceEventIDs)
+	item.CreatedAt = nanoTime(created)
+	item.UpdatedAt = nanoTime(updated)
+	return item, nil
+}
+
 func scanGoal(row scanner) (Goal, error) {
 	var goal Goal
 	var dueAt, createdAt, updatedAt, completedAt int64
-	err := row.Scan(&goal.ID, &goal.InstanceID, &goal.Text, &goal.Kind, &goal.Status, &goal.SourceEventID, &goal.DueText,
+	err := row.Scan(&goal.ID, &goal.InstanceID, &goal.Text, &goal.Kind, &goal.Status, &goal.SourceEventID, &goal.TargetPersonID, &goal.DueText,
 		&dueAt, &createdAt, &updatedAt, &completedAt)
 	goal.DueAt = nanoTime(dueAt)
 	goal.CreatedAt = nanoTime(createdAt)

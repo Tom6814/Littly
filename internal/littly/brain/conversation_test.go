@@ -348,3 +348,207 @@ func TestConversationSuccessfulReplyExtractsHerCommitments(t *testing.T) {
 		t.Fatalf("commitment missing provenance/due evidence: %+v", goals)
 	}
 }
+
+func TestOutboxChannelFailureDoesNotBlockOtherPendingMessages(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	clock := testClock()
+	now := clock.Now()
+	for _, id := range []string{"a", "b"} {
+		assistant := store.SourceEvent{ID: "assistant-" + id, PersonID: "littly", ConversationID: "conv", Channel: "test", ActorID: "littly", AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"owner"}, Role: "assistant", Kind: store.EventKindMessage, Content: "message " + id, OccurredAt: now, RecordedAt: now, TurnID: "turn-" + id}
+		if _, err := eventStore.AppendEvents(ctx, assistant); err != nil {
+			t.Fatal(err)
+		}
+		finished := now
+		if err := eventStore.WithTx(ctx, func(tx store.StoreTx) error {
+			return tx.PutTurn(store.ConversationTurn{TurnID: "turn-" + id, PersonID: "littly", ConversationID: "conv", Channel: "test", RequestEventID: "request-" + id, AssistantEventID: assistant.ID, Status: store.TurnCompleted, StartedAt: now, FinishedAt: &finished, DeliveryState: store.DeliveryNotAttempted})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliveryFailed, Error: "down"}, {State: ChannelDeliverySent}}}
+	outbox := NewOutbox(eventStore, channel, clock)
+	delivered, err := outbox.DeliverPending(ctx, "littly", 10)
+	if err != nil {
+		t.Fatalf("channel failure blocked pending scan: %v", err)
+	}
+	if delivered != 1 || len(channel.Sent) != 2 {
+		t.Fatalf("pending scan wrong delivered=%d sent=%+v", delivered, channel.Sent)
+	}
+}
+
+func TestInterruptedTurnRetriesSameRequestWithoutDuplicatingHumanEvent(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	clock := testClock()
+	input := incoming("req-interrupted-retry", "刚才断掉了吗")
+	started := clock.Now()
+	input.OccurredAt = started
+	normalized := input
+	normalized.AudienceScope = store.AudienceDyadPrivate
+	normalized.AudiencePeopleIDs = []string{"person-a"}
+	normalized.ParticipantIDs = []string{"person-a"}
+	request := store.SourceEvent{
+		ID: inputEventID(normalized), PersonID: normalized.PersonID, ConversationID: normalized.ConversationID,
+		ConversationType: normalized.ConversationType, Channel: normalized.Channel,
+		ActorID: normalized.ActorID, PeerID: normalized.PeerID, ParticipantIDs: normalized.ParticipantIDs,
+		AudienceScope: normalized.AudienceScope, AudiencePeopleIDs: normalized.AudiencePeopleIDs,
+		Role: "user", Kind: store.EventKindMessage, Content: normalized.Content,
+		OccurredAt: started, RecordedAt: started, TurnID: inputTurnID(normalized), RequestKey: normalized.RequestKey,
+	}
+	if _, err := eventStore.AppendEvents(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	finished := started.Add(time.Minute)
+	turn := store.ConversationTurn{
+		TurnID: inputTurnID(normalized), PersonID: normalized.PersonID, ConversationID: normalized.ConversationID,
+		ConversationType: normalized.ConversationType, Channel: normalized.Channel,
+		ActorID: normalized.ActorID, AudienceID: normalized.PeerID, RequestEventID: request.ID,
+		Status: store.TurnInterrupted, StartedAt: started, FinishedAt: &finished, Attempt: 1,
+		DeliveryState: store.DeliveryNotAttempted,
+	}
+	if err := eventStore.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutTurn(turn) }); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(3 * time.Minute)
+	model := &FakeChatModel{}
+	model.QueueText("我还在，刚才只是断了一下。")
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliverySent}}}
+	service := newConversationService(eventStore, model, channel, clock, nil, nil)
+	result, err := service.HandleMessage(ctx, input)
+	if err != nil {
+		t.Fatalf("retry interrupted turn: %v", err)
+	}
+	if result.Turn.Status != store.TurnCompleted || result.Turn.Attempt != 2 || len(channel.Sent) != 1 {
+		t.Fatalf("interrupted retry wrong: turn=%+v sent=%+v", result.Turn, channel.Sent)
+	}
+	events, err := eventStore.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", ConversationID: "conv-a", Roles: []string{"user"}, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].ID != request.ID {
+		t.Fatalf("retry duplicated human event: %+v", events)
+	}
+}
+
+func TestCommitmentProjectsOnlyAfterSuccessfulDelivery(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	personaStore, err := persona.OpenSQLiteStore(filepath.Join(t.TempDir(), "persona.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer personaStore.Close()
+	model := &FakeChatModel{}
+	model.QueueText("明天我会提醒你面试。")
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliveryUnknown}, {State: ChannelDeliverySent}}}
+	clock := testClock()
+	service := newConversationService(eventStore, model, channel, clock, nil, nil)
+	service.SetPersonaStore(personaStore)
+	result, err := service.HandleMessage(ctx, incoming("req-delivery-commitment", "明天面试"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goals, err := personaStore.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(goals) != 0 {
+		t.Fatalf("undelivered promise became commitment: %+v", goals)
+	}
+	pending, found, err := eventStore.Turn(ctx, result.Turn.TurnID)
+	if err != nil || !found || pending.DeliveryAttempts != 1 || pending.NextDeliveryAt == nil {
+		t.Fatalf("retry backoff was not persisted: %+v found=%v err=%v", pending, found, err)
+	}
+	clock.Advance(61 * time.Second)
+	outbox := NewOutbox(eventStore, channel, clock)
+	outbox.SetPersonaStore(personaStore)
+	if _, err := outbox.DeliverPending(ctx, "littly", 10); err != nil {
+		t.Fatal(err)
+	}
+	goals, err = personaStore.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(goals) != 1 || goals[0].SourceEventID != result.AssistantEvent.ID {
+		t.Fatalf("delivered promise did not project commitment: %+v", goals)
+	}
+	stored, found, err := eventStore.Turn(ctx, result.Turn.TurnID)
+	if err != nil || !found || stored.DeliveryAttempts != 2 || stored.NextDeliveryAt != nil || stored.DeliveryState != store.DeliverySent {
+		t.Fatalf("delivery backoff state wrong: %+v found=%v err=%v", stored, found, err)
+	}
+}
+
+func TestIncomingTimePrecisionIsNotUpgraded(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	model := &FakeChatModel{}
+	model.QueueText("我记得这件事是晚些时候才送到的。")
+	service := newConversationService(eventStore, model, &FakeChannel{}, testClock(), nil, nil)
+	external := testClock().Now().Add(-time.Hour)
+	if _, err := service.HandleMessage(ctx, IncomingMessage{
+		RequestKey: "time-precision", ConversationID: "conv", Channel: "test", ActorID: "owner", PeerID: "owner",
+		Content: "延迟送达", OccurredAt: external,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := eventStore.CurrentEvents(ctx, store.EventQuery{ConversationID: "conv", Roles: []string{"user"}, Limit: 5})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("time precision event missing: %+v err=%v", events, err)
+	}
+	if events[0].TimePrecision != store.PrecisionMinute {
+		t.Fatalf("external timestamp was silently upgraded: %+v", events[0])
+	}
+	if !events[0].OccurredAt.Equal(external) || events[0].RecordedAt.Equal(events[0].OccurredAt) {
+		t.Fatalf("occurred/recorded semantics wrong: %+v", events[0])
+	}
+}
+
+func TestCommitmentRelativeTimeUsesUtteranceTimeNotDeliveryRecoveryTime(t *testing.T) {
+	ctx := context.Background()
+	personaStore, err := persona.OpenSQLiteStore(filepath.Join(t.TempDir(), "persona.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer personaStore.Close()
+	uttered := time.Date(2026, 3, 8, 22, 0, 0, 0, time.UTC)
+	event := store.SourceEvent{ID: "assistant-delayed", PersonID: "littly", Role: "assistant", Kind: store.EventKindMessage, Content: "我明天提醒你面试。", OccurredAt: uttered, RecordedAt: uttered}
+	recovered := uttered.Add(72 * time.Hour)
+	RecordCommitments(ctx, personaStore, event, recovered)
+	goals, err := personaStore.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen})
+	if err != nil || len(goals) != 1 {
+		t.Fatalf("goal missing: %+v err=%v", goals, err)
+	}
+	want := time.Date(2026, 3, 9, 0, 0, 0, 0, uttered.Location())
+	if !goals[0].DueAt.Equal(want) {
+		t.Fatalf("delivery recovery moved relative time: got=%s want=%s", goals[0].DueAt, want)
+	}
+}
+
+func TestTimePulseIgnoresBackgroundArtifactsAsHumanConversation(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	clock := testClock()
+	lastHuman := clock.Now().Add(-20 * time.Minute)
+	if _, err := eventStore.AppendEvents(ctx,
+		store.SourceEvent{ID: "last-human", PersonID: "littly", ConversationID: "conv-a", ActorID: "person-a", Role: "user", Kind: store.EventKindMessage, Content: "上次说话", OccurredAt: lastHuman, RecordedAt: lastHuman},
+		store.SourceEvent{ID: "recent-dream", PersonID: "littly", ConversationID: "conv-a", ActorID: "littly", Role: "assistant", Kind: store.EventKindWhisper, Content: "内心整理", OccurredAt: clock.Now().Add(-time.Minute), RecordedAt: clock.Now().Add(-time.Minute)},
+	); err != nil {
+		t.Fatal(err)
+	}
+	model := &FakeChatModel{}
+	model.QueueText("嗯，过了一会儿。")
+	service := newConversationService(eventStore, model, &FakeChannel{}, clock, nil, nil)
+	if _, err := service.HandleMessage(ctx, incoming("time-pulse", "你刚刚是不是想了什么")); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, message := range model.Requests[0].Messages {
+		if strings.Contains(message.Content, "过了一会儿") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("background artifact suppressed/reset human time pulse: %+v", model.Requests[0].Messages)
+	}
+}

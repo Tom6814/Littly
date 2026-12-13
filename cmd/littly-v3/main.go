@@ -6,11 +6,16 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
+	"os/signal"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/felinics/memoh/internal/littly/brain"
+	"github.com/felinics/memoh/internal/littly/config"
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/life"
 	"github.com/felinics/memoh/internal/littly/llm"
@@ -28,34 +33,107 @@ func main() {
 	dataDir := flag.String("data", envDefault("LITTLY_V3_DATA", ".littly-v3"), "v3 data directory")
 	person := flag.String("person", "owner", "local person id")
 	dream := flag.Bool("dream", false, "run one dream consolidation batch")
-	growth := flag.Bool("growth", false, "run one growth shadow proposal")
+	growth := flag.Bool("growth", false, "run one reflective growth pass")
+	serve := flag.Bool("serve", false, "serve local HTTP API")
+	addr := flag.String("addr", envDefault("LITTLY_V3_ADDR", "127.0.0.1:18081"), "local HTTP listen address")
+	postgresDSN := flag.String("postgres-dsn", os.Getenv("LITTLY_V3_POSTGRES_DSN"), "PostgreSQL DSN for v3 source events; empty uses local SQLite")
+	timeZone := flag.String("timezone", os.Getenv("LITTLY_V3_TIMEZONE"), "IANA timezone for quiet hours/dream windows; empty uses host local time")
+	backgroundBudget := flag.Int64("background-token-budget", envInt64("LITTLY_V3_BACKGROUND_TOKEN_BUDGET", 100000), "daily token budget for background life work")
+	proactivePerDay := flag.Int("proactive-per-day", int(envInt64("LITTLY_V3_PROACTIVE_PER_DAY", 0)), "optional maximum delivered proactive interruptions per day; 0 means no fixed cap")
+	traceRetentionDays := flag.Int("trace-retention-days", int(envInt64("LITTLY_V3_TRACE_RETENTION_DAYS", 30)), "days to retain controlled reasoning/harness traces; negative keeps them indefinitely")
+	ownerToken := flag.String("owner-token", os.Getenv("LITTLY_V3_OWNER_TOKEN"), "owner bearer token for the local API")
+	webhookURL := flag.String("webhook-url", os.Getenv("LITTLY_V3_WEBHOOK_URL"), "generic outbound webhook URL for non-local channels")
+	webhookSecret := flag.String("webhook-secret", os.Getenv("LITTLY_V3_WEBHOOK_SECRET"), "optional HMAC secret for outbound webhook delivery")
+	growthModelName := flag.String("growth-model", os.Getenv("LITTLY_GROWTH_MODEL"), "optional separate model for long-horizon Growth; empty uses the main Brain")
 	flag.Parse()
 
 	format := envDefault("LITTLY_FORMAT", "openai")
 	baseURL := os.Getenv("LITTLY_BASE_URL")
-	modelName := envDefault("LITTLY_MODEL", "deepseek-chat")
-	client, err := llm.NewForFormat(format, baseURL, modelName, "", 90, 0)
+	modelName := envDefault("LITTLY_MODEL", "deepseek-flash")
+	client, err := llm.New(config.Brain{
+		Format: format, BaseURL: baseURL, Model: modelName, TimeoutSeconds: 90,
+		Thinking: envDefault("LITTLY_THINKING", "enabled"), ReasoningEffort: envDefault("LITTLY_REASONING_EFFORT", "high"), Stream: envDefault("LITTLY_STREAM", "auto"),
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "configure model: %v\n", err)
 		os.Exit(1)
 	}
 	model := server.LLMAdapter{Client: client}
+	growthModel := model
+	if strings.TrimSpace(*growthModelName) != "" {
+		growthFormat := envDefault("LITTLY_GROWTH_FORMAT", format)
+		growthBaseURL := envDefault("LITTLY_GROWTH_BASE_URL", baseURL)
+		growthClient, err := llm.New(config.Brain{
+			Format: growthFormat, BaseURL: growthBaseURL, Model: *growthModelName, APIKey: os.Getenv("LITTLY_GROWTH_API_KEY"), TimeoutSeconds: 90,
+			Thinking: envDefault("LITTLY_THINKING", "enabled"), ReasoningEffort: envDefault("LITTLY_REASONING_EFFORT", "high"), Stream: envDefault("LITTLY_STREAM", "auto"),
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "configure growth model: %v\n", err)
+			os.Exit(1)
+		}
+		growthModel = server.LLMAdapter{Client: growthClient}
+	}
+	var channel brain.Channel = stdoutChannel{}
+	if *serve {
+		localChannel := server.NewLocalChannel(kernel.RealClock{})
+		channel = localChannel
+		if strings.TrimSpace(*webhookURL) != "" {
+			webhook, err := server.NewWebhookChannel(*webhookURL, *webhookSecret, 10*time.Second, kernel.RealClock{})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "configure webhook channel: %v\n", err)
+				os.Exit(1)
+			}
+			channel = server.RoutedChannel{Local: localChannel, External: webhook}
+		}
+	}
 	runtime, err := server.OpenRuntime(server.RuntimeConfig{
-		DataDir: *dataDir,
+		DataDir: *dataDir, PostgresDSN: *postgresDSN, TimeZone: *timeZone, BackgroundTokenBudget: *backgroundBudget, ProactivePerDay: *proactivePerDay, TraceRetentionDays: *traceRetentionDays,
 		Identity: brain.StaticIdentity{
 			Name: "Littly", Nature: "一个连续存在的数字人",
 			Values:     []string{"珍惜真实的关系", "诚实面对不知道和做不到"},
 			Expression: []string{"说话自然、克制、具体"},
 		},
-	}, model, stdoutChannel{}, kernel.RealClock{})
+	}, model, channel, kernel.RealClock{})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "open runtime: %v\n", err)
 		os.Exit(1)
 	}
 	defer runtime.Close()
 	ctx := context.Background()
+	if *serve {
+		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, *ownerToken).WithGrowthModel(growthModel).WithWebhookSecret(*webhookSecret).Handler()}
+		signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		go func() {
+			<-signalCtx.Done()
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = server.Shutdown(shutdownCtx)
+		}()
+		go func() {
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-signalCtx.Done():
+					return
+				case <-ticker.C:
+					_, _ = runtime.Outbox.DeliverPending(signalCtx, "littly", 20)
+					_, _ = runtime.TickLife(signalCtx)
+					_, _, _ = runtime.RunDreamIfDue(signalCtx, model)
+					_, _, _ = runtime.RunGrowthIfDue(signalCtx, growthModel)
+				}
+			}
+		}()
+		fmt.Printf("Littly v3 API listening on http://%s\n", *addr)
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *dream {
-		result, err := runtime.DreamRunner(model).RunNext(ctx, life.DreamRequest{InstanceID: "littly"})
+		result, err := runtime.RunDream(ctx, model, life.DreamRequest{InstanceID: "littly"})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "dream failed: %v\n", err)
 			os.Exit(1)
@@ -64,12 +142,12 @@ func main() {
 		return
 	}
 	if *growth {
-		result, err := runtime.GrowthRunner(model).Run(ctx, life.GrowthRequest{InstanceID: "littly"})
+		result, err := runtime.RunGrowth(ctx, growthModel, life.GrowthRequest{InstanceID: "littly"})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "growth failed: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("growth shadow proposal: %s\n", result.Proposal.ID)
+		fmt.Printf("growth %s proposal: %s\n", result.Proposal.Outcome, result.Proposal.ID)
 		return
 	}
 
@@ -80,7 +158,7 @@ func main() {
 	for scanner.Scan() {
 		text := strings.TrimSpace(scanner.Text())
 		if text != "" {
-			_, err := runtime.Conversation.HandleMessage(ctx, brain.IncomingMessage{
+			_, err := runtime.HandleMessage(ctx, brain.IncomingMessage{
 				RequestKey: kernel.NewCorrelationID(), ConversationID: "local", ConversationType: "private",
 				Channel: "cli", ActorID: *person, PeerID: *person, Content: text,
 			})
@@ -90,6 +168,18 @@ func main() {
 		}
 		fmt.Print("> ")
 	}
+}
+
+func envInt64(name string, fallback int64) int64 {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }
 
 func envDefault(name, fallback string) string {

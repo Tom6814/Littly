@@ -12,6 +12,7 @@ import (
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/store"
 )
 
@@ -27,25 +28,63 @@ type DreamRequest struct {
 }
 
 type DreamResult struct {
-	Contract       store.WorkContract
-	Receipt        store.ChangeReceipt
-	MemoryIDs      []string
-	DiaryEventID   string
-	WhisperEventID string
-	InputEventIDs  []string
-	UntilChangeSeq int64
-	CostTokens     int64
-	DryRun         bool
+	Contract        store.WorkContract
+	Receipt         store.ChangeReceipt
+	MemoryIDs       []string
+	InitiativeIDs   []string
+	RelationshipIDs []string
+	DiaryEventID    string
+	WhisperEventID  string
+	InputEventIDs   []string
+	UntilChangeSeq  int64
+	CostTokens      int64
+	DryRun          bool
 }
 
 // DreamRunner is the only writer allowed to consolidate raw events into
 // semantic memory. Its write scope is explicit: memory projection, diary,
 // whisper and work receipts; it cannot rewrite source events or persona.
+type DreamRelationshipInput struct {
+	InstanceID           string
+	PersonID             string
+	Tier                 string
+	Relationship         string
+	Boundaries           string
+	Summary              string
+	SourceEventIDs       []string
+	Certainty            string
+	ConfirmationQuestion string
+	CreatedBy            string
+}
+
+type DreamRelationshipAssessment struct {
+	ID string
+}
+
+type RelationshipAssessor interface {
+	Assess(ctx context.Context, input DreamRelationshipInput) (DreamRelationshipAssessment, error)
+}
+
 type DreamRunner struct {
 	events      store.EventStore
 	projections memory.ProjectionStore
+	persona     persona.Store
+	assessor    RelationshipAssessor
 	model       brain.ChatModel
 	clock       kernel.Clock
+}
+
+// SetPersonaStore enables evidence-backed autonomous initiative extraction.
+// It is optional so narrow unit tests can exercise memory consolidation alone;
+// production runtime wiring must provide it.
+func (r *DreamRunner) SetPersonaStore(personaStore persona.Store) {
+	r.persona = personaStore
+}
+
+// SetRelationshipAssessor lets Dream turn repeated relational evidence into
+// her own mutable understanding of people. Certainty is epistemic, not a gate.
+func (r *DreamRunner) SetRelationshipAssessor(assessor RelationshipAssessor) {
+	r.assessor = assessor
 }
 
 func NewDreamRunner(events store.EventStore, projections memory.ProjectionStore, model brain.ChatModel, clock kernel.Clock) *DreamRunner {
@@ -113,6 +152,25 @@ func (r *DreamRunner) Run(ctx context.Context, request DreamRequest) (DreamResul
 	if contractID == "" {
 		contractID = fmt.Sprintf("dream_%s_%d_%d", request.InstanceID, request.SinceChangeSeq, highWatermark)
 	}
+	if existing, found, err := r.events.WorkContract(ctx, contractID); err != nil {
+		return DreamResult{}, err
+	} else if found && existing.Status == store.WorkSucceeded && existing.Metadata["dry_run"] == request.DryRun {
+		receipts, err := r.events.WorkReceipts(ctx, contractID)
+		if err != nil {
+			return DreamResult{}, err
+		}
+		result := DreamResult{Contract: existing, UntilChangeSeq: highWatermark, DryRun: request.DryRun, DiaryEventID: contractID + "_diary", WhisperEventID: contractID + "_whisper"}
+		if len(receipts) > 0 {
+			receipt := receipts[len(receipts)-1]
+			result.Receipt = receipt
+			result.CostTokens = receipt.CostTokens
+			result.InputEventIDs = append([]string(nil), receipt.ContextSources...)
+			if receipt.ArtifactRef != "" {
+				result.MemoryIDs = strings.Split(receipt.ArtifactRef, ",")
+			}
+		}
+		return result, nil
+	}
 	now := r.clock.Now()
 	contract := store.WorkContract{
 		ID: contractID, Kind: "dream", Goal: "把新的真实经历整理成可追溯的记忆、日记和内心片段",
@@ -134,19 +192,25 @@ func (r *DreamRunner) Run(ctx context.Context, request DreamRequest) (DreamResul
 		contract.Status = store.WorkSucceeded
 	}
 	result.Contract = contract
+	receiptSeq := 1
+	if receipts, err := r.events.WorkReceipts(ctx, contract.ID); err == nil {
+		receiptSeq = len(receipts) + 1
+	}
 	receipt := store.ChangeReceipt{
-		ID: "receipt_" + contract.ID, WorkUnitID: contract.ID, CorrelationID: corrID,
+		ID: fmt.Sprintf("receipt_%s_%d", contract.ID, receiptSeq), WorkUnitID: contract.ID, CorrelationID: corrID,
 		ContextSources: result.InputEventIDs, ModelRoute: "dream", CostTokens: result.CostTokens,
 		ArtifactRef: strings.Join(result.MemoryIDs, ","), Outcome: contract.Status,
 		FailureReason: errorString(runErr), CreatedAt: finished,
-		Verification: map[string]any{"evidence_refs_validated": true, "dry_run": request.DryRun, "until_change_seq": highWatermark},
+		Verification: map[string]any{"evidence_refs_validated": true, "initiative_count": len(result.InitiativeIDs), "relationship_count": len(result.RelationshipIDs), "dry_run": request.DryRun, "until_change_seq": highWatermark},
 	}
-	_ = r.events.WithTx(ctx, func(tx store.StoreTx) error {
+	if err := r.events.WithTx(ctx, func(tx store.StoreTx) error {
 		if err := tx.PutWorkContract(contract); err != nil {
 			return err
 		}
 		return tx.AppendWorkReceipt(receipt)
-	})
+	}); err != nil {
+		return result, err
+	}
 	result.Receipt = receipt
 	return result, runErr
 }
@@ -154,7 +218,7 @@ func (r *DreamRunner) Run(ctx context.Context, request DreamRequest) (DreamResul
 func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest, contract store.WorkContract, until int64) (DreamResult, error) {
 	events, err := r.events.CurrentEvents(ctx, store.EventQuery{
 		PersonID: request.InstanceID, AfterChangeSeq: request.SinceChangeSeq,
-		Roles: []string{"user", "assistant"}, Kinds: []string{store.EventKindMessage},
+		Roles: []string{"user", "assistant", "system"}, Kinds: []string{store.EventKindMessage, store.EventKindActivity},
 		Limit: request.BatchLimit * 2, Ascending: true,
 	})
 	if err != nil {
@@ -162,6 +226,11 @@ func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest,
 	}
 	batch := []store.SourceEvent{}
 	for _, event := range events {
+		if event.Kind == store.EventKindActivity {
+			if terminal, _ := event.Payload["terminal"].(bool); !terminal {
+				continue
+			}
+		}
 		if event.ChangeSeq <= until {
 			batch = append(batch, event)
 		}
@@ -169,6 +238,23 @@ func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest,
 			break
 		}
 	}
+	// Dream must reason over life in trusted event-time order, not merely in
+	// archive ingestion order. Unknown occurrence times keep their honesty and
+	// fall back to record order only for deterministic transcript placement.
+	sort.SliceStable(batch, func(i, j int) bool {
+		left, right := batch[i], batch[j]
+		lt, rt := left.OccurredAt, right.OccurredAt
+		if lt.IsZero() {
+			lt = left.RecordedAt
+		}
+		if rt.IsZero() {
+			rt = right.RecordedAt
+		}
+		if !lt.Equal(rt) {
+			return lt.Before(rt)
+		}
+		return left.ChangeSeq < right.ChangeSeq
+	})
 	result := DreamResult{UntilChangeSeq: until, DryRun: request.DryRun}
 	for _, event := range batch {
 		result.InputEventIDs = append(result.InputEventIDs, event.ID)
@@ -176,28 +262,43 @@ func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest,
 	if len(batch) == 0 {
 		return result, nil
 	}
-	response, err := r.model.Chat(ctx, brain.ChatRequest{
-		Route: "dream", Messages: dreamMessages(batch),
-		Metadata: map[string]string{"phase": "dream", "correlation_id": contract.CorrelationID},
-	})
+	output, cost, err := r.runDreamJobs(ctx, batch, contract.CorrelationID)
 	if err != nil {
 		return result, err
 	}
-	result.CostTokens = response.Usage.TotalTokens
-	output, err := parseDreamOutput(response.Message.Content)
-	if err != nil {
-		return result, err
-	}
+	result.CostTokens = cost
 	memories := validateDreamMemories(output, batch, contract.ID, r.clock.Now())
 	result.MemoryIDs = memoryIDs(memories)
 	if request.DryRun {
 		return result, nil
+	}
+	projectionEvents := make([]store.SourceEvent, 0, len(memories))
+	for _, record := range memories {
+		projectionEvents = append(projectionEvents, memory.MemoryProjectionEvent(request.InstanceID, contract.ID, record, r.clock.Now()))
+	}
+	if len(projectionEvents) > 0 {
+		// Projection artifacts are written to the append-only archive before the
+		// mutable index so a crash can be repaired by replay instead of trusted
+		// database state.
+		if _, err := r.events.AppendEvents(ctx, projectionEvents...); err != nil {
+			return result, err
+		}
 	}
 	for _, record := range memories {
 		if err := r.projections.PutMemory(ctx, record); err != nil {
 			return result, err
 		}
 	}
+	initiativeIDs, err := r.recordDreamInitiatives(ctx, output, batch, request.InstanceID)
+	if err != nil {
+		return result, err
+	}
+	result.InitiativeIDs = initiativeIDs
+	relationshipIDs, err := r.recordDreamRelationships(ctx, output, batch, request.InstanceID)
+	if err != nil {
+		return result, err
+	}
+	result.RelationshipIDs = relationshipIDs
 	diaryID, whisperID, err := r.appendDreamArtifacts(ctx, contract, output, until)
 	if err != nil {
 		return result, err
@@ -214,18 +315,151 @@ type dreamOutput struct {
 		Confidence     float64  `json:"confidence"`
 		Uncertain      bool     `json:"uncertain"`
 	} `json:"memories"`
+	Initiatives []struct {
+		Text           string   `json:"text"`
+		SourceEventIDs []string `json:"source_event_ids"`
+	} `json:"initiatives"`
+	Relationships []struct {
+		PersonID             string   `json:"person_id"`
+		Tier                 string   `json:"tier"`
+		Relationship         string   `json:"relationship"`
+		Boundaries           string   `json:"boundaries"`
+		Summary              string   `json:"summary"`
+		SourceEventIDs       []string `json:"source_event_ids"`
+		Certainty            string   `json:"certainty"`
+		ConfirmationQuestion string   `json:"confirmation_question"`
+	} `json:"relationships"`
 	Diary   string `json:"diary"`
 	Whisper string `json:"whisper"`
 }
 
-func dreamMessages(events []store.SourceEvent) []brain.Message {
+// runDreamJobs keeps consolidation, social/self reflection and first-person
+// artifact writing as separate bounded jobs. They share one batch high-watermark
+// and receipt, but no single prompt is allowed to own every kind of output.
+func (r *DreamRunner) runDreamJobs(ctx context.Context, batch []store.SourceEvent, corrID string) (dreamOutput, int64, error) {
+	var merged dreamOutput
+	var cost int64
+	jobs := []struct {
+		name     string
+		messages func([]store.SourceEvent) []brain.Message
+		merge    func(dreamOutput)
+	}{
+		{name: "consolidator", messages: dreamMemoryMessages, merge: func(out dreamOutput) { merged.Memories = out.Memories }},
+		{name: "reflection", messages: dreamReflectionMessages, merge: func(out dreamOutput) { merged.Initiatives = out.Initiatives; merged.Relationships = out.Relationships }},
+		{name: "artifacts", messages: dreamArtifactMessages, merge: func(out dreamOutput) { merged.Diary = out.Diary; merged.Whisper = out.Whisper }},
+	}
+	for _, job := range jobs {
+		response, err := r.model.Chat(ctx, brain.ChatRequest{
+			Route: "dream", Messages: job.messages(batch),
+			Metadata: map[string]string{"phase": "dream", "job": job.name, "correlation_id": corrID},
+		})
+		if err != nil {
+			return dreamOutput{}, cost, err
+		}
+		cost += response.Usage.TotalTokens
+		output, err := parseDreamOutput(response.Message.Content)
+		if err != nil {
+			return dreamOutput{}, cost, fmt.Errorf("dream %s output: %w", job.name, err)
+		}
+		job.merge(output)
+	}
+	return merged, cost, nil
+}
+
+func dreamTimeText(at time.Time) string {
+	if at.IsZero() {
+		return "unknown"
+	}
+	return at.UTC().Format("2006-01-02 15:04:05 UTC")
+}
+
+func writeDreamTranscriptEvent(transcript *strings.Builder, event store.SourceEvent) {
+	precision := event.TimePrecision
+	if precision == "" {
+		precision = store.PrecisionUnknown
+	}
+	fmt.Fprintf(transcript, "[%s] occurred=%s recorded=%s precision=%s kind=%s role=%s speaker=%s: %s\n",
+		event.ID, dreamTimeText(event.OccurredAt), dreamTimeText(event.RecordedAt), precision, event.Kind, event.Role, dreamSpeakerLabel(event), event.Content)
+}
+
+func dreamMemoryMessages(events []store.SourceEvent) []brain.Message {
 	var transcript strings.Builder
 	for _, event := range events {
-		fmt.Fprintf(&transcript, "[%s] %s: %s\n", event.ID, event.Role, event.Content)
+		writeDreamTranscriptEvent(&transcript, event)
 	}
 	return []brain.Message{
-		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。只输出 JSON。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}"},
+		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。这个 consolidator job 只输出语义记忆 JSON，不写日记、关系或计划。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"initiatives\":[],\"relationships\":[],\"diary\":\"\",\"whisper\":\"\"}。没有证据就留空"},
 		{Role: brain.RoleUser, Content: transcript.String()},
+	}
+}
+
+func dreamReflectionMessages(events []store.SourceEvent) []brain.Message {
+	var transcript strings.Builder
+	for _, event := range events {
+		writeDreamTranscriptEvent(&transcript, event)
+	}
+	return []brain.Message{
+		{Role: brain.RoleSystem, Content: "你在理解一个数字人的经历中形成的自我意愿和社会关系。这个 reflection job 只输出 initiatives 和 relationships JSON。initiatives 只收她为自己想做、需要持续投入的事；不要收“帮你/提醒你/为你”这类对别人的承诺。relationships 只收她对某个人的关系理解；猜测必须用 speculative，证据冲突用 contested，不能无证据。格式：{\"memories\":[],\"initiatives\":[{\"text\":\"我想...\",\"source_event_ids\":[\"...\"}],\"relationships\":[{\"person_id\":\"...\",\"tier\":\"acquaintance\",\"relationship\":\"...\",\"summary\":\"...\",\"source_event_ids\":[\"...\"],\"certainty\":\"speculative|confirmed|contested\",\"confirmation_question\":\"...\"}],\"diary\":\"\",\"whisper\":\"\"}"},
+		{Role: brain.RoleUser, Content: transcript.String()},
+	}
+}
+
+func dreamArtifactMessages(events []store.SourceEvent) []brain.Message {
+	var transcript strings.Builder
+	for _, event := range events {
+		writeDreamTranscriptEvent(&transcript, event)
+	}
+	return []brain.Message{
+		{Role: brain.RoleSystem, Content: "你在为一个数字人写夜间整理后的第一人称 artifact。这个 artifact job 只输出 diary 和 whisper JSON。日记和内心话必须忠于 transcript，不得新增事实，不得暴露机械过程；日记写作时间是系统记录的当前时间，被叙述经历的时间以 transcript 的 occurred/precision 为准，二者不得混同。格式：{\"memories\":[],\"initiatives\":[],\"relationships\":[],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}"},
+		{Role: brain.RoleUser, Content: transcript.String()},
+	}
+}
+
+func (r *DreamRunner) recordDreamRelationships(ctx context.Context, output dreamOutput, batch []store.SourceEvent, instanceID string) ([]string, error) {
+	if r.assessor == nil || len(output.Relationships) == 0 {
+		return nil, nil
+	}
+	valid := map[string]bool{}
+	for _, event := range batch {
+		valid[event.ID] = true
+	}
+	ids := []string{}
+	for _, candidate := range output.Relationships {
+		refs := []string{}
+		for _, ref := range candidate.SourceEventIDs {
+			if valid[ref] {
+				refs = append(refs, ref)
+			}
+		}
+		if len(refs) == 0 || strings.TrimSpace(candidate.PersonID) == "" || strings.TrimSpace(candidate.Summary) == "" {
+			continue
+		}
+		assessment, err := r.assessor.Assess(ctx, DreamRelationshipInput{
+			InstanceID: instanceID, PersonID: candidate.PersonID, Tier: candidate.Tier, Relationship: candidate.Relationship,
+			Boundaries: candidate.Boundaries, Summary: candidate.Summary, SourceEventIDs: refs, Certainty: candidate.Certainty,
+			ConfirmationQuestion: candidate.ConfirmationQuestion, CreatedBy: "dream",
+		})
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, assessment.ID)
+	}
+	return ids, nil
+}
+
+func dreamSpeakerLabel(event store.SourceEvent) string {
+	switch event.Role {
+	case "assistant":
+		return "ME"
+	case "user":
+		if strings.TrimSpace(event.ActorID) != "" {
+			return "THEM(" + event.ActorID + ")"
+		}
+		return "THEM"
+	case "system":
+		return "SYSTEM"
+	default:
+		return strings.ToUpper(event.Role)
 	}
 }
 
@@ -310,6 +544,81 @@ func deriveDreamAudience(events []store.SourceEvent) (string, []string, string) 
 	return store.AudienceAgentPrivate, nil, ""
 }
 
+func (r *DreamRunner) recordDreamInitiatives(ctx context.Context, output dreamOutput, batch []store.SourceEvent, instanceID string) ([]string, error) {
+	if r.persona == nil || len(output.Initiatives) == 0 {
+		return nil, nil
+	}
+	byID := map[string]store.SourceEvent{}
+	for _, event := range batch {
+		byID[event.ID] = event
+	}
+	existingGoals, err := r.persona.Goals(ctx, persona.GoalQuery{InstanceID: instanceID, Limit: 200})
+	if err != nil {
+		return nil, err
+	}
+	existingByID := map[string]persona.Goal{}
+	existingByText := map[string]persona.Goal{}
+	for _, goal := range existingGoals {
+		existingByID[goal.ID] = goal
+		existingByText[strings.TrimSpace(goal.Text)] = goal
+	}
+	now := r.clock.Now()
+	created := []string{}
+	seenText := map[string]bool{}
+	for _, candidate := range output.Initiatives {
+		text := persona.NormalizeSelfInitiativeText(candidate.Text)
+		refs := uniqueStrings(candidate.SourceEventIDs)
+		if text == "" || len(refs) == 0 || seenText[text] {
+			continue
+		}
+		valid := true
+		for _, ref := range refs {
+			if _, ok := byID[ref]; !ok {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			continue
+		}
+		id := persona.SelfInitiativeGoalID(strings.Join(refs, ","), text)
+		// Exact-ID replay is idempotent. Semantic-text dedupe also prevents a
+		// cancelled or completed project from being resurrected merely because a
+		// later dream cites another supporting event for the same desire.
+		if _, found := existingByID[id]; found {
+			continue
+		}
+		if _, found := existingByText[text]; found {
+			continue
+		}
+		kind := "self_project"
+		targetPersonID := ""
+		if persona.IsSocialOutreachText(text) {
+			if source, ok := byID[refs[0]]; ok {
+				targetPersonID = strings.TrimSpace(source.PeerID)
+				if targetPersonID == "" && source.ActorID != "" && source.ActorID != "littly" {
+					targetPersonID = source.ActorID
+				}
+				if targetPersonID != "" {
+					kind = "social_outreach"
+				}
+			}
+		}
+		goal := persona.Goal{
+			ID: id, InstanceID: instanceID, Text: text, Kind: kind, Status: persona.GoalOpen,
+			SourceEventID: refs[0], TargetPersonID: targetPersonID, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := r.persona.PutGoal(ctx, goal); err != nil {
+			return nil, err
+		}
+		existingByID[id] = goal
+		existingByText[text] = goal
+		seenText[text] = true
+		created = append(created, id)
+	}
+	return created, nil
+}
+
 func (r *DreamRunner) appendDreamArtifacts(ctx context.Context, contract store.WorkContract, output dreamOutput, until int64) (string, string, error) {
 	now := r.clock.Now()
 	diaryID, whisperID := "", ""
@@ -325,8 +634,28 @@ func (r *DreamRunner) appendDreamArtifacts(ctx context.Context, contract store.W
 	if len(events) == 0 {
 		return "", "", nil
 	}
-	_, err := r.events.AppendEvents(ctx, events...)
-	return diaryID, whisperID, err
+	pending := []store.SourceEvent{}
+	for _, event := range events {
+		existing, found, err := r.events.CurrentEvent(ctx, event.ID)
+		if err != nil {
+			return "", "", err
+		}
+		if found {
+			if existing.LifecycleStatus == "" && existing.Kind == event.Kind && existing.Content == event.Content {
+				// A retry after a crash between projection and receipt writes is a
+				// replay of the same deterministic artifact, not a new observation.
+				continue
+			}
+			return "", "", fmt.Errorf("dream artifact %q already exists with different content", event.ID)
+		}
+		pending = append(pending, event)
+	}
+	if len(pending) > 0 {
+		if _, err := r.events.AppendEvents(ctx, pending...); err != nil {
+			return "", "", err
+		}
+	}
+	return diaryID, whisperID, nil
 }
 
 func dreamArtifactEvent(id string, contract store.WorkContract, kind, content string, now time.Time, until int64) store.SourceEvent {

@@ -35,3 +35,24 @@ func TestEnsureCorrelationID(t *testing.T) {
 		t.Fatalf("context correlation id = %q, want %q", CorrelationID(ctx2), first)
 	}
 }
+
+func TestLocationClockConvertsInstantsAcrossDST(t *testing.T) {
+	base := NewVirtualClock(time.Date(2026, 3, 8, 6, 30, 0, 0, time.UTC))
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skipf("tzdata unavailable: %v", err)
+	}
+	clock := NewLocationClock(base, loc)
+	before := clock.Now()
+	if before.Hour() != 1 || before.Format("MST") != "EST" {
+		t.Fatalf("pre-DST conversion wrong: %s %s", before, before.Format("MST"))
+	}
+	base.Set(time.Date(2026, 3, 8, 7, 30, 0, 0, time.UTC))
+	after := clock.Now()
+	if after.Hour() != 3 || after.Format("MST") != "EDT" {
+		t.Fatalf("post-DST conversion wrong: %s %s", after, after.Format("MST"))
+	}
+	if !before.Add(time.Hour).Equal(after) {
+		t.Fatalf("timezone conversion changed the instant: before=%s after=%s", before, after)
+	}
+}

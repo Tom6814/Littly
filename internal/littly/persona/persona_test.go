@@ -100,6 +100,9 @@ func TestExtractCommitmentsIsConservative(t *testing.T) {
 	if got := ExtractCommitments("你明天要加油", now); len(got) != 0 {
 		t.Fatalf("user obligation became her commitment: %+v", got)
 	}
+	if got := ExtractCommitments("我会记住的", now); len(got) != 0 {
+		t.Fatalf("bare acknowledgement became actionable commitment: %+v", got)
+	}
 }
 
 func TestNowServiceAppliesPatchAtomicallyWithInjectedClock(t *testing.T) {
@@ -121,5 +124,35 @@ func TestNowServiceAppliesPatchAtomicallyWithInjectedClock(t *testing.T) {
 	}
 	if !strings.Contains(rendered, doing) {
 		t.Fatalf("render does not include update: %q", rendered)
+	}
+}
+
+func TestWorkspaceItemsSeparateNotesDraftsAndSkills(t *testing.T) {
+	store := openPersonaStore(t)
+	now := time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)
+	for _, item := range []WorkspaceItem{
+		{ID: "n1", InstanceID: "littly", Kind: WorkspaceNote, Title: "草稿", Body: "想给 owner 写一段话", CreatedAt: now, UpdatedAt: now},
+		{ID: "s1", InstanceID: "littly", Kind: WorkspaceSkill, Title: "提醒", Body: "先确认时间和对象，再给温和提醒", CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := store.PutWorkspaceItem(context.Background(), item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := store.WorkspaceItems(context.Background(), WorkspaceQuery{InstanceID: "littly", Text: "提醒"})
+	if err != nil || len(items) != 1 || items[0].Kind != WorkspaceSkill {
+		t.Fatalf("workspace query wrong: %+v err=%v", items, err)
+	}
+	if err := store.PutWorkspaceItem(context.Background(), WorkspaceItem{ID: "bad", InstanceID: "littly", Kind: "memory", Title: "x", Body: "x", CreatedAt: now, UpdatedAt: now}); err == nil {
+		t.Fatal("workspace accepted memory kind")
+	}
+}
+
+func TestExtractSelfInitiativesSeparatesHerProjectsFromServicePromises(t *testing.T) {
+	items := ExtractSelfInitiatives("我想整理自己的读书笔记。我想帮你整理书架。我打算开始研究影像生成！今天天气不错。")
+	if len(items) != 2 {
+		t.Fatalf("initiatives=%+v", items)
+	}
+	if items[0].Text != "我想整理自己的读书笔记" || items[1].Text != "我打算开始研究影像生成" {
+		t.Fatalf("initiative text wrong: %+v", items)
 	}
 }

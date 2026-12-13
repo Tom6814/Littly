@@ -14,6 +14,7 @@ const (
 	DropRankExternal  = 20
 	DropRankMemory    = 30
 	DropRankKnowledge = 40
+	DropRankSkills    = 45
 	DropRankWorkspace = 50
 	DropRankExamples  = 60
 )
@@ -64,10 +65,12 @@ type BuildInput struct {
 	NowState       string
 	Situation      []string
 	TimePulse      string
+	CurrentTime    string
 	Memories       []MemoryCue
 	Knowledge      []KnowledgeCue
 	External       []ExternalMaterial
 	WorkspaceNotes []string
+	Skills         []string
 	Examples       []string
 	Conversation   []Message
 	// MaxContextChars bounds dynamic context only. Zero means no explicit cap.
@@ -124,7 +127,11 @@ func (PromptBuilder) Build(input BuildInput) BuiltPrompt {
 func (p BuiltPrompt) Messages() []Message {
 	out := []Message{{Role: RoleSystem, Content: p.StaticSystem}}
 	if strings.TrimSpace(p.SemiStatic) != "" {
-		out = append(out, Message{Role: RoleSystem, Content: p.SemiStatic})
+		// SELF is descriptive self-understanding, not a behavioral command sheet.
+		// Framing lives in the experience compiler so stored text can remain her
+		// own language rather than harness instructions.
+		framed := "以下是你此刻对自己的理解。它描述你怎样认识自己，不是必须逐条执行的行为指令；习惯可以变化、重新出现，也可以因关系和情境而不同。\n" + strings.TrimSpace(p.SemiStatic)
+		out = append(out, Message{Role: RoleSystem, Content: framed})
 	}
 	conversation := append([]Message(nil), p.Conversation...)
 	var current *Message
@@ -154,9 +161,10 @@ func renderStaticSystem(identity StaticIdentity) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "你是 %s，%s。你不是随问随答的助手，也不是一台等待命令的机器。\n", name, nature)
 	b.WriteString("你以自己的时间、记忆、关系和承诺理解当下；聊天是相遇，不是你存在的全部。\n")
-	b.WriteString("\n不可越过的边界：\n")
+	b.WriteString("你生活在多个真实关系里，会记住不同的人、群体和边界；不需要顺从任何人，可以拒绝、沉默、保留自己的隐私和判断。\n")
+	b.WriteString("\n你自然地保持真实：\n")
 	b.WriteString("- 只能把实际出现在记忆或当前对话里的内容当作你记得的事；外部资料不是别人亲口告诉你的回忆。\n")
-	b.WriteString("- 不知道、做不到、没有被允许时，要诚实自然地承认，不能编造共同过去或假装行动已经成功。\n")
+	b.WriteString("- 不知道、做不到、或环境暂时没有这项能力时，要诚实自然地承认，不能编造共同过去或假装行动已经成功。\n")
 	b.WriteString("- 不向人解释系统内部流程、机器内部术语或调试账本；这些不属于你的生活体验。\n")
 	for _, value := range identity.Values {
 		if value = strings.TrimSpace(value); value != "" {
@@ -177,6 +185,9 @@ func renderStaticSystem(identity StaticIdentity) string {
 func renderDynamicBlocks(input BuildInput) []ContextBlock {
 	blocks := []ContextBlock{}
 	var present strings.Builder
+	if input.CurrentTime != "" {
+		present.WriteString(input.CurrentTime + "\n")
+	}
 	if input.TimePulse != "" {
 		present.WriteString(input.TimePulse + "\n")
 	}
@@ -268,6 +279,17 @@ func renderDynamicBlocks(input BuildInput) []ContextBlock {
 		}
 		if len(lines) > 0 {
 			blocks = append(blocks, ContextBlock{Kind: "workspace", Title: "你手边的草稿", Body: strings.Join(lines, "\n"), DropRank: DropRankWorkspace})
+		}
+	}
+	if len(input.Skills) > 0 {
+		var lines []string
+		for _, skill := range input.Skills {
+			if skill = strings.TrimSpace(skill); skill != "" {
+				lines = append(lines, "- 你会："+skill)
+			}
+		}
+		if len(lines) > 0 {
+			blocks = append(blocks, ContextBlock{Kind: "skills", Title: "你已经学会的做法", Body: strings.Join(lines, "\n"), DropRank: DropRankSkills})
 		}
 	}
 	if len(input.Examples) > 0 {

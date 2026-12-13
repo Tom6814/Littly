@@ -21,6 +21,9 @@ type Viewer struct {
 	PeopleID       string
 	ConversationID string
 	Internal       bool
+	// AliasIDs are verified external pseudo-identities already proven to belong
+	// to PeopleID. Unverified channel ids must never be inserted here.
+	AliasIDs []string
 }
 
 // AudienceVisible enforces the fail-closed audience boundary (SPEC §5). It is
@@ -37,12 +40,17 @@ func audienceVisible(scope string, peopleIDs []string, conversationID string, vi
 	case store.AudienceAgentPublic:
 		return true
 	case store.AudienceDyadPrivate:
-		if viewer.PeopleID == "" {
+		if viewer.PeopleID == "" && len(viewer.AliasIDs) == 0 {
 			return false
 		}
 		for _, id := range peopleIDs {
 			if id == viewer.PeopleID {
 				return true
+			}
+			for _, alias := range viewer.AliasIDs {
+				if id == alias {
+					return true
+				}
 			}
 		}
 		return false
@@ -75,6 +83,8 @@ type RecallItem struct {
 	TurnID         string
 	Text           string
 	OccurredAt     time.Time
+	OccurredAtEnd  time.Time
+	TimePrecision  string
 	AudienceScope  string
 	Score          float64
 	Uncertain      bool
@@ -132,6 +142,7 @@ func (r *LexicalRecaller) Recall(ctx context.Context, query RecallQuery) ([]Reca
 			TurnID:        event.TurnID,
 			Text:          event.Content,
 			OccurredAt:    event.OccurredAt,
+			TimePrecision: event.TimePrecision,
 			AudienceScope: event.AudienceScope,
 			Score:         score,
 		})

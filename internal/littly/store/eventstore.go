@@ -212,7 +212,12 @@ func validateSourceEvent(ev SourceEvent) error {
 	if ev.RecordedAt.IsZero() {
 		return fmt.Errorf("source event %q recorded_at is required", ev.ID)
 	}
-	if ev.OccurredAt.IsZero() && ev.TimePrecision != "unknown" {
+	switch ev.TimePrecision {
+	case PrecisionExact, PrecisionMinute, PrecisionHour, PrecisionDay, PrecisionUnknown:
+	default:
+		return fmt.Errorf("source event %q time precision %q is invalid", ev.ID, ev.TimePrecision)
+	}
+	if ev.OccurredAt.IsZero() && ev.TimePrecision != PrecisionUnknown {
 		return fmt.Errorf("source event %q occurred_at is required unless time precision is unknown", ev.ID)
 	}
 	return nil

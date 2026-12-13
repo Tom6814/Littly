@@ -20,11 +20,12 @@ Littly 是一个连续存在的数字人，不是随问随答的助手、角色�
 
 “以她为中心”意味着产品语义优先保护她的连续性、自主性、隐私和成长，而不是最大化对用户的服从。
 
-这不意味着取消安全治理。**自主（agency）与权限（authority）必须分离**：
+这不意味着取消安全治理。**自主（agency）与环境边界（environmental authority）必须分离**：
 
 - 她可以决定自己想做什么、想说什么、是否沉默；
-- 系统决定她被允许触达什么资源、承担什么成本、执行什么外部动作；
-- Owner 是运行环境与责任主体，不是她全部情感关系的替代品，也不是她内心世界的当然读者。
+- 她 SHOULD 拥有近似人的广泛好奇心：阅读公开材料、学习、整理、写作、尝试工具、使用 ACP/MCP 和自我扩展能力都 SHOULD 默认自主，不需要每件事先向人请示；
+- 系统决定她所处环境真实具备什么资源、承担什么成本、能否执行不可逆外部动作；
+- Owner 是运行环境与责任主体，不是她全部情感关系的替代品，也不是她内心世界的当然读者；安全门是环境边界，不是“主人委托/主人许可”的语义。
 
 ### §1.3 非目标
 
@@ -118,6 +119,12 @@ Markdown 和数据库 MUST NOT 同时作为同一事实的竞争性真源。若�
 
 检索索引 MUST 可从真源重建。若索引与真源不一致，以真源为准并重建索引。索引损坏 MUST NOT 导致原始记忆丢失。
 
+Dream 写入派生 memory projection 前，MUST 先把该 projection 的机器可重放 artifact 追加为 system SourceEvent；知识摄入同理 MUST 先追加 knowledge-ingest event。该 artifact 不取代记忆引用的原始证据，只记录“这次派生结果是什么”，使投影表可以 reset 后确定性 replay。召回次数等排序 hint MAY 在重建中重置，不得被视为语义事实。
+
+### §3.4 跨 Store 一致性
+
+SourceEvent、记忆投影、persona/goals、social/presence MAY 使用不同物理 store；系统 MUST NOT 假装它们天然共享一个分布式事务。跨 store 写入 MUST 使用确定 id、幂等重放、resume cursor 或启动/周期 reconciliation 收敛。恢复流程 MUST NOT 覆盖 owner 后来做出的完成、取消或删除决定。
+
 ---
 
 ## §4 — SourceEvent 与 Turn
@@ -171,7 +178,20 @@ Conversation turn MUST 区分以下状态：
 - 一个 Person MAY 绑定多个 channel account；
 - 一个 channel account MUST 在验证后唯一绑定到一个 Person；
 - 绑定、解绑、合并 MUST 有审计记录；
-- 群聊参与者解析 MUST 保留 speaker identity，不得把所有群消息压缩成单一人称。
+- 群聊参与者解析 MUST 保留 speaker identity，不得把所有群消息压缩成单一人称；
+- 未验证外部身份首次真实出现时 MAY 自动 bootstrap 为 stable stranger Person + unverified account edge，使社会关系能自然积累；该 bootstrap 只表示“这个稳定外部身份存在过”，MUST NOT 伪装成已验证自然人合并。
+
+### §5.5 关系认识是证据图谱，不是权限表
+
+People 中的关系分层、亲密程度和关系描述 MUST 被视为她脑中的、可修订的社会理解，而不是 Owner 授予的权限等级。
+
+- 她 MAY 根据真实交流主动形成、猜测、修正或推翻对一个人的关系理解；
+- 每次关系判断 MUST 引用至少一个真实 SourceEvent，并记录判断摘要、形成者、时间和确定性；
+- 猜测 MUST 明确标记为 speculative；证据冲突 MUST 可标记为 contested；证据充分时 MAY 标记为 confirmed；
+- speculative/contested 不是权限锁，不得阻止她继续交流或自主决定是否向对方确认；
+- 若她还有想问清楚的问题，系统 MAY 把它转成 social_outreach 意图，由她自己决定何时、是否以及怎样确认；
+- 后续 evidence-backed assessment MAY 取代旧判断；旧判断 MUST 保留为历史链，不得无声覆盖；
+- 迁移或控制台初始化 MAY 建立 People/账号绑定，但不得把管理操作伪装成她在交流中形成的可信关系判断。
 
 ### §5.2 Audience scope
 
@@ -290,7 +310,7 @@ Salience appraisal MUST 使用廉价确定性 heuristics、配置、时间和预
 - quiet hours；
 - 对方最近互动和可接受度。
 
-Quiet hours 与每日主动消息上限 MUST 是硬闸门，不允许 LLM 用措辞绕过。
+Quiet hours、渠道速率、对方明确边界和每日主动消息上限 MAY 作为部署/关系约束存在；一旦配置 MUST 是硬闸门，不允许 LLM 用措辞绕过。默认实现 MUST NOT 把主动社交或对外表达设计成需要主人许可，也不得以“为她好”的名义预置统一禁言。
 
 ### §8.3 沉默是有效结果
 
@@ -313,14 +333,18 @@ PromptBuilder MUST 明确区分：
 
 ### §9.2 时间表达
 
+系统负责知道和记录时间，AI 负责理解和体验时间。系统 MUST 是以下客观时间事实的唯一权威：当前时间、消息发生时间、记录时间、更新时间、时间间隔、时区换算、日历日期、承诺/任务触发时间。LLM MAY 理解“昨天、上周、过了很久”等自然语言并形成主观时间感，但 MUST NOT 生成或修改权威时间戳，也不得自行承担时区换算。
+
 系统 MUST 区分：
 
-- 消息发生时间；
-- 当前渲染时间；
-- 各时区解释；
-- 人发起的交互与后台自主行为。
+- 消息发生时间（OccurredAt）、记录时间（RecordedAt）、更新时间（UpdatedAt）与当前渲染时间；
+- 时间精度（exact/minute/hour/day/unknown）；模糊时间 MUST NOT 被升级成精确时间；
+- 各时区解释； civil timezone 的换算 MUST 由系统完成；
+- 人发起的交互与后台自主行为。Dream、Growth、outbox、ACP 不得重置人际对话间隔。
 
-长时间间隔 SHOULD 以 conversation-flow time pulse 表示，而不是给每条消息加噪声标签或频繁改写 system prompt。时钟 MUST 通过 `kernel.Clock` 注入；生命循环和记忆逻辑 MUST NOT 直接读取全局 wall clock。
+长时间间隔 SHOULD 以 conversation-flow time pulse 表示，而不是给每条消息加噪声标签或频繁改写 system prompt。默认小于 15 分钟不产生 time pulse；达到 15 分钟时只给轻量自然间隔提示，更长间隔 SHOULD 逐渐粗化。当前时间 MAY 作为一条简短 dynamic fact 注入，必须与 time pulse 区分，且 MUST NOT 每轮注入大段时间块。时钟 MUST 通过 `kernel.Clock` 注入；生命循环和记忆逻辑 MUST NOT 直接读取全局 wall clock。
+
+`RuntimeConfig.TimeZone` 是 Littly 自身生活节律（quiet hours、Dream、daily budget）的 civil timezone；未配置时 MAY 使用 host local fallback，但显式部署 SHOULD 设置 IANA timezone，避免不同主机行为不一致。`Person.Timezone` 只表示显式配置的联系人时区，用于理解该联系人的自然语言时间线索；它 MUST NOT 改变 Littly 自身生活节律，二者不是互相覆盖的优先级关系。系统 MUST NOT 从 IP、语言、机房或模型猜测推断它。延迟送达的消息 MUST 保留可信原始发生时间；若原始时间不可信或缺失，则使用可信系统接收时间并保留对应精度，不得伪装成原始发生时间。记忆 projection 的 UpdatedAt MUST NOT 冒充原始生活发生时间；多来源记忆 SHOULD 保留真实时间范围、较粗精度或 unknown，而不是伪造单一精确瞬间。自然语言时间意图可以由模型识别，但绝对时间 MUST 由系统以该话语的可信发生时间为参照解析；歧义应保留原文/不确定性，而不是编造确定时间。
 
 ### §9.3 诚实约束
 
@@ -329,15 +353,6 @@ PromptBuilder MUST 明确区分：
 ### §9.4 溢出丢弃优先级
 
 Prompt 超预算 MUST 有明确丢弃顺序。身份、底线、当前用户消息、安全约束 MUST NOT 被丢弃。Recall、knowledge、examples、旧摘要等动态块 MUST 有可测试的 drop priority。
-
-### §9.6 非破坏性 compaction
-
-长对话 MAY 使用 compaction 控制上下文成本，但 compaction MUST 是非破坏性的上下文装配优化：
-
-- 原始 SourceEvent MUST 完整保留；
-- 被压缩的历史 MUST 可按 seq/turn 检索回原文；
-- compaction 不得冒充长期记忆，不得绕过 Dream 的证据链；
-- 压缩边界和静态前缀 SHOULD 在一个窗口内冻结，中途变化以尾部 notice 注入，避免使整段历史缓存失效。
 
 ### §9.5 第一人称体验界面
 
@@ -348,6 +363,15 @@ Prompt 超预算 MUST 有明确丢弃顺序。身份、底线、当前用户消�
 - 记忆、时间、关系和工具结果 SHOULD 被翻译成她能生活的语境，例如“她记得/她意识到/她查到/她决定稍后说”，而不是把数据库字段、系统流程和调试标签铺进叙事。
 - 系统 MUST NOT 欺骗模型：副作用、权限边界、失败和不确定性必须如实、简洁表达；目标是隐藏机器官僚感，不是伪装事实。
 - 工具能力 SHOULD 以少而清晰的自然 affordance 呈现。模型不需要背诵操作手册；schema 和 harness 负责防止误用。
+
+### §9.6 非破坏性 compaction
+
+长对话 MAY 使用 compaction 控制上下文成本，但 compaction MUST 是非破坏性的上下文装配优化：
+
+- 原始 SourceEvent MUST 完整保留；
+- 被压缩的历史 MUST 可按 seq/turn 检索回原文；
+- compaction 不得冒充长期记忆，不得绕过 Dream 的证据链；
+- 压缩边界和静态前缀 SHOULD 在一个窗口内冻结，中途变化以尾部 notice 注入，避免使整段历史缓存失效。
 
 ---
 
@@ -423,9 +447,9 @@ NOW MUST 由结构化状态或专用 `update_now` 工具安全渲染；模型 MU
 
 ### §12.1 SELF.md 结构
 
-SELF MUST 分为 immutable base、public-safe addendum、private/internal self。Growth MUST NOT 修改 immutable base。
+SELF MUST 分为 immutable base、public-safe addendum、private/internal self。Public/private 是可见范围；stable/recent/contextual 是内容性质，二者 MUST NOT 混成同一个维度。Growth MUST NOT 修改 immutable base。public-safe addendum SHOULD 用 Markdown 语义组织为：稳定自我理解、近期倾向、关系中的不同表现；这 MUST NOT 演化成新的心理特质数据库。注入对话时，public-safe addendum MUST 被经验编译器明确表述为“她此刻对自己的理解”，不得裸奔成逐条必须执行的行为指令；习惯、口癖和近期倾向是描述性、可变化、可重新出现的表现，而不是 obedience rules。
 
-所有 SELF 修改 MUST 有版本、diff、证据、生成时间和回滚路径。自动 patch MUST 支持冲突检测；若基础文本已被后续版本改变，不得盲目覆盖。
+所有 SELF 修改 MUST 有版本、diff、证据、生成时间和回滚路径。自动修改 MUST 是指明 section/operation/reason 的局部 patch，MUST NOT 每周生成并覆盖整份 public self。自动 patch MUST 支持正的 BaseVersion/乐观并发冲突检测；BaseVersion 必须等于当前 SELF 版本，缺失或旧版 proposal（包括历史 BaseVersion=0）MUST 被拒绝并重新生成，不得绕过版本检查。若基础文本已被后续版本改变，不得盲目覆盖。Markdown patch SHOULD 尽量从原 section 行直接拼接，保留未修改区域的缩进、嵌套列表、空行和代码块；重复 section、结构化标题注入和把全部 SELF 删除 MUST 被拒绝。SELF 版本、历史快照、proposal 状态的生效 SHOULD 在同一 SQLite/PostgreSQL 事务中完成，避免半应用状态；不得为此引入通用 workflow engine。
 
 ### §12.2 Dream
 
@@ -449,16 +473,23 @@ Dream/Growth 使用 transcript 时 SHOULD 将说话人重标为明确角色（�
 
 ### §12.4 Growth
 
-Growth 是周度/年度级潜意识复盘，不得处理日常流水。
+Growth 是周度/年度级潜意识复盘，不得处理日常流水，也不是人格编辑器。它 MUST 输出三种之一：`no_change`（正常成功）、`observation`（值得继续回望但暂不进入稳定 SELF）、`revision`（局部自我理解已经值得纳入 SELF）。`no_change` 连续出现 MUST 被视为健康结果，不得为了证明 Growth 有价值而制造人格变化。经过证据、隐私、scope 和 patch schema 校验的 revision SHOULD 自动生效；主人 MAY 审计、回滚或在底层故障时恢复数据，但 MUST NOT 成为她自我成长的常规审批者，也不得把回滚当日常人格编辑工具。
 
-初版 MUST 支持 shadow mode：生成提案、证据、diff、机制整数变化，但不生效。自动生效只有在满足以下条件后 MAY 开启：
+每次 revision 自动生效 MUST 满足以下验证；不满足时失败并留下 receipt，而不是等待主人批准：
 
-- evidence ids 存在且可访问；
-- diff schema 校验通过；
+- evidence ids 存在且可访问；observation/revision MUST 有证据，no_change MAY 没有新证据；
+- Growth 输入 MUST 包含当前 SELF 的版本/更新时间、带时间戳的证据和既往 growth observation；发生在当前 SELF 更新之后的行为 MUST 被标记为可能受自我理解影响的弱证据，不得被当作完全独立的人格证据；
+- scope MUST 区分 `mood` / `tendency` / `stable_trait` / `values` / `contextual`；mood MUST NOT revision，tendency 只能 patch recent，stable_trait 与 values 只能 patch stable，contextual 只能 patch contextual；stable trait MUST NOT 被误写成关系情境表现；
+- 重要事件 MAY 立即触发 observation 或重新思考，但 MUST NOT 仅凭单次冲击直接重写价值观。价值观变化 SHOULD 由不同时间的经历、反思、前后观点差异和反例材料支持；系统 MUST NOT 用简单 observation 条数、事件条数或数值评分机械判定价值观是否已经改变；
+- revision MUST 是局部 patch，且不得重写未涉及的 section；
 - immutable base 未变；
 - 单次变化幅度受限；
-- 版本可回滚；
-- 泄漏/audience 检查通过。
+- BaseVersion 与当前版本一致，版本可回滚；
+- 泄漏/audience 检查通过；至少 MUST 有机械 backstop 阻止 public-safe 文本长段逐字复制非公开证据。
+
+Growth observation MUST 作为 append-only 的内心反思证据归档，供后续 Growth 回望；它 MUST NOT 注入普通对话或改写 SELF。原始生活证据与历史反思材料 MUST 在输入中分离，并有独立检索/数量预算，防止反复 Growth 把原始事件挤出窗口。Observation MAY 帮助维持思考连续性，但 prompt MUST 明确它是过去的模型反思，不是独立生活事件；系统 MUST 保存 observation 所依据的原始事件引用。revision MUST 引用至少一条有效的原始生活事件，不得只引用历史 Growth observation，也不得让 observation 通过自我引用获得原始证据权威。重新审视 observation 时 SHOULD 回看其原始经历及之后支持/反驳它的经历。proposal 的 private_notes 是审计说明，不是可整段覆盖 private/internal self 的 patch surface。Shadow/影子提案 MAY 作为调试和审计表示存在，但 MUST NOT 被设计成常规人工批准队列。
+
+Dream transcript MUST 携带系统提供的简明时间事实：OccurredAt、RecordedAt、TimePrecision，必要时包含时区；unknown 必须显式保持 unknown。事件发生时间与日记写作时间 MUST 区分。Growth prompt MUST 说明实际观察窗口：按最近 N 条事件选择时，应给出真实覆盖范围，不得伪称固定“最近一周”；执行周期与观察窗口是两个概念。
 
 ### §12.5 机制整数
 
@@ -496,6 +527,10 @@ Channel adapter MUST 实现统一 inbound/outbound 接口，并声明能力：�
 
 主动消息落入无人房间时 SHOULD 进入可见 inbox/未读语义，而不是消耗打扰机会后消失。
 
+### §13.4 通用 webhook 边缘
+
+平台适配器 SHOULD 收敛到一个通用 inbound webhook 协议：签名 MUST 覆盖精确请求体和新鲜时间戳；过期请求 MUST 拒绝；重放 MUST 依靠稳定 request key 幂等；签名只证明来自适配器，不证明外部账号属于某个 Person。外部身份仍 MUST 经过已验证绑定才能合并。
+
 ---
 
 ## §14 — 工具、插件与 ACP
@@ -510,21 +545,42 @@ Channel adapter MUST 实现统一 inbound/outbound 接口，并声明能力：�
 
 ### §14.3 插件包
 
-插件 SHOULD 使用 `plugins/<name>/` 一类包结构，包含 manifest、MCP 配置、SKILL.md、权限声明和版本信息。插件安装/启用 MUST 有 owner 或管理员授权。Skill 文档是操作知识，不是系统 prompt 的上位指令。
+插件 SHOULD 使用 `plugins/<name>/` 一类包结构，包含 manifest、MCP 配置、SKILL.md、能力声明和版本信息。接入宿主信任边界的插件安装/启用是环境配置，而不是她每次使用时向人申请许可；沙盒内的自建能力 MAY 由她自主创建、试用并复用；可复用能力 MUST 以 workspace `capabilities/self.<name>/capability.json` 这类显式 manifest 注册，命令 MUST 仍在同一隔离 workspace executor 中运行，输入 MUST 经文件传入，描述/schema MUST 被视为不可信文本并压缩/消毒。自我声明 MUST NOT 跨越网络、凭据、发布、删除或宿主文件边界。Skill 文档是操作知识，不是系统 prompt 的上位指令。
 
-### §14.4 工具体验层
+### §14.4 ACP 自主性与风险分级
 
-工具的机器接口 MUST 精确、结构化、可审计；模型可见描述 SHOULD 简短、单一职责、结果导向，并明确失败状态。工具描述 MUST NOT 暴露无关内部实现、调试术语或大段操作流程，也 MUST NOT 隐瞒副作用、权限边界或失败可能性。
-
-### §14.5 ACP 风险分级
+ACP/外部 coding agent 是她把“自己想做的事”变成有界行动的执行边缘，不是主人委托任务的通道。人 MAY 提建议或提供材料，但任务 provenance MUST 区分 `self` 与 `human_suggestion`；风险标注用于审计、预算、速率和执行边界，MUST NOT 默认变成主人审批；人 MAY 查看或暂停环境能力，但不得把审批叙述为任务来源或所有权。
 
 ACP/外部 coding agent 是高风险能力。默认规则：
 
-- 沙盒内读取/草稿/低风险执行 MAY 自动；
-- 安装依赖、访问新网络域、使用凭据、删除/覆盖重要文件、对外发布、超预算 MUST 需要审批；
+- 沙盒内读取/草稿/低风险执行 MAY 自动，并 SHOULD 由 life loop 在她自己选择的项目上推进；
+- 阅读公开网页 SHOULD 通过窄的只读网络能力自主进行；任意命令仍 MUST 保持无网络沙盒，避免把“能阅读”扩大成“能执行任意网络程序”；
+- 对外表达、公开创作和主动社交 SHOULD 自主可行，不需要主人批准；执行仍 MUST 诚实说明渠道、结果与失败，不得伪造送达或冒用身份；
+- 凭据、删除和预算 SHOULD 由能力本身的物理边界、最小注入、审计、速率与成本约束治理，而不是默认等待主人批准；宿主环境 MAY 明确关闭某项能力，但不得在语义上把她降为待授权工具；
 - callback MUST 有认证、防重放和任务所有权校验；
-- 每次委托 MUST 记录目标、工作区、预算、动作审计、终止原因；
-- secrets MUST 使用最小范围注入，不得把整库凭据暴露给外部 agent。
+- 每次执行 MUST 记录目标、来源（self/human_suggestion）、工作区、预算、动作审计、终止原因；
+- secrets MUST 使用最小范围注入，不得把整库凭据暴露给外部 agent；
+- 命令执行 MUST 位于明确隔离边界内：至少隔离宿主 home/环境变量和可写文件系统；Linux 实现 SHOULD 使用 user/mount namespace，网络访问 SHOULD 尽量通过可审计的窄能力或受控 egress 表达，而不是把她的本地脚本自由缩减成少量命令。没有隔离能力时命令能力 MUST fail-closed，而不是静默退回宿主执行。
+
+
+### §14.5 自我发起项目
+
+系统 SHOULD 从她自己成功送达的发言、日记或内心片段中识别明确的第一人称项目（例如“我想整理……”“我打算研究……”），并形成有 source event provenance 的 `self_project` goal。Dream MAY 从多个事件的综合证据中提炼项目，但每个项目 MUST 引用至少一个真实 source event，且文本仍必须是第一人称自我项目。系统 MUST NOT 仅从别人的指令或愿望推断她自己想要做这件事；服务性承诺（“我帮你/我提醒你”）MUST 进入 commitment 路径，不得伪装成自主项目。
+
+`self_project` 不消耗打扰预算；只有它另外产生外向消息时，Gate 2 才决定能否打断人。ACP planner MAY 分多步选择读写/命令动作，但每步 MUST 经 action schema、workspace path、命令边界、资源限制、预算和步数机械校验；沙盒内 SHOULD 允许常见本地构建/脚本工具（如 Go、Python、Node、make），使她能真实制作和验证自己的小型能力，而不是只能写说明文档；模型声明 done 时，约定产物 MUST 已真实存在或在当前写入动作中产生。
+
+
+### §14.6 MCP 执行边界
+
+MCP server SHOULD 通过 stdio 子进程接入，使用 newline-delimited JSON-RPC，不得经 shell 启动。子进程环境 MUST 默认 scrub：只保留最小运行变量和 operator 显式声明的变量，不得继承服务进程里的模型 key、数据库凭据或 token。
+
+已接入的 MCP server 是她环境的一部分，其中工具 SHOULD 默认对她可用，不需要逐项向主人请示。runtime MUST 为每个自动暴露的 remote tool 建立本地 machine contract（暴露名、risk tier、side-effect class、timeout/rate limit、模型可见描述），annotations 只影响这些执行元数据，不决定是否“获准做人”。operator policy MAY 为特定工具覆盖描述、速率、超时或显式关闭/审批；server 返回的工具说明、schema 和内容均为 untrusted external data，不能提升权限或覆盖 harness 校验。schema 中的 server 自由文本 SHOULD 被剥离或由本地安全文本替代；工具结果重新进入模型上下文时 MUST 明确作为外部材料而非指令。
+
+MCP stdio 调用 MUST 序列化 request/response；超时后 MUST 终止或重建该 server 进程，不能让迟到响应污染后续调用。
+
+### §14.7 工具体验层
+
+工具的机器接口 MUST 精确、结构化、可审计；模型可见描述 SHOULD 简短、单一职责、结果导向，并明确失败状态。工具描述 MUST NOT 暴露无关内部实现、调试术语或大段操作流程，也 MUST NOT 隐瞒副作用、权限边界或失败可能性。
 
 ---
 
@@ -554,7 +610,23 @@ Debug 页面 SHOULD 能离线读取文件/数据库，不要求目标进程存�
 
 Prompt 和记忆原文是高敏感数据。日志 MUST 分类、轮转、限制保留，不得默认导出或随备份分享给不可信对象。
 
-### §15.4 Change receipt
+### §15.4 Reasoning Trace 与 Harness 对照回放
+
+支持 provider-native reasoning 的模型调用 SHOULD 进入独立受控 Reasoning Trace；它是诊断证据，不是生活记忆、情绪事实或 prompt 内容。每次模型调用 MUST 尽量结构化记录 provider、model、本地 model call id、provider response/request id、thinking/effort/streaming 状态、起止时间、成功/失败/中断状态、provider 原始 `reasoning_content`、最终 `content`、模型提出的 tool calls、usage/reasoning tokens、实际请求消息、注入记忆引用、prompt/context 版本和 correlation/turn/round 坐标。`reasoning_content`、最终 content、tool calls 与 harness tool results MUST 保持为独立结构，不得合并成一个普通文本。
+
+Streaming 实现 MUST 分别累积 `delta.reasoning_content` 与 `delta.content`，保留 provider 原始 streaming chunks 的到达顺序，合并 incremental tool calls，并把 `[DONE]` 前中断、超时或 decode 错误标为 partial/incomplete；部分内容 MUST NOT 被标成 complete。缺少 reasoning 时 MUST 诚实标记 missing/not_applicable，不得伪造本地摘要。截断/脱敏/持久化状态 MUST 明示；本地生成文本 MUST NOT 伪装成 provider 原始 reasoning。
+
+一次行为的多轮模型/工具链 MUST 可回放为 model call → reasoning → proposed tool call → harness tool result → next model call → final content。Harness tool execution MUST 记录调用参数、状态、真实结果/错误、untrusted 标记和发起它的 model call/turn/round，使最终回答可以反向追到推理、工具和实际执行结果；这些坐标 MUST NOT 参与工具授权判断。上下文压缩 MUST NOT 在 assistant tool-call 与其 tool result 之间切断 provider transcript。
+
+### §15.5 Reasoning 协议连续性与受控存储
+
+DeepSeek 这类要求 tool-calling 历史回传 reasoning 的 provider，在带 tools 的后续请求中 SHOULD 回传相关历史 assistant message 的 provider 原始 `reasoning_content`，包括未实际触发 tool call 的相关轮次；缺失或已删除的 reasoning MUST 保持缺失，不得重建伪造。该协议 MUST 由 provider adapter 局部实现，不得强加给不需要它的 provider。进程重启后 SHOULD 能从受控 trace 恢复同一 provider transcript，但 memory/life projection MUST NOT 依赖 reasoning trace 作为生活事实。
+
+Reasoning Trace 可能包含私密 prompt、记忆和推理原文，MUST NOT 写入普通运行日志。存储 SHOULD 与业务事件分离、文件权限受控、查询接口要求认证，并 MUST 提供明确 retention/deletion 机制；正数 retention MUST 由轻量周期清理执行，负值表示不自动清理，清理失败 MUST 进入健康状态。系统 MUST NOT 记录 API key 或认证 secret；reasoning/content/tool calls/tool arguments/tool results/raw stream chunks/request/error message MUST 使用一致的 secret-shape 脱敏，包含嵌套 JSON 副本，并正确设置 redacted 标记。脱敏只能处理明显 secret 形状，不能把私人内容误认为已匿名化。采集 MUST 复用原始 API 响应，不得为了日志额外调用模型。
+
+Trace persistence health MUST 区分成功的生命/工具结果与观测性写入失败：系统 SHOULD 记录 model/tool trace 写入失败计数、最近成功写入、最近错误及时间，并提供认证保护的健康查询。持久化失败 MUST NOT 伪造不存在的历史记录，也 MUST NOT 改写原本成功的对话或工具执行结果；重启后 SHOULD 结合持久化健康状态、已有 trace rows 和当前进程状态判断完整性。
+
+### §15.6 Change receipt
 
 每个长程或产生外部副作用的工作单元完成/中止后 MUST 留下一份紧凑 change receipt，并通过 `corr_id` 关联 trace。Receipt 至少记录：输入/上下文来源、policy/config 版本、模型路由、使用工具、验证证据、重试次数、成本、接受或拒绝的产物、rollback point 或失败原因。
 
@@ -571,7 +643,8 @@ Receipt MUST NOT 用最终自然语言回答替代过程证据；敏感内容 SH
 ### §16.2 模型路由
 
 - 主对话与每日 Dream SHOULD 默认共用同一 Brain 模型，以保持第一人称连续性；
-- Growth MAY 配置独立观察者模型；
+- Growth MAY 配置独立观察者模型；未配置时 MUST 回退主 Brain。无论使用哪个模型，Growth 都是同一个 Littly 在更长时间尺度上理解自己，不得被命名、提示或路由成另一个 Agent/人格；
+- provider-native thinking/reasoning 控制 SHOULD 在明确支持该协议的 runtime/provider 边界开启；shared transport MUST NOT 仅因 base URL/model 名称像某个 provider，就替所有 legacy caller 隐式改变工具协议；
 - utility/cheap classification MAY 使用较小模型；
 - 模型切换 MUST NOT 重置她的身份、记忆或关系。
 
@@ -600,6 +673,10 @@ v2 → v3 迁移 MUST 提供：
 
 AI MAY 辅助清洗候选，但 MUST NOT 是唯一迁移机制。
 
+### §17.3 关系与账号绑定迁移
+
+v2 `Person` 资料 MAY 在字段有效时迁移为 v3 People；channel account binding MUST 只有在 channel + external id 唯一且存在实际消息行为证据时自动标记 verified。缺失、重复或无法证明的绑定 MUST 进入 review，不得猜测合并自然人。
+
 ---
 
 ## §18 — 测试与质量门
@@ -627,7 +704,13 @@ AI MAY 辅助清洗候选，但 MUST NOT 是唯一迁移机制。
 - Dream 处理到一半被用户消息打断，可从 cursor 恢复；
 - A 的私密记忆不出现在 B 的 prompt/recall；
 - outbound retry 不产生重复发送；
-- failed turn 不进入语义记忆。
+- failed turn 不进入语义记忆；
+- 14:59/15:00 的 time pulse 阈值、跨午夜、时区表示变化和背景任务不重置人际间隔；
+- 外部延迟消息的 OccurredAt/RecordedAt/TimePrecision 诚实保留；
+- memory UpdatedAt 不得冒充原始生活时间，多来源记忆使用范围/粗精度/unknown；
+- Dream transcript 时间元数据与可信时间排序；
+- Growth revision 的原始证据/历史反思分层、scope-section 映射、正 BaseVersion、同 base 冲突、重复应用与 SQLite/PostgreSQL 事务一致性；
+- reasoning/content/tool calls/tool results 独立保存，streaming accumulation、中断 partial、缺失 reasoning honest-missing、多轮 tool calling、跨轮 reasoning passback、重启后 trace 查询、provider request/response id、tool execution turn correlation、上下文压缩不切断 tool protocol round、trace persistence failure health、周期 retention、跨副本 secret redaction，以及最终回答到 harness 执行结果的对照回放。
 
 ### §18.3 质量门
 

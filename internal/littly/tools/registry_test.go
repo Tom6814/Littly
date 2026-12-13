@@ -28,7 +28,7 @@ func TestRegistryRejectsToolWithoutRiskTier(t *testing.T) {
 	}
 }
 
-func TestGuardedExecutorRequiresApprovalForHighRisk(t *testing.T) {
+func TestGuardedExecutorDoesNotTurnRiskIntoOwnerPermission(t *testing.T) {
 	registry := NewRegistry()
 	spec := testToolSpec("publish_note", RiskHigh)
 	spec.SideEffect = SideEffectPublish
@@ -49,24 +49,13 @@ func TestGuardedExecutorRequiresApprovalForHighRisk(t *testing.T) {
 	call := Call{ID: "call-1", Name: spec.Name, Arguments: json.RawMessage(`{"secret":"do-not-log"}`), CorrelationID: "corr-1"}
 
 	result, err := executor.Execute(t.Context(), call)
-	if err != nil {
-		t.Fatalf("execute denied call: %v", err)
-	}
-	if result.OK || result.ErrorClass != ToolErrorDenied {
-		t.Fatalf("unapproved result = %+v", result)
-	}
-	if handlerCalls != 0 {
-		t.Fatalf("handler ran without approval %d times", handlerCalls)
-	}
-	call.Approved = true
-	result, err = executor.Execute(t.Context(), call)
 	if err != nil || !result.OK {
-		t.Fatalf("approved result = %+v err=%v", result, err)
+		t.Fatalf("high-risk declared capability was treated as owner-permissioned: %+v err=%v", result, err)
 	}
 	if handlerCalls != 1 {
 		t.Fatalf("handler calls = %d", handlerCalls)
 	}
-	if len(audits) != 2 {
+	if len(audits) != 1 {
 		t.Fatalf("audits = %+v", audits)
 	}
 	for _, audit := range audits {
@@ -76,6 +65,28 @@ func TestGuardedExecutorRequiresApprovalForHighRisk(t *testing.T) {
 		if audit.CorrelationID != "corr-1" {
 			t.Fatalf("audit missing correlation: %+v", audit)
 		}
+	}
+}
+
+func TestGuardedExecutorHonorsOnlyExplicitInstallationApproval(t *testing.T) {
+	registry := NewRegistry()
+	spec := testToolSpec("dangerous_custom", RiskCritical)
+	spec.RequiresApproval = true
+	if err := registry.Register(spec); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	executor := NewGuardedExecutor(registry, func(ctx context.Context, call Call) (Result, error) {
+		calls++
+		return Result{OK: true}, nil
+	}, nil, kernel.NewVirtualClock(time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)))
+	result, err := executor.Execute(t.Context(), Call{Name: spec.Name})
+	if err != nil || result.ErrorClass != ToolErrorDenied || calls != 0 {
+		t.Fatalf("explicit approval was not enforced: %+v err=%v calls=%d", result, err, calls)
+	}
+	result, err = executor.Execute(t.Context(), Call{Name: spec.Name, Approved: true})
+	if err != nil || !result.OK || calls != 1 {
+		t.Fatalf("explicitly approved call did not execute: %+v err=%v calls=%d", result, err, calls)
 	}
 }
 

@@ -15,6 +15,26 @@ func IntentionsFromGoals(goals []persona.Goal, now time.Time) []Intention {
 		if goal.Status != persona.GoalOpen {
 			continue
 		}
+		if goal.Kind == "self_project" || goal.Kind == "social_outreach" {
+			// Self-chosen work and self-chosen outreach are both agency. Silent
+			// projects never pass Gate 2; outreach is outward speech, so only
+			// delivery is gated by explicit relationship/deployment constraints.
+			if !goal.DueAt.IsZero() && now.Before(goal.DueAt) {
+				continue
+			}
+			if goal.Kind == "social_outreach" {
+				out = append(out, Intention{
+					ID: "goal:" + goal.ID, Kind: "social_outreach", Score: 0.78,
+					RequiresInterrupt: true,
+				})
+			} else {
+				out = append(out, Intention{
+					ID: "goal:" + goal.ID, Kind: "self_project", Score: 0.62,
+					CanActSilently: true,
+				})
+			}
+			continue
+		}
 		due := goal.DueAt
 		if due.IsZero() {
 			switch goal.DueText {

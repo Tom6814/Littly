@@ -94,6 +94,19 @@ func (t *InterruptTracker) Count() int {
 	return t.count
 }
 
+// Restore seeds the counter after restart. The day rollover rule still owns
+// resetting it; persistence may restore attention already spent today, but it
+// must never borrow against tomorrow.
+func (t *InterruptTracker) Restore(count int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.resetIfNewDayLocked(t.clock.Now())
+	if count < 0 {
+		count = 0
+	}
+	t.count = count
+}
+
 func (t *InterruptTracker) Record() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()

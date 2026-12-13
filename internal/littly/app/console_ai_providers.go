@@ -73,7 +73,7 @@ func (h *Handler) consoleAIProviders(c echo.Context) error {
 			"available": false,
 			"providers": []aiProviderOption{},
 			"note":      "这个实例没有连接 Memoh 数据库，只能手动填写",
-			"formats":   llm.SupportedFormats(),
+			"formats":   llm.SupportedProviderFormats(),
 		})
 	}
 	ctx, cancel := context.WithTimeout(c.Request().Context(), 5*time.Second)
@@ -140,7 +140,7 @@ func (h *Handler) consoleAIProviders(c echo.Context) error {
 	return consoleOK(c, map[string]any{
 		"available": true,
 		"providers": options,
-		"formats":   llm.SupportedFormats(),
+		"formats":   llm.SupportedProviderFormats(),
 	})
 }
 

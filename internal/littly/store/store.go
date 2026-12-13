@@ -178,6 +178,17 @@ func (s *Store) importLegacyMessages(legacy []Message) error {
 	return nil
 }
 
+// SourceEventFromLegacyMessage projects one v2 message onto a v3 source event.
+// It is exported only for the offline migration tool; runtime code must not use
+// it as a compatibility path.
+func SourceEventFromLegacyMessage(m Message) SourceEvent {
+	event := eventFromMessage(m)
+	if event.PersonID == "" {
+		event.PersonID = "littly"
+	}
+	return event
+}
+
 // eventFromMessage projects a legacy message onto a source event.
 //
 // The fields are carried over verbatim, including the origin and the time

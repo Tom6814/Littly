@@ -1,0 +1,294 @@
+package social
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+
+	"strings"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/felinics/memoh/internal/littly/storeutil"
+)
+
+type PostgresStore struct {
+	db storeutil.PostgresDB
+}
+
+func OpenPostgresStore(dsn string) (*PostgresStore, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, fmt.Errorf("postgres social store dsn is required")
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, err
+	}
+	store := &PostgresStore{db: storeutil.PostgresDB{DB: db}}
+	if err := store.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+func (s *PostgresStore) Close() error { return s.db.Close() }
+
+func (s *PostgresStore) migrate() error {
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS v3_people (
+			id TEXT NOT NULL,
+			instance_id TEXT NOT NULL,
+			display_name TEXT NOT NULL,
+			nickname TEXT NOT NULL,
+			timezone TEXT NOT NULL,
+			tier TEXT NOT NULL,
+			relationship TEXT NOT NULL,
+			boundaries TEXT NOT NULL,
+			important BIGINT NOT NULL,
+			brief TEXT NOT NULL,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL,
+			PRIMARY KEY(instance_id, id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS v3_channel_accounts (
+			id TEXT PRIMARY KEY,
+			instance_id TEXT NOT NULL,
+			person_id TEXT NOT NULL,
+			channel TEXT NOT NULL,
+			external_id TEXT NOT NULL,
+			conversation_id TEXT NOT NULL,
+			verified BIGINT NOT NULL,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL,
+			UNIQUE(instance_id, channel, external_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_v3_channel_accounts_person ON v3_channel_accounts(instance_id, person_id)`,
+		`CREATE TABLE IF NOT EXISTS v3_presence (
+			instance_id TEXT NOT NULL,
+			person_id TEXT NOT NULL,
+			channel TEXT NOT NULL,
+			conversation_id TEXT NOT NULL,
+			state TEXT NOT NULL,
+			last_active_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL,
+			PRIMARY KEY(instance_id, person_id, channel, conversation_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS v3_relationship_assessments (
+			id TEXT PRIMARY KEY,
+			instance_id TEXT NOT NULL,
+			person_id TEXT NOT NULL,
+			tier TEXT NOT NULL,
+			relationship TEXT NOT NULL,
+			boundaries TEXT NOT NULL,
+			brief TEXT NOT NULL,
+			summary TEXT NOT NULL,
+			source_event_ids TEXT NOT NULL,
+			certainty TEXT NOT NULL,
+			needs_confirmation BIGINT NOT NULL,
+			confirmation_question TEXT NOT NULL,
+			supersedes_id TEXT NOT NULL,
+			created_by TEXT NOT NULL,
+			created_at BIGINT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_v3_relationship_assessments_person ON v3_relationship_assessments(instance_id, person_id, created_at)`,
+	}
+	for _, statement := range statements {
+		if _, err := s.db.Exec(statement); err != nil {
+			return fmt.Errorf("social migrate: %w", err)
+		}
+	}
+	if _, err := s.db.Exec(`ALTER TABLE v3_people ADD COLUMN IF NOT EXISTS boundaries TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("social migrate people column: %w", err)
+	}
+	if _, err := s.db.Exec(`ALTER TABLE v3_relationship_assessments ADD COLUMN IF NOT EXISTS boundaries TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("social migrate relationship column: %w", err)
+	}
+	for _, statement := range []string{
+		`ALTER TABLE v3_relationship_assessments ADD COLUMN IF NOT EXISTS certainty TEXT NOT NULL DEFAULT 'speculative'`,
+		`ALTER TABLE v3_relationship_assessments ADD COLUMN IF NOT EXISTS needs_confirmation BIGINT NOT NULL DEFAULT 0`,
+		`ALTER TABLE v3_relationship_assessments ADD COLUMN IF NOT EXISTS confirmation_question TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v3_relationship_assessments ADD COLUMN IF NOT EXISTS supersedes_id TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := s.db.Exec(statement); err != nil {
+			return fmt.Errorf("social migrate relationship column: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *PostgresStore) PutPerson(ctx context.Context, person Person) error {
+	if err := ValidatePerson(person); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_people(id,instance_id,display_name,nickname,timezone,tier,relationship,boundaries,important,brief,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(instance_id,id) DO UPDATE SET display_name=excluded.display_name,nickname=excluded.nickname,
+		timezone=excluded.timezone,tier=excluded.tier,relationship=excluded.relationship,boundaries=excluded.boundaries,important=excluded.important,
+		brief=excluded.brief,updated_at=excluded.updated_at`,
+		person.ID, person.InstanceID, person.DisplayName, person.Nickname, person.Timezone, tierOrDefault(person.Tier), person.Relationship,
+		person.Boundaries, boolInt(person.Important), person.Brief, unixNano(person.CreatedAt), unixNano(person.UpdatedAt))
+	return err
+}
+
+func (s *PostgresStore) Person(ctx context.Context, instanceID, id string) (Person, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,instance_id,display_name,nickname,timezone,tier,relationship,boundaries,important,brief,created_at,updated_at
+		FROM v3_people WHERE instance_id=? AND id=?`, instanceID, id)
+	person, err := scanPerson(row)
+	if err == sql.ErrNoRows {
+		return Person{}, false, nil
+	}
+	return person, err == nil, err
+}
+
+func (s *PostgresStore) People(ctx context.Context, instanceID string, limit int) ([]Person, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,instance_id,display_name,nickname,timezone,tier,relationship,boundaries,important,brief,created_at,updated_at
+		FROM v3_people WHERE instance_id=? ORDER BY updated_at DESC LIMIT ?`, instanceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Person{}
+	for rows.Next() {
+		person, err := scanPerson(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, person)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) BindAccount(ctx context.Context, account ChannelAccount) error {
+	if err := ValidateChannelAccount(account); err != nil {
+		return err
+	}
+	if _, found, err := s.Person(ctx, account.InstanceID, account.PersonID); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("channel account %q person %q does not exist", account.ID, account.PersonID)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_channel_accounts(id,instance_id,person_id,channel,external_id,conversation_id,verified,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(instance_id,channel,external_id) DO UPDATE SET person_id=excluded.person_id,
+		conversation_id=excluded.conversation_id,verified=excluded.verified,updated_at=excluded.updated_at`,
+		account.ID, account.InstanceID, account.PersonID, account.Channel, account.ExternalID, account.ConversationID,
+		boolInt(account.Verified), unixNano(account.CreatedAt), unixNano(account.UpdatedAt))
+	return err
+}
+
+func (s *PostgresStore) AccountByExternal(ctx context.Context, instanceID, channel, externalID string) (ChannelAccount, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,instance_id,person_id,channel,external_id,conversation_id,verified,created_at,updated_at
+		FROM v3_channel_accounts WHERE instance_id=? AND channel=? AND external_id=?`, instanceID, channel, externalID)
+	account, err := scanAccount(row)
+	if err == sql.ErrNoRows {
+		return ChannelAccount{}, false, nil
+	}
+	return account, err == nil, err
+}
+
+func (s *PostgresStore) AccountsForPerson(ctx context.Context, instanceID, personID string) ([]ChannelAccount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,instance_id,person_id,channel,external_id,conversation_id,verified,created_at,updated_at
+		FROM v3_channel_accounts WHERE instance_id=? AND person_id=? ORDER BY channel, external_id`, instanceID, personID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ChannelAccount{}
+	for rows.Next() {
+		account, err := scanAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, account)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) PutPresence(ctx context.Context, presence Presence) error {
+	if err := ValidatePresence(presence); err != nil {
+		return err
+	}
+	if _, found, err := s.Person(ctx, presence.InstanceID, presence.PersonID); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("presence person %q does not exist", presence.PersonID)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_presence(instance_id,person_id,channel,conversation_id,state,last_active_at,updated_at)
+		VALUES (?,?,?,?,?,?,?)
+		ON CONFLICT(instance_id,person_id,channel,conversation_id) DO UPDATE SET state=excluded.state,
+		last_active_at=excluded.last_active_at,updated_at=excluded.updated_at
+		WHERE v3_presence.last_active_at <= excluded.last_active_at`,
+		presence.InstanceID, presence.PersonID, presence.Channel, presence.ConversationID, presence.State,
+		unixNano(presence.LastActiveAt), unixNano(presence.UpdatedAt))
+	return err
+}
+
+func (s *PostgresStore) PresenceForConversation(ctx context.Context, instanceID, channel, conversationID string) ([]Presence, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT instance_id,person_id,channel,conversation_id,state,last_active_at,updated_at
+		FROM v3_presence WHERE instance_id=? AND channel=? AND conversation_id=? ORDER BY updated_at DESC`, instanceID, channel, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Presence{}
+	for rows.Next() {
+		var presence Presence
+		var last, updated int64
+		if err := rows.Scan(&presence.InstanceID, &presence.PersonID, &presence.Channel, &presence.ConversationID, &presence.State, &last, &updated); err != nil {
+			return nil, err
+		}
+		presence.LastActiveAt = nanoTime(last)
+		presence.UpdatedAt = nanoTime(updated)
+		out = append(out, presence)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) PutRelationshipAssessment(ctx context.Context, assessment RelationshipAssessment) error {
+	if err := ValidateRelationshipAssessment(assessment); err != nil {
+		return err
+	}
+	refs, err := json.Marshal(assessment.SourceEventIDs)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO v3_relationship_assessments(id,instance_id,person_id,tier,relationship,boundaries,brief,summary,source_event_ids,certainty,needs_confirmation,confirmation_question,supersedes_id,created_by,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO NOTHING`,
+		assessment.ID, assessment.InstanceID, assessment.PersonID, assessment.Tier, assessment.Relationship, assessment.Boundaries, assessment.Brief,
+		assessment.Summary, string(refs), assessment.Certainty, boolInt(assessment.NeedsConfirmation), assessment.ConfirmationQuestion, assessment.SupersedesID, assessment.CreatedBy, unixNano(assessment.CreatedAt))
+	return err
+}
+
+func (s *PostgresStore) RelationshipAssessments(ctx context.Context, instanceID, personID string, limit int) ([]RelationshipAssessment, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,instance_id,person_id,tier,relationship,boundaries,brief,summary,source_event_ids,certainty,needs_confirmation,confirmation_question,supersedes_id,created_by,created_at
+		FROM v3_relationship_assessments WHERE instance_id=? AND person_id=? ORDER BY created_at DESC LIMIT ?`, instanceID, personID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RelationshipAssessment{}
+	for rows.Next() {
+		var assessment RelationshipAssessment
+		var refs string
+		var needsConfirmation int
+		var created int64
+		if err := rows.Scan(&assessment.ID, &assessment.InstanceID, &assessment.PersonID, &assessment.Tier, &assessment.Relationship,
+			&assessment.Boundaries, &assessment.Brief, &assessment.Summary, &refs, &assessment.Certainty, &needsConfirmation, &assessment.ConfirmationQuestion, &assessment.SupersedesID, &assessment.CreatedBy, &created); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(refs), &assessment.SourceEventIDs)
+		assessment.NeedsConfirmation = needsConfirmation != 0
+		assessment.CreatedAt = nanoTime(created)
+		out = append(out, assessment)
+	}
+	return out, rows.Err()
+}

@@ -26,11 +26,20 @@ const (
 	FormatAnthropic = "anthropic"
 	// FormatGoogle is the Gemini generateContent API.
 	FormatGoogle = "google"
+	// FormatLocal is the deterministic offline development model.
+	FormatLocal = "local"
 )
 
 // SupportedFormats lists the accepted values, for settings validation and for
 // the UI to render without duplicating the list.
 func SupportedFormats() []string {
+	return []string{FormatOpenAI, FormatResponses, FormatAnthropic, FormatGoogle, FormatLocal}
+}
+
+// SupportedProviderFormats lists remote provider protocols that may be stored
+// in operator/provider settings. The offline local model is a development
+// runtime seam, not a provider protocol.
+func SupportedProviderFormats() []string {
 	return []string{FormatOpenAI, FormatResponses, FormatAnthropic, FormatGoogle}
 }
 
@@ -47,6 +56,8 @@ func NormalizeFormat(raw string) (string, error) {
 		return FormatAnthropic, nil
 	case "google", "gemini", "google-generative-ai", "generatecontent":
 		return FormatGoogle, nil
+	case "local", "offline", "dev", "fake":
+		return FormatLocal, nil
 	default:
 		return "", fmt.Errorf("unsupported model format %q (want one of: %s)",
 			raw, strings.Join(SupportedFormats(), ", "))
@@ -73,7 +84,7 @@ func New(cfg config.Brain) (Client, error) {
 		return nil, err
 	}
 	key := resolveAPIKey(cfg)
-	if key == "" {
+	if key == "" && format != FormatLocal {
 		return nil, ErrMissingKey
 	}
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
@@ -85,14 +96,19 @@ func New(cfg config.Brain) (Client, error) {
 		timeout = 90
 	}
 	common := wireConfig{
-		baseURL: base,
-		model:   cfg.Model,
-		apiKey:  key,
-		temp:    cfg.Temperature,
-		maxTok:  cfg.MaxTokens,
-		http:    newHTTPClient(time.Duration(timeout) * time.Second),
+		baseURL:         base,
+		model:           cfg.Model,
+		apiKey:          key,
+		temp:            cfg.Temperature,
+		maxTok:          cfg.MaxTokens,
+		http:            newHTTPClient(time.Duration(timeout) * time.Second),
+		thinking:        strings.ToLower(strings.TrimSpace(cfg.Thinking)),
+		reasoningEffort: strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)),
+		stream:          strings.ToLower(strings.TrimSpace(cfg.Stream)),
 	}
 	switch format {
+	case FormatLocal:
+		return localClient{}, nil
 	case FormatResponses:
 		return &responsesClient{cfg: common}, nil
 	case FormatAnthropic:
@@ -110,6 +126,7 @@ func NewForFormat(format, baseURL, model, apiKey string, timeoutSeconds, maxToke
 	return New(config.Brain{
 		Format: format, BaseURL: baseURL, Model: model, APIKey: apiKey,
 		TimeoutSeconds: timeoutSeconds, MaxTokens: maxTokens,
+		Thinking: os.Getenv("LITTLY_THINKING"), ReasoningEffort: os.Getenv("LITTLY_REASONING_EFFORT"), Stream: os.Getenv("LITTLY_STREAM"),
 	})
 }
 
@@ -134,12 +151,15 @@ func resolveAPIKey(cfg config.Brain) string {
 
 // wireConfig is the shared connection state of every protocol client.
 type wireConfig struct {
-	baseURL string
-	model   string
-	apiKey  string
-	temp    float64
-	maxTok  int
-	http    httpDoer
+	baseURL         string
+	thinking        string
+	reasoningEffort string
+	stream          string
+	model           string
+	apiKey          string
+	temp            float64
+	maxTok          int
+	http            httpDoer
 }
 
 // maxTokens resolves the per-request limit against the configured default, so a

@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Littly Life</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#f6f1e8; color:#2b2520; }
+    body { margin:0; min-height:100vh; display:grid; place-items:center; }
+    main { width:min(1080px, calc(100vw - 32px)); height:min(780px, calc(100vh - 32px)); display:grid; grid-template-columns: 1fr 340px; gap:16px; }
+    section, aside { background:rgba(255,255,255,.84); border:1px solid #e1d8ca; border-radius:20px; box-shadow:0 12px 40px rgba(74,53,31,.08); }
+    section { display:flex; flex-direction:column; overflow:hidden; }
+    header { padding:18px 20px 10px; }
+    h1 { font-size:22px; margin:0; font-weight:650; }
+    #log { flex:1; overflow:auto; padding:12px 20px; }
+    .msg { max-width:78%; margin:10px 0; padding:10px 13px; border-radius:16px; line-height:1.55; white-space:pre-wrap; }
+    .me { margin-left:auto; background:#dfece1; border-bottom-right-radius:5px; }
+    .her { background:#fff; border:1px solid #e8dfd2; border-bottom-left-radius:5px; }
+    form { display:flex; gap:8px; padding:14px; border-top:1px solid #eadfd1; }
+    input, textarea, button, select { font:inherit; }
+    #text { flex:1; border:1px solid #d8cbbb; border-radius:13px; padding:11px 12px; background:#fffaf3; }
+    button { border:0; border-radius:13px; padding:9px 14px; background:#6e5b43; color:white; cursor:pointer; }
+    button.secondary { background:#e5d9c7; color:#4b3d2e; }
+    aside { padding:16px; overflow:auto; }
+    aside h2 { font-size:14px; color:#776754; margin:14px 0 8px; }
+    aside h2:first-child { margin-top:0; }
+    #now { font-size:13px; line-height:1.6; white-space:pre-wrap; color:#4e4236; }
+    pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
+    #token, .panel input, .panel textarea, .panel select { width:100%; box-sizing:border-box; border:1px solid #d8cbbb; border-radius:10px; padding:8px; margin:4px 0 8px; background:#fffaf3; }
+    .panel textarea { min-height:64px; resize:vertical; }
+    .hint { font-size:12px; color:#8b7b67; line-height:1.5; }
+    .status { font-size:12px; color:#55704f; min-height:18px; margin-top:6px; }
+    .forget { float:right; border:0; background:transparent; color:#9a8975; padding:0 0 0 8px; font-size:11px; cursor:pointer; }
+    details { border-top:1px solid #eadfd1; padding:9px 0; }
+    summary { cursor:pointer; font-size:13px; color:#5e5042; font-weight:600; }
+    @media(max-width:760px){ main{grid-template-columns:1fr} aside{display:none} }
+  </style>
+</head>
+<body>
+<main>
+  <section>
+    <header><h1>Littly</h1><div class="hint">本地 v3 生活界面</div></header>
+    <div id="log"></div>
+    <form id="chat"><input id="text" autocomplete="off" placeholder="对她说点什么…"><button>发送</button></form>
+  </section>
+  <aside>
+    <h2>主人令牌</h2>
+    <input id="token" placeholder="如果启动时设置了访问令牌，填在这里">
+    <h2>她此刻</h2>
+    <div id="now">还没有状态。</div>
+    <div id="presenceStatus" class="hint"></div>
+    <div id="lifeStatus" class="hint"></div>
+
+    <details class="panel" open>
+      <summary>绑定主人身份</summary>
+      <div class="hint">第一次使用时，把你在这个本地网页里的身份绑定为稳定的人。没有确认过的外部身份不会被静默当成你。</div>
+      <input id="ownerName" placeholder="你的称呼，例如 Silver">
+      <button id="bindOwner">创建并绑定</button>
+      <div id="bindStatus" class="status"></div>
+    </details>
+
+
+    <details class="panel">
+      <summary>添加联系人 / 绑定渠道身份</summary>
+      <input id="personID" placeholder="联系人代号，例如 alice">
+      <input id="personName" placeholder="称呼">
+      <select id="personTier"><option value="stranger">陌生</option><option value="acquaintance">相识</option><option value="friend">朋友</option><option value="intimate">亲密</option><option value="blocked">屏蔽</option><option value="archived">归档</option></select>
+      <input id="personChannel" placeholder="渠道，例如 telegram">
+      <input id="personExternal" placeholder="渠道里的账号标识">
+      <input id="personConversation" placeholder="会话标识">
+      <button id="savePerson">保存并绑定</button>
+      <div id="personStatus" class="status"></div>
+    </details>
+
+    <details class="panel">
+      <summary>给她一张纸 / 一个做法</summary>
+      <select id="workspaceKind"><option value="note">纸条</option><option value="draft">草稿</option><option value="skill">做法</option></select>
+      <input id="workspaceTitle" placeholder="标题">
+      <textarea id="workspaceBody" placeholder="内容"></textarea>
+      <button id="saveWorkspace">保存到她的工作面</button>
+      <div id="workspaceStatus" class="status"></div>
+    </details>
+
+    <details class="panel">
+      <summary>添加外部知识</summary>
+      <input id="knowledgeTitle" placeholder="标题">
+      <input id="knowledgeDoc" placeholder="资料编号，例如 book-1">
+      <input id="knowledgeSpan" placeholder="位置，例如第 12 段">
+      <textarea id="knowledgeText" placeholder="她从外部材料知道的内容；不是亲身经历"></textarea>
+      <button id="saveKnowledge">保存知识</button>
+      <div id="knowledgeStatus" class="status"></div>
+    </details>
+
+    <details class="panel">
+      <summary>委托一件长程任务</summary>
+      <input id="acpGoal" placeholder="目标，例如整理这个目录里的笔记">
+      <input id="acpArtifact" placeholder="产出文件，例如 notes-summary.md">
+      <select id="acpRisk"><option value="sandbox">安全工作区</option><option value="network">会读取网络</option><option value="publish">会向外表达</option><option value="credential">可能涉及凭据</option><option value="delete">可能删除内容</option></select>
+      <button id="submitACP">提交任务</button>
+      <button id="refreshACP" class="secondary">刷新任务</button>
+      <div id="acpTaskList" class="hint"></div>
+      <div id="acpStatus" class="status"></div>
+    </details>
+
+
+
+    <details class="panel">
+      <summary>她答应过的事</summary>
+      <div class="hint">这里只显示仍然 还没完成的承诺；你可以把误判的承诺取消。</div>
+      <button id="refreshGoals" class="secondary">刷新</button>
+      <div id="goalList" class="hint"></div>
+      <div id="goalStatus" class="status"></div>
+    </details>
+
+    <details class="panel">
+      <summary>成长提案</summary>
+      <div class="hint">她会先拿出有证据的成长提案；只有你明确同意，才会改变她对外的自我描述。</div>
+      <button id="runGrowth" class="secondary">观察一次可能的成长</button>
+      <button id="refreshGrowth" class="secondary">刷新列表</button>
+      <div id="growthList" class="hint"></div>
+      <div id="growthStatus" class="status"></div>
+    </details>
+
+    <p class="hint">对话历史会从本地档案恢复；她主动开口时也会出现在左侧。</p>
+  </aside>
+</main>
+<script>
+const log = document.getElementById('log');
+const text = document.getElementById('text');
+const tokenInput = document.getElementById('token');
+const workspaceKind = document.getElementById('workspaceKind');
+const workspaceTitle = document.getElementById('workspaceTitle');
+const workspaceBody = document.getElementById('workspaceBody');
+const knowledgeTitle = document.getElementById('knowledgeTitle');
+const knowledgeText = document.getElementById('knowledgeText');
+const knowledgeDoc = document.getElementById('knowledgeDoc');
+const knowledgeSpan = document.getElementById('knowledgeSpan');
+const acpRisk = document.getElementById('acpRisk');
+const acpGoal = document.getElementById('acpGoal');
+const acpArtifact = document.getElementById('acpArtifact');
+const personID = document.getElementById('personID');
+const personName = document.getElementById('personName');
+const personTier = document.getElementById('personTier');
+const personChannel = document.getElementById('personChannel');
+const personExternal = document.getElementById('personExternal');
+const personConversation = document.getElementById('personConversation');
+tokenInput.value = localStorage.getItem('littly-owner-token') || '';
+let cursor = 0;
+let ownerReady = false;
+let lastTypingSent = 0;
+function add(role, body, eventID='') {
+  const div = document.createElement('div');
+  div.className = 'msg ' + (role === 'me' ? 'me' : 'her');
+  if (eventID) {
+    const forget = document.createElement('button');
+    forget.className = 'forget';
+    forget.textContent = '忘记';
+    forget.title = '把这条记录从正常记忆和对话里移除';
+    forget.addEventListener('click', async () => {
+      const reason = prompt('为什么要忘记这条记录？', '主人要求忘记');
+      if (!reason) return;
+      try {
+        await api('/v3/events/revise', {event_id: eventID, kind:'tombstone', reason});
+        div.remove();
+      } catch (err) { alert(friendlyError(err)); }
+    });
+    div.appendChild(forget);
+  }
+  div.appendChild(document.createTextNode(body));
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+function headers(json=true) {
+  const h = {};
+  if (json) h['content-type'] = 'application/json';
+  const token = tokenInput.value.trim();
+  if (token) h.authorization = 'Bearer ' + token;
+  return h;
+}
+async function api(path, body) {
+  const resp = await fetch(path, {method: body ? 'POST' : 'GET', headers:headers(!!body), body: body ? JSON.stringify(body) : undefined});
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || data.message || ('HTTP ' + resp.status));
+  return data;
+}
+function friendlyError(err) {
+  const message = err && err.message ? err.message : String(err || '操作失败');
+  if (/unauthorized/i.test(message)) return '请先输入主人令牌。';
+  if (/required|must cite|invalid/i.test(message)) return '请把必填项填完整；内容要符合这项数据的边界。';
+  if (/not defined|ReferenceError|TypeError|SyntaxError/i.test(message)) return '界面状态还没有准备好，请刷新后再试。';
+  return message;
+}
+function statusText(status) {
+  return {pending:'等待开始', running:'进行中', succeeded:'已完成', failed:'未完成'}[status] || status || '未知状态';
+}
+function setStatus(id, message, bad=false) {
+  const el = document.getElementById(id);
+  el.textContent = message;
+  el.style.color = bad ? '#a24435' : '#55704f';
+}
+async function refreshNow() {
+  try {
+    const now = await api('/v3/now');
+    document.getElementById('now').textContent = [now.doing, now.feeling, ...(now.situation||[]), ...(now.open_loops||[])].filter(Boolean).join('\n') || '还没有状态。';
+  } catch {}
+}
+function activityLabel(activity) {
+  return {ENGAGED:'正在相处', IDLE:'安静独处', DORMANT:'休眠', DREAM:'整理记忆'}[activity] || activity || '未知';
+}
+async function refreshStatus() {
+  try {
+    const status = await api('/v3/status');
+    const growth = status.pending_growth_proposals ? ` · 待恢复反思 ${status.pending_growth_proposals} 条` : '';
+    document.getElementById('lifeStatus').textContent = `${activityLabel(status.activity)} · 后台花费 ${status.background_tokens_today}/${status.background_token_limit} · 记忆整理进度 ${status.dream_cursor}/${status.latest_change_seq}${growth}`;
+  } catch {}
+}
+async function refreshOwner() {
+  try {
+    const data = await api('/v3/people');
+    const hasPerson = (data.people || []).some(p => p.id === 'owner');
+    const binding = await api('/v3/accounts/lookup?channel=web&external_id=owner');
+    ownerReady = hasPerson && !!binding.found && binding.account && binding.account.verified === true;
+    document.getElementById('presenceStatus').textContent = ownerReady ? '主人已绑定；网页会自动报告在线/输入/离开。' : '主人尚未绑定。';
+  } catch { ownerReady = false; }
+}
+async function sendPresence(state) {
+  if (!ownerReady) return;
+  try { await api('/v3/presence', {person_id:'owner', channel:'web', conversation_id:'local', state, last_active_at:new Date().toISOString()}); } catch {}
+}
+async function loadHistory() {
+  try {
+    const data = await api('/v3/history?conversation_id=local&limit=80');
+    for (const event of data.events || []) add(event.role === 'user' ? 'me' : 'her', event.content, event.id);
+  } catch {}
+}
+async function initializeFeed() {
+  await loadHistory();
+  try {
+    const data = await api('/v3/channel/poll?since=0');
+    cursor = data.next || 0; // history already contains pre-page-load assistant events
+  } catch {}
+}
+async function poll() {
+  try {
+    const data = await api('/v3/channel/poll?since=' + cursor);
+    cursor = data.next;
+    for (const msg of data.messages || []) add('her', msg.body);
+  } catch {}
+}
+document.getElementById('chat').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const content = text.value.trim();
+  if (!content) return;
+  localStorage.setItem('littly-owner-token', tokenInput.value.trim());
+  text.value = '';
+  add('me', content);
+  sendPresence('online');
+  try {
+    await api('/v3/chat', {request_key: crypto.randomUUID(), conversation_id:'local', conversation_type:'private', channel:'web', actor_id:'owner', peer_id:'owner', content});
+    refreshGoals();
+  } catch (err) { add('her', '（出错了）' + err.message); }
+});
+text.addEventListener('input', () => {
+  const now = Date.now();
+  if (now - lastTypingSent > 3000) { lastTypingSent = now; sendPresence('typing'); }
+});
+document.getElementById('bindOwner').addEventListener('click', async () => {
+  const name = document.getElementById('ownerName').value.trim() || 'Silver';
+  try {
+    await api('/v3/people', {id:'owner', display_name:name, tier:'intimate', relationship:'owner', important:true});
+    await api('/v3/accounts/bind', {person_id:'owner', channel:'web', external_id:'owner', conversation_id:'local', verified:true});
+    ownerReady = true;
+    setStatus('bindStatus', '已绑定。');
+    sendPresence('online');
+  } catch (err) { setStatus('bindStatus', friendlyError(err), true); }
+});
+document.getElementById('saveWorkspace').addEventListener('click', async () => {
+  try {
+    await api('/v3/workspace', {kind:workspaceKind.value, title:workspaceTitle.value.trim(), body:workspaceBody.value.trim()});
+    setStatus('workspaceStatus', '已保存。');
+    workspaceTitle.value = workspaceBody.value = '';
+  } catch (err) { setStatus('workspaceStatus', friendlyError(err), true); }
+});
+document.getElementById('saveKnowledge').addEventListener('click', async () => {
+  try {
+    await api('/v3/knowledge', {title:knowledgeTitle.value.trim(), text:knowledgeText.value.trim(), origin:'document', document_id:knowledgeDoc.value.trim(), span:knowledgeSpan.value.trim(), audience_scope:'dyad_private', audience_people_ids:['owner'], audience_conversation_id:'local'});
+    setStatus('knowledgeStatus', '已保存。');
+    knowledgeTitle.value = knowledgeText.value = knowledgeDoc.value = knowledgeSpan.value = '';
+  } catch (err) { setStatus('knowledgeStatus', friendlyError(err), true); }
+});
+document.getElementById('submitACP').addEventListener('click', async () => {
+  try {
+    const risk = acpRisk.value;
+    const task = await api('/v3/acp/tasks', {goal:acpGoal.value.trim(), output_artifact:acpArtifact.value.trim(), done_when:['产出文件存在且内容非空'], budget_tokens:4000, max_steps:4, risk, approved:true, idempotency_key:crypto.randomUUID()});
+    setStatus('acpStatus', '已提交：' + (task.id || task.ID || 'task'));
+    acpGoal.value = acpArtifact.value = '';
+    refreshACPTasks();
+  } catch (err) { setStatus('acpStatus', friendlyError(err), true); }
+});
+async function refreshACPTasks() {
+  try {
+    const data = await api('/v3/acp/tasks');
+    const list = document.getElementById('acpTaskList');
+    list.innerHTML = '';
+    (data.tasks || []).forEach(task => {
+      const row = document.createElement('div');
+      row.className = 'goal';
+      const meta = task.metadata || {};
+      row.appendChild(document.createTextNode((task.goal || '') + ' · ' + statusText(task.status) + ' · ' + (task.output_artifact || '未命名产物')));
+      if (meta.requires_approval === true && meta.approved !== true) {
+        const approve = document.createElement('button');
+        approve.className = 'secondary';
+        approve.textContent = '批准';
+        approve.addEventListener('click', async () => {
+          try { await api('/v3/acp/tasks/approve', {task_id:task.id}); refreshACPTasks(); }
+          catch (err) { setStatus('acpStatus', friendlyError(err), true); }
+        });
+        row.appendChild(approve);
+      }
+      if (task.status !== 'succeeded' && task.status !== 'failed' && (meta.approved === true || meta.requires_approval !== true)) {
+        const run = document.createElement('button');
+        run.className = 'secondary';
+        run.textContent = '运行一步';
+        run.addEventListener('click', async () => {
+          try {
+            const result = await api('/v3/acp/tasks/run', {task_id:task.id});
+            setStatus('acpStatus', '已运行：' + statusText((result.task || {}).status));
+            refreshACPTasks();
+          } catch (err) { setStatus('acpStatus', friendlyError(err), true); }
+        });
+        row.appendChild(run);
+      }
+      if (task.status === 'succeeded' && task.output_artifact) {
+        const view = document.createElement('button');
+        view.className = 'secondary';
+        view.textContent = '查看产物';
+        view.addEventListener('click', async () => {
+          try {
+            const artifact = await api('/v3/acp/artifact?task_id=' + encodeURIComponent(task.id));
+            const detail = document.createElement('pre');
+            detail.textContent = artifact.content || '';
+            row.appendChild(detail);
+          } catch (err) { setStatus('acpStatus', friendlyError(err), true); }
+        });
+        row.appendChild(view);
+      }
+      list.appendChild(row);
+    });
+    if (!(data.tasks || []).length) list.textContent = '还没有长程任务。';
+  } catch (err) { document.getElementById('acpTaskList').textContent = friendlyError(err); }
+}
+document.getElementById('refreshACP').addEventListener('click', refreshACPTasks);
+document.getElementById('savePerson').addEventListener('click', async () => {
+  try {
+    const id = personID.value.trim();
+    await api('/v3/people', {id, display_name:personName.value.trim(), tier:personTier.value, important:personTier.value==='friend'||personTier.value==='intimate'});
+    if (personChannel.value.trim() && personExternal.value.trim()) {
+      await api('/v3/accounts/bind', {person_id:id, channel:personChannel.value.trim(), external_id:personExternal.value.trim(), conversation_id:personConversation.value.trim(), verified:true});
+    }
+    setStatus('personStatus', '已保存。');
+    personID.value = personName.value = personChannel.value = personExternal.value = personConversation.value = '';
+  } catch (err) { setStatus('personStatus', friendlyError(err), true); }
+});
+async function refreshGoals() {
+  try {
+    const data = await api('/v3/goals?status=open');
+    const list = document.getElementById('goalList');
+    list.innerHTML = '';
+    for (const goal of data.goals || []) {
+      const row = document.createElement('div');
+      row.style.margin = '8px 0';
+      const title = document.createElement('div');
+      const due = goal.due_text || (goal.due_at && !goal.due_at.startsWith('0001-') ? new Date(goal.due_at).toLocaleString() : '时间未明');
+      title.textContent = `${goal.text} · ${due}`;
+      row.appendChild(title);
+      const done = document.createElement('button');
+      done.textContent = '已完成';
+      done.className = 'secondary';
+      done.style.marginRight = '6px';
+      done.addEventListener('click', () => setGoalStatus(goal.id, 'done'));
+      const cancel = document.createElement('button');
+      cancel.textContent = '取消';
+      cancel.className = 'secondary';
+      cancel.addEventListener('click', () => setGoalStatus(goal.id, 'cancelled'));
+      row.appendChild(done); row.appendChild(cancel);
+      list.appendChild(row);
+    }
+    if (!(data.goals || []).length) list.textContent = '现在没有待履行的承诺。';
+  } catch {}
+}
+async function setGoalStatus(id, status) {
+  try {
+    await api('/v3/goals/status', {id, status});
+    setStatus('goalStatus', status === 'done' ? '已标记完成。' : '已取消。');
+    refreshGoals();
+  } catch (err) { setStatus('goalStatus', friendlyError(err), true); }
+}
+document.getElementById('refreshGoals').addEventListener('click', refreshGoals);
+async function refreshGrowth() {
+  try {
+    const data = await api('/v3/growth/proposals');
+    const list = document.getElementById('growthList');
+    list.innerHTML = '';
+    for (const proposal of data.proposals || []) {
+      const row = document.createElement('div');
+      row.style.margin = '8px 0';
+      const title = document.createElement('div');
+      const statusLabel = {shadow:'未完成，需故障恢复', completed:'已记录', applied:'已生效', rejected:'已放下'}[proposal.status] || proposal.status;
+      title.textContent = `${statusLabel} · ${proposal.summary || proposal.public_self_draft || '一份成长提案'}`;
+      row.appendChild(title);
+      list.appendChild(row);
+    }
+    if (!(data.proposals || []).length) list.textContent = '还没有成长记录。';
+  } catch {}
+}
+document.getElementById('refreshGrowth').addEventListener('click', refreshGrowth);
+document.getElementById('runGrowth').addEventListener('click', async () => {
+  try {
+    setStatus('growthStatus', '正在生成…');
+    await api('/v3/growth', {});
+    setStatus('growthStatus', '已完成一次回望。');
+    refreshGrowth();
+  } catch (err) { setStatus('growthStatus', friendlyError(err), true); }
+});
+let awayTimer = null;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(awayTimer);
+    awayTimer = setTimeout(() => sendPresence('away'), 1500);
+  } else {
+    clearTimeout(awayTimer);
+    awayTimer = null;
+    sendPresence('online');
+  }
+});
+function sendOffline() {
+  if (!ownerReady) return;
+  fetch('/v3/presence', {method:'POST', keepalive:true, headers:headers(), body:JSON.stringify({person_id:'owner',channel:'web',conversation_id:'local',state:'offline',last_active_at:new Date().toISOString()})}).catch(()=>{});
+}
+window.addEventListener('pagehide', sendOffline);
+window.addEventListener('beforeunload', sendOffline);
+refreshNow(); refreshOwner().then(() => sendPresence('online')); initializeFeed();
+refreshGoals(); refreshGrowth(); refreshACPTasks(); refreshStatus(); setInterval(refreshStatus, 15000); setInterval(refreshNow, 10000); setInterval(refreshOwner, 30000); setInterval(poll, 2000);
+</script>
+</body>
+</html>
