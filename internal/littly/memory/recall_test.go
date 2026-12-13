@@ -1,0 +1,163 @@
+package memory
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/felinics/memoh/internal/littly/store"
+)
+
+func openRecallStore(t *testing.T) *store.SQLiteEventStore {
+	t.Helper()
+	eventStore, err := store.OpenSQLiteEventStore(filepath.Join(t.TempDir(), "littly.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = eventStore.Close() })
+	return eventStore
+}
+
+func recallEvent(id, conversation, actor, content, audience string, audiencePeople []string, at time.Time) store.SourceEvent {
+	return store.SourceEvent{
+		ID:                id,
+		PersonID:          "littly",
+		ConversationID:    conversation,
+		ConversationType:  "private",
+		Channel:           "test",
+		ActorID:           actor,
+		PeerID:            actor,
+		ParticipantIDs:    []string{actor},
+		AudienceScope:     audience,
+		AudiencePeopleIDs: audiencePeople,
+		Role:              "user",
+		Kind:              store.EventKindMessage,
+		Content:           content,
+		OccurredAt:        at,
+		RecordedAt:        at,
+	}
+}
+
+func seedAudienceEvents(t *testing.T, eventStore store.EventStore) time.Time {
+	t.Helper()
+	start := time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)
+	events := []store.SourceEvent{
+		recallEvent("a-private", "conv-a", "person-a", "我明天要参加面试，有点紧张", store.AudienceDyadPrivate, []string{"person-a"}, start),
+		recallEvent("b-private", "conv-b", "person-b", "我下周要去旅行", store.AudienceDyadPrivate, []string{"person-b"}, start.Add(time.Second)),
+		recallEvent("public", "conv-public", "person-c", "公开发表过面试心得", store.AudienceAgentPublic, nil, start.Add(2*time.Second)),
+		recallEvent("group", "group-1", "person-d", "群里说过面试地点", store.AudienceGroupShared, nil, start.Add(3*time.Second)),
+		recallEvent("whisper", "internal", "littly", "她偷偷担心面试", store.AudienceAgentPrivate, nil, start.Add(4*time.Second)),
+	}
+	if _, err := eventStore.AppendEvents(context.Background(), events...); err != nil {
+		t.Fatalf("append events: %v", err)
+	}
+	return start
+}
+
+func TestLexicalRecallEnforcesDyadAudience(t *testing.T) {
+	eventStore := openRecallStore(t)
+	seedAudienceEvents(t, eventStore)
+	recaller := NewLexicalRecaller(eventStore)
+	items, err := recaller.Recall(context.Background(), RecallQuery{
+		InstanceID: "littly",
+		Viewer:     Viewer{PeopleID: "person-a", ConversationID: "conv-a"},
+		Text:       "面试",
+		Limit:      10,
+	})
+	if err != nil {
+		t.Fatalf("recall: %v", err)
+	}
+	if len(items) == 0 {
+		t.Fatal("expected recall items")
+	}
+	for _, item := range items {
+		if item.SourceEventID == "b-private" || item.SourceEventID == "whisper" {
+			t.Fatalf("viewer A received forbidden item %+v", item)
+		}
+	}
+	foundA := false
+	foundPublic := false
+	for _, item := range items {
+		foundA = foundA || item.SourceEventID == "a-private"
+		foundPublic = foundPublic || item.SourceEventID == "public"
+		if item.SourceEventID == "" || item.Text == "" {
+			t.Fatalf("item lacks provenance or text: %+v", item)
+		}
+	}
+	if !foundA || !foundPublic {
+		t.Fatalf("expected A private and public memories, got %+v", items)
+	}
+}
+
+func TestLexicalRecallFailsClosedForOtherPersonAndInnerMaterial(t *testing.T) {
+	eventStore := openRecallStore(t)
+	seedAudienceEvents(t, eventStore)
+	recaller := NewLexicalRecaller(eventStore)
+	items, err := recaller.Recall(context.Background(), RecallQuery{
+		InstanceID: "littly",
+		Viewer:     Viewer{PeopleID: "person-b", ConversationID: "conv-b"},
+		Text:       "面试 紧张",
+		Limit:      10,
+	})
+	if err != nil {
+		t.Fatalf("recall: %v", err)
+	}
+	for _, item := range items {
+		if item.SourceEventID == "a-private" || item.SourceEventID == "whisper" || item.SourceEventID == "group" {
+			t.Fatalf("viewer B received forbidden item %+v", item)
+		}
+	}
+}
+
+func TestLexicalRecallGroupSharedOnlyInsideSameGroup(t *testing.T) {
+	eventStore := openRecallStore(t)
+	seedAudienceEvents(t, eventStore)
+	recaller := NewLexicalRecaller(eventStore)
+	inside, err := recaller.Recall(context.Background(), RecallQuery{
+		InstanceID: "littly",
+		Viewer:     Viewer{PeopleID: "person-d", ConversationID: "group-1"},
+		Text:       "面试",
+	})
+	if err != nil {
+		t.Fatalf("inside recall: %v", err)
+	}
+	foundGroup := false
+	for _, item := range inside {
+		foundGroup = foundGroup || item.SourceEventID == "group"
+	}
+	if !foundGroup {
+		t.Fatalf("same group did not recall group memory: %+v", inside)
+	}
+	outside, err := recaller.Recall(context.Background(), RecallQuery{
+		InstanceID: "littly",
+		Viewer:     Viewer{PeopleID: "person-d", ConversationID: "group-2"},
+		Text:       "面试",
+	})
+	if err != nil {
+		t.Fatalf("outside recall: %v", err)
+	}
+	for _, item := range outside {
+		if item.SourceEventID == "group" {
+			t.Fatalf("group memory leaked into another group: %+v", outside)
+		}
+	}
+}
+
+func TestLexicalRecallAllowsEmptyResult(t *testing.T) {
+	eventStore := openRecallStore(t)
+	seedAudienceEvents(t, eventStore)
+	recaller := NewLexicalRecaller(eventStore)
+	items, err := recaller.Recall(context.Background(), RecallQuery{
+		InstanceID: "littly",
+		Viewer:     Viewer{PeopleID: "person-a", ConversationID: "conv-a"},
+		Text:       "完全无关的量子香蕉",
+		MinScore:   0.9,
+	})
+	if err != nil {
+		t.Fatalf("recall: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("empty recall was filled with irrelevant memories: %+v", items)
+	}
+}

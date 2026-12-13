@@ -22,7 +22,7 @@ func TestKernelHasNoLittlyDependency(t *testing.T) {
 	}
 }
 
-func TestLifeDoesNotImportLegacyMemohCore(t *testing.T) {
+func TestV3DomainDoesNotImportLegacyMemohCore(t *testing.T) {
 	forbidden := []string{
 		modulePrefix + "internal/agent",
 		modulePrefix + "internal/bots",
@@ -30,43 +30,64 @@ func TestLifeDoesNotImportLegacyMemohCore(t *testing.T) {
 		modulePrefix + "internal/session",
 		modulePrefix + "internal/workspace",
 	}
-	for _, imported := range packageImports(t, "internal/littly/life") {
-		for _, prefix := range forbidden {
-			if strings.HasPrefix(imported, prefix) {
-				t.Fatalf("life imported legacy Memoh package %s", imported)
+	for _, pkg := range []string{"life", "brain", "memory", "tools"} {
+		for _, imported := range packageImports(t, "internal/littly/"+pkg) {
+			for _, prefix := range forbidden {
+				if strings.HasPrefix(imported, prefix) {
+					t.Fatalf("%s imported legacy Memoh package %s", pkg, imported)
+				}
 			}
 		}
 	}
 }
 
-func TestLifeOnlyDependsOnKernelInsideLittly(t *testing.T) {
-	for _, imported := range packageImports(t, "internal/littly/life") {
-		if strings.HasPrefix(imported, modulePrefix+"internal/littly") &&
-			!strings.HasPrefix(imported, modulePrefix+"internal/littly/kernel") {
-			t.Fatalf("life may only depend on kernel inside Littly; imports %s", imported)
+func TestV3DomainDependencyDirection(t *testing.T) {
+	allowed := map[string][]string{
+		"life":   {"internal/littly/kernel", "internal/littly/store", "internal/littly/memory"},
+		"brain":  {"internal/littly/kernel", "internal/littly/store", "internal/littly/memory"},
+		"memory": {"internal/littly/kernel", "internal/littly/store"},
+		"tools":  {"internal/littly/kernel", "internal/littly/store"},
+	}
+	for pkg, allowedPrefixes := range allowed {
+		for _, imported := range packageImports(t, "internal/littly/"+pkg) {
+			if !strings.HasPrefix(imported, modulePrefix+"internal/littly") {
+				continue
+			}
+			ok := false
+			for _, prefix := range allowedPrefixes {
+				if strings.HasPrefix(imported, modulePrefix+prefix) {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				t.Fatalf("%s imports disallowed Littly package %s", pkg, imported)
+			}
 		}
 	}
 }
 
-func TestLifeDoesNotReadWallClockDirectly(t *testing.T) {
+func TestDomainLogicDoesNotReadWallClockDirectly(t *testing.T) {
 	root := repoRoot(t)
-	dir := filepath.Join(root, "internal", "littly", "life")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
-			continue
-		}
-		path := filepath.Join(dir, entry.Name())
-		raw, err := os.ReadFile(path)
+	for _, pkg := range []string{"life", "brain", "memory", "tools"} {
+		dir := filepath.Join(root, "internal", "littly", pkg)
+		entries, err := os.ReadDir(dir)
 		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
+			t.Fatalf("read %s: %v", dir, err)
 		}
-		for _, forbidden := range []string{"time.Now(", "time.Sleep("} {
-			if strings.Contains(string(raw), forbidden) {
-				t.Fatalf("%s uses %s directly; inject kernel.Clock instead", path, forbidden)
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+				continue
+			}
+			path := filepath.Join(dir, entry.Name())
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", path, err)
+			}
+			for _, forbidden := range []string{"time.Now(", "time.Sleep("} {
+				if strings.Contains(string(raw), forbidden) {
+					t.Fatalf("%s uses %s directly; inject kernel.Clock instead", path, forbidden)
+				}
 			}
 		}
 	}
