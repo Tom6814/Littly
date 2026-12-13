@@ -264,6 +264,9 @@ func ValidateGrowthProposal(proposal GrowthProposal) error {
 	if strings.TrimSpace(proposal.ID) == "" || strings.TrimSpace(proposal.InstanceID) == "" {
 		return fmt.Errorf("growth proposal id and instance id are required")
 	}
+	if strings.TrimSpace(proposal.Summary) == "" {
+		return fmt.Errorf("growth proposal %q summary is required", proposal.ID)
+	}
 	switch proposal.Outcome {
 	case GrowthOutcomeNoChange:
 		if len(proposal.Patches) != 0 || strings.TrimSpace(proposal.PublicSelfDraft) != "" {
