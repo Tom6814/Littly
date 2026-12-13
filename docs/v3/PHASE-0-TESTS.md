@@ -183,11 +183,15 @@ Phase 0 完成的最低条件：
 
 对应 SPEC §12.4。
 
-- [ ] evidence-bound growth 通过 schema/privacy/immutable-base 校验后自动修改 SELF，并留下可回滚版本和 receipt；
+- [ ] `no_change` 是成功结果：不改 SELF、不进入失败态、不产生 revision；
+- [ ] `observation` 归档为 append-only growth observation，可供后续 Growth 回望，但不改 SELF、不注入普通对话；
+- [ ] evidence-bound `revision` 通过 schema/privacy/immutable-base/BaseVersion 校验后自动局部 patch SELF，并留下可回滚版本和 receipt；
+- [ ] revision 只修改指定 section；未涉及的稳定/近期/关系内容保持字节级不变；
 - [ ] evidence id 不存在时校验失败；
-- [ ] Growth prompt 包含当前 SELF 版本/时间与事件时间戳；当前 SELF 更新后的行为被标记为弱证据；
+- [ ] Growth prompt 包含当前 SELF 版本/时间、事件时间戳与既往 observation；当前 SELF 更新后的行为被标记为弱证据；
+- [ ] mood 不能 revision；tendency 只能 patch recent；values 只能 patch stable；单次重要事件不得被 prompt 协议允许直接重写价值观；
 - [ ] SELF public addendum 注入聊天时被明确 frame 为描述性自我理解，而非行为指令；
-- [ ] SELF 每次修改都有完整历史快照、diff 与 append-only rollback（恢复也产生新版本）；
+- [ ] SELF 每次修改都有完整历史快照、diff 与 append-only rollback（恢复也产生新版本）；BaseVersion 过期的 patch 必须冲突失败；
 - [ ] immutable base diff 出现时校验失败；
 - [ ] private evidence 生成 public self 时触发 audience 检查；
 - [ ] growth version 可回滚；无效 proposal 失败且不进入人工审批等待态；

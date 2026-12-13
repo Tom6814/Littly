@@ -46,6 +46,26 @@ func TestPostgresPersonaStorePersistsNowGoalsSelfAndWorkspace(t *testing.T) {
 	if self, found, err := store.Self(ctx, "pg_"+suffix); err != nil || !found || self.Version != 2 || self.PublicAddendum != "public" {
 		t.Fatalf("self wrong: %+v found=%v err=%v", self, found, err)
 	}
+	optimistic := SelfState{InstanceID: "pg_" + suffix, ImmutableBase: "base", PublicAddendum: "public v2", PrivateSelf: "private", Version: 3, UpdatedAt: now.Add(time.Minute)}
+	ok, err := store.PutSelfIfVersion(ctx, optimistic, 2)
+	if err != nil || !ok {
+		t.Fatalf("self optimistic update failed: ok=%v err=%v", ok, err)
+	}
+	stale := optimistic
+	stale.Version = 4
+	stale.PublicAddendum = "stale"
+	ok, err = store.PutSelfIfVersion(ctx, stale, 2)
+	if err != nil || ok {
+		t.Fatalf("stale self version unexpectedly applied: ok=%v err=%v", ok, err)
+	}
+	proposal := GrowthProposal{ID: "pg_growth_" + suffix, InstanceID: "pg_" + suffix, Outcome: GrowthOutcomeRevision, Scope: GrowthScopeTendency, Summary: "观察", Patches: []SelfPatch{{Section: SelfSectionRecent, Operation: "replace", Content: "最近更安静", Reason: "证据"}}, BaseVersion: 3, PublicSelfDraft: "## 近期倾向\n最近更安静", EvidenceEventIDs: []string{"ev"}, Status: GrowthShadow, CreatedAt: now}
+	if err := store.PutGrowthProposal(ctx, proposal); err != nil {
+		t.Fatalf("put growth proposal: %v", err)
+	}
+	loaded, found, err := store.GrowthProposal(ctx, proposal.ID)
+	if err != nil || !found || loaded.Outcome != GrowthOutcomeRevision || len(loaded.Patches) != 1 || loaded.BaseVersion != 3 {
+		t.Fatalf("growth proposal roundtrip wrong: %+v found=%v err=%v", loaded, found, err)
+	}
 	item := WorkspaceItem{ID: "pg_ws_" + suffix, InstanceID: "pg_" + suffix, Kind: WorkspaceNote, Title: "读书", Body: "今晚继续", SourceEventIDs: []string{"ev"}, CreatedAt: now, UpdatedAt: now}
 	if err := store.PutWorkspaceItem(ctx, item); err != nil {
 		t.Fatalf("put workspace: %v", err)

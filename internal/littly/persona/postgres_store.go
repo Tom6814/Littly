@@ -106,6 +106,17 @@ func (s *PostgresStore) migrate() error {
 	if _, err := s.db.Exec(`ALTER TABLE v3_goals ADD COLUMN IF NOT EXISTS target_person_id TEXT NOT NULL DEFAULT ''`); err != nil {
 		return fmt.Errorf("persona migrate goal target column: %w", err)
 	}
+	for _, stmt := range []string{
+		`ALTER TABLE v3_growth_proposals ADD COLUMN IF NOT EXISTS outcome TEXT NOT NULL DEFAULT 'revision'`,
+		`ALTER TABLE v3_growth_proposals ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'stable_trait'`,
+		`ALTER TABLE v3_growth_proposals ADD COLUMN IF NOT EXISTS observation TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v3_growth_proposals ADD COLUMN IF NOT EXISTS patches TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE v3_growth_proposals ADD COLUMN IF NOT EXISTS base_version BIGINT NOT NULL DEFAULT 0`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("persona migrate growth columns: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -204,13 +215,13 @@ func (s *PostgresStore) Goals(ctx context.Context, query GoalQuery) ([]Goal, err
 }
 
 func (s *PostgresStore) GrowthProposal(ctx context.Context, id string) (GrowthProposal, bool, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, instance_id, summary, public_self_draft, private_notes, evidence_event_ids, status, created_at
+	row := s.db.QueryRowContext(ctx, `SELECT id, instance_id, outcome, scope, summary, observation, patches, base_version, public_self_draft, private_notes, evidence_event_ids, status, created_at
 		FROM v3_growth_proposals WHERE id = ?`, id)
 	var proposal GrowthProposal
-	var evidence string
+	var evidence, patches string
 	var createdAt int64
-	err := row.Scan(&proposal.ID, &proposal.InstanceID, &proposal.Summary, &proposal.PublicSelfDraft,
-		&proposal.PrivateNotes, &evidence, &proposal.Status, &createdAt)
+	err := row.Scan(&proposal.ID, &proposal.InstanceID, &proposal.Outcome, &proposal.Scope, &proposal.Summary, &proposal.Observation,
+		&patches, &proposal.BaseVersion, &proposal.PublicSelfDraft, &proposal.PrivateNotes, &evidence, &proposal.Status, &createdAt)
 	if err == sql.ErrNoRows {
 		return GrowthProposal{}, false, nil
 	}
@@ -218,6 +229,7 @@ func (s *PostgresStore) GrowthProposal(ctx context.Context, id string) (GrowthPr
 		return GrowthProposal{}, false, err
 	}
 	_ = json.Unmarshal([]byte(evidence), &proposal.EvidenceEventIDs)
+	_ = json.Unmarshal([]byte(patches), &proposal.Patches)
 	proposal.CreatedAt = nanoTime(createdAt)
 	return proposal, true, nil
 }
@@ -256,6 +268,36 @@ func (s *PostgresStore) PutSelf(ctx context.Context, state SelfState) error {
 	return err
 }
 
+func (s *PostgresStore) PutSelfIfVersion(ctx context.Context, state SelfState, expectedVersion int64) (bool, error) {
+	if err := ValidateSelfState(state); err != nil {
+		return false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	boundTx := storeutil.PostgresTx{Tx: tx}
+	result, err := boundTx.ExecContext(ctx, `UPDATE v3_self_states SET immutable_base=?, public_addendum=?, private_self=?, version=?, updated_at=?
+		WHERE instance_id=? AND version=?`, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, state.Version, unixNano(state.UpdatedAt), state.InstanceID, expectedVersion)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected == 0 {
+		return false, nil
+	}
+	if _, err := boundTx.ExecContext(ctx, `INSERT INTO v3_self_revisions(instance_id, version, immutable_base, public_addendum, private_self, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(instance_id, version) DO NOTHING`,
+		state.InstanceID, state.Version, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, unixNano(state.UpdatedAt)); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 func (s *PostgresStore) SelfRevisions(ctx context.Context, instanceID string, limit int) ([]SelfState, error) {
 	if limit <= 0 {
 		limit = 20
@@ -284,11 +326,14 @@ func (s *PostgresStore) PutGrowthProposal(ctx context.Context, proposal GrowthPr
 		return err
 	}
 	raw, _ := json.Marshal(proposal.EvidenceEventIDs)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_growth_proposals(id, instance_id, summary, public_self_draft, private_notes, evidence_event_ids, status, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET summary=excluded.summary, public_self_draft=excluded.public_self_draft,
-		private_notes=excluded.private_notes, evidence_event_ids=excluded.evidence_event_ids, status=excluded.status`,
-		proposal.ID, proposal.InstanceID, proposal.Summary, proposal.PublicSelfDraft, proposal.PrivateNotes, string(raw), proposal.Status, unixNano(proposal.CreatedAt))
+	patches, _ := json.Marshal(proposal.Patches)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_growth_proposals(id, instance_id, outcome, scope, summary, observation, patches, base_version, public_self_draft, private_notes, evidence_event_ids, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET outcome=excluded.outcome, scope=excluded.scope, summary=excluded.summary,
+		observation=excluded.observation, patches=excluded.patches, base_version=excluded.base_version,
+		public_self_draft=excluded.public_self_draft, private_notes=excluded.private_notes,
+		evidence_event_ids=excluded.evidence_event_ids, status=excluded.status`,
+		proposal.ID, proposal.InstanceID, proposal.Outcome, proposal.Scope, proposal.Summary, proposal.Observation, string(patches), proposal.BaseVersion, proposal.PublicSelfDraft, proposal.PrivateNotes, string(raw), proposal.Status, unixNano(proposal.CreatedAt))
 	return err
 }
 
@@ -296,7 +341,7 @@ func (s *PostgresStore) GrowthProposals(ctx context.Context, instanceID string, 
 	if limit <= 0 {
 		limit = 20
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, instance_id, summary, public_self_draft, private_notes, evidence_event_ids, status, created_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, instance_id, outcome, scope, summary, observation, patches, base_version, public_self_draft, private_notes, evidence_event_ids, status, created_at
 		FROM v3_growth_proposals WHERE instance_id = ? ORDER BY created_at DESC LIMIT ?`, instanceID, limit)
 	if err != nil {
 		return nil, err
@@ -305,13 +350,14 @@ func (s *PostgresStore) GrowthProposals(ctx context.Context, instanceID string, 
 	out := []GrowthProposal{}
 	for rows.Next() {
 		var proposal GrowthProposal
-		var evidence string
+		var evidence, patches string
 		var createdAt int64
-		if err := rows.Scan(&proposal.ID, &proposal.InstanceID, &proposal.Summary, &proposal.PublicSelfDraft,
-			&proposal.PrivateNotes, &evidence, &proposal.Status, &createdAt); err != nil {
+		if err := rows.Scan(&proposal.ID, &proposal.InstanceID, &proposal.Outcome, &proposal.Scope, &proposal.Summary, &proposal.Observation,
+			&patches, &proposal.BaseVersion, &proposal.PublicSelfDraft, &proposal.PrivateNotes, &evidence, &proposal.Status, &createdAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(evidence), &proposal.EvidenceEventIDs)
+		_ = json.Unmarshal([]byte(patches), &proposal.Patches)
 		proposal.CreatedAt = nanoTime(createdAt)
 		out = append(out, proposal)
 	}

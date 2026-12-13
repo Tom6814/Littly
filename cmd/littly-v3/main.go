@@ -32,7 +32,7 @@ func main() {
 	dataDir := flag.String("data", envDefault("LITTLY_V3_DATA", ".littly-v3"), "v3 data directory")
 	person := flag.String("person", "owner", "local person id")
 	dream := flag.Bool("dream", false, "run one dream consolidation batch")
-	growth := flag.Bool("growth", false, "run one growth shadow proposal")
+	growth := flag.Bool("growth", false, "run one reflective growth pass")
 	serve := flag.Bool("serve", false, "serve local HTTP API")
 	addr := flag.String("addr", envDefault("LITTLY_V3_ADDR", "127.0.0.1:18081"), "local HTTP listen address")
 	postgresDSN := flag.String("postgres-dsn", os.Getenv("LITTLY_V3_POSTGRES_DSN"), "PostgreSQL DSN for v3 source events; empty uses local SQLite")
@@ -139,7 +139,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "growth failed: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("growth shadow proposal: %s\n", result.Proposal.ID)
+		fmt.Printf("growth %s proposal: %s\n", result.Proposal.Outcome, result.Proposal.ID)
 		return
 	}
 

@@ -53,13 +53,13 @@ func localReply(input, lastUser string) string {
 		}
 		return `{"memories":[{"text":"这段本地开发对话曾经发生过","source_event_ids":["` + ids[0] + `"],"confidence":0.5,"uncertain":true}],"diary":"今天有人来过，我记下了一点相处的痕迹。","whisper":"我想慢慢记住这些真实发生的事。"}`
 	}
-	if strings.Contains(input, "evidence_event_ids") || strings.Contains(input, "public_self_draft") {
+	if strings.Contains(input, "evidence_event_ids") {
 		ids := eventIDPattern.FindAllString(input, 2)
 		id := "missing"
 		if len(ids) > 0 {
 			id = strings.TrimSuffix(strings.TrimPrefix(ids[0], "["), "]")
 		}
-		return `{"summary":"本地开发影子提案","public_self_draft":"我会珍惜真实发生过的相处。","private_notes":"offline development","evidence_event_ids":["` + id + `"]}`
+		return `{"outcome":"revision","scope":"tendency","summary":"本地开发近期倾向修订","patches":[{"section":"recent","operation":"replace","content":"最近我会珍惜真实发生过的相处。","reason":"本地开发证据显示她持续珍视真实相处"}],"private_notes":"offline development","evidence_event_ids":["` + id + `"]}`
 	}
 	semanticInput := strings.TrimSpace(lastUser)
 	if semanticInput == "" {

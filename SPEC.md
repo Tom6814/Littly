@@ -408,9 +408,9 @@ NOW MUST 由结构化状态或专用 `update_now` 工具安全渲染；模型 MU
 
 ### §12.1 SELF.md 结构
 
-SELF MUST 分为 immutable base、public-safe addendum、private/internal self。Growth MUST NOT 修改 immutable base。注入对话时，public-safe addendum MUST 被经验编译器明确表述为“她此刻对自己的理解”，不得裸奔成逐条必须执行的行为指令；习惯、口癖和近期倾向是描述性、可变化、可重新出现的表现，而不是 obedience rules。
+SELF MUST 分为 immutable base、public-safe addendum、private/internal self。Public/private 是可见范围；stable/recent/contextual 是内容性质，二者 MUST NOT 混成同一个维度。Growth MUST NOT 修改 immutable base。public-safe addendum SHOULD 用 Markdown 语义组织为：稳定自我理解、近期倾向、关系中的不同表现；这 MUST NOT 演化成新的心理特质数据库。注入对话时，public-safe addendum MUST 被经验编译器明确表述为“她此刻对自己的理解”，不得裸奔成逐条必须执行的行为指令；习惯、口癖和近期倾向是描述性、可变化、可重新出现的表现，而不是 obedience rules。
 
-所有 SELF 修改 MUST 有版本、diff、证据、生成时间和回滚路径。自动 patch MUST 支持冲突检测；若基础文本已被后续版本改变，不得盲目覆盖。
+所有 SELF 修改 MUST 有版本、diff、证据、生成时间和回滚路径。自动修改 MUST 是指明 section/operation/reason 的局部 patch，MUST NOT 每周生成并覆盖整份 public self。自动 patch MUST 支持 BaseVersion/乐观并发冲突检测；若基础文本已被后续版本改变，不得盲目覆盖。
 
 ### §12.2 Dream
 
@@ -434,19 +434,21 @@ Dream/Growth 使用 transcript 时 SHOULD 将说话人重标为明确角色（�
 
 ### §12.4 Growth
 
-Growth 是周度/年度级潜意识复盘，不得处理日常流水。经过证据、隐私和 schema 校验的成长 SHOULD 自动生效；主人 MAY 审计、回滚或暂停环境，但 MUST NOT 成为她自我成长的常规审批者。
+Growth 是周度/年度级潜意识复盘，不得处理日常流水，也不是人格编辑器。它 MUST 输出三种之一：`no_change`（正常成功）、`observation`（值得继续回望但暂不进入稳定 SELF）、`revision`（局部自我理解已经值得纳入 SELF）。`no_change` 连续出现 MUST 被视为健康结果，不得为了证明 Growth 有价值而制造人格变化。经过证据、隐私、scope 和 patch schema 校验的 revision SHOULD 自动生效；主人 MAY 审计、回滚或在底层故障时恢复数据，但 MUST NOT 成为她自我成长的常规审批者，也不得把回滚当日常人格编辑工具。
 
-每次自动生效 MUST 满足以下验证；不满足时失败并留下 receipt，而不是等待主人批准：
+每次 revision 自动生效 MUST 满足以下验证；不满足时失败并留下 receipt，而不是等待主人批准：
 
-- evidence ids 存在且可访问；
-- Growth 输入 MUST 包含当前 SELF 的版本/更新时间和带时间戳的证据；发生在当前 SELF 更新之后的行为 MUST 被标记为可能受自我理解影响的弱证据，不得被当作完全独立的人格证据；
-- diff schema 校验通过；
+- evidence ids 存在且可访问；observation/revision MUST 有证据，no_change MAY 没有新证据；
+- Growth 输入 MUST 包含当前 SELF 的版本/更新时间、带时间戳的证据和既往 growth observation；发生在当前 SELF 更新之后的行为 MUST 被标记为可能受自我理解影响的弱证据，不得被当作完全独立的人格证据；
+- scope MUST 区分 `mood` / `tendency` / `stable_trait` / `values`；mood MUST NOT revision，tendency 只能 patch recent，values 只能 patch stable；
+- 重要事件 MAY 立即触发 observation 或重新思考，但 MUST NOT 仅凭单次冲击直接重写价值观。价值观变化 SHOULD 由不同时间的经历、反思、前后观点差异和反例材料支持；系统 MUST NOT 用简单 observation 条数、事件条数或数值评分机械判定价值观是否已经改变；
+- revision MUST 是局部 patch，且不得重写未涉及的 section；
 - immutable base 未变；
 - 单次变化幅度受限；
-- 版本可回滚；
+- BaseVersion 与当前版本一致，版本可回滚；
 - 泄漏/audience 检查通过；至少 MUST 有机械 backstop 阻止 public-safe 文本长段逐字复制非公开证据。
 
-Shadow/影子提案 MAY 作为调试和审计表示存在，但 MUST NOT 被设计成常规人工批准队列。
+Growth observation MUST 作为 append-only 的内心反思证据归档，供后续 Growth 回望；它 MUST NOT 注入普通对话或改写 SELF。proposal 的 private_notes 是审计说明，不是可整段覆盖 private/internal self 的 patch surface。Shadow/影子提案 MAY 作为调试和审计表示存在，但 MUST NOT 被设计成常规人工批准队列。
 
 ### §12.5 机制整数
 

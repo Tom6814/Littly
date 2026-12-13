@@ -23,20 +23,20 @@ func openGrowthPersonaStore(t *testing.T) *persona.SQLiteStore {
 	return store
 }
 
-func TestGrowthRunnerStoresEvidenceBoundShadowProposalOnly(t *testing.T) {
+func TestGrowthRunnerStoresEvidenceBoundObservationWithoutSelfChange(t *testing.T) {
 	ctx := context.Background()
 	eventStore := openLifeEventStore(t)
 	seedDreamEvents(t, eventStore)
 	personaStore := openGrowthPersonaStore(t)
 	model := &brain.FakeChatModel{}
-	model.Queue(brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, Content: `{"summary":"她开始更认真地对待别人的紧张","public_self_draft":"我会把别人托付给我的重要时刻放在心上。","private_notes":"面试承诺需要跟进","evidence_event_ids":["dream-u1","dream-a1","missing"]}`}, Usage: brain.Usage{TotalTokens: 44}}, nil)
+	model.Queue(brain.ChatResponse{Message: brain.Message{Role: brain.RoleAssistant, Content: `{"outcome":"observation","scope":"tendency","summary":"她开始更认真地对待别人的紧张","observation":"她似乎把别人托付的重要时刻放在心上了。","private_notes":"面试承诺需要跟进","evidence_event_ids":["dream-u1","dream-a1","missing"]}`}, Usage: brain.Usage{TotalTokens: 44}}, nil)
 	runner := NewGrowthRunner(eventStore, personaStore, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 3, 0, 0, 0, time.UTC)))
 	result, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-test"})
 	if err != nil {
 		t.Fatalf("growth run: %v", err)
 	}
-	if result.Proposal.Status != persona.GrowthShadow {
-		t.Fatalf("growth was activated instead of shadow: %+v", result.Proposal)
+	if result.Proposal.Status != persona.GrowthCompleted || result.Applied {
+		t.Fatalf("observation must complete without self revision: %+v applied=%v", result.Proposal, result.Applied)
 	}
 	if len(result.Proposal.EvidenceEventIDs) != 2 {
 		t.Fatalf("invalid evidence was not dropped: %+v", result.Proposal.EvidenceEventIDs)
@@ -59,7 +59,7 @@ func TestGrowthRunnerRejectsProposalWithoutValidEvidence(t *testing.T) {
 	seedDreamEvents(t, eventStore)
 	personaStore := openGrowthPersonaStore(t)
 	model := &brain.FakeChatModel{}
-	model.QueueText(`{"summary":"x","public_self_draft":"y","evidence_event_ids":["missing"]}`)
+	model.QueueText(`{"outcome":"observation","scope":"tendency","summary":"x","observation":"y","evidence_event_ids":["missing"]}`)
 	runner := NewGrowthRunner(eventStore, personaStore, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 3, 0, 0, 0, time.UTC)))
 	_, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-bad"})
 	if err == nil {
@@ -71,13 +71,13 @@ func TestGrowthRunnerRejectsProposalWithoutValidEvidence(t *testing.T) {
 	}
 }
 
-func TestGrowthRunnerSuccessfulReplayUsesExistingShadowProposal(t *testing.T) {
+func TestGrowthRunnerSuccessfulReplayUsesExistingObservation(t *testing.T) {
 	ctx := context.Background()
 	eventStore := openLifeEventStore(t)
 	seedDreamEvents(t, eventStore)
 	personaStore := openGrowthPersonaStore(t)
 	model := &brain.FakeChatModel{}
-	output := `{"summary":"她开始更认真地对待别人的紧张","public_self_draft":"我会把别人托付给我的重要时刻放在心上。","private_notes":"面试承诺需要跟进","evidence_event_ids":["dream-u1","dream-a1"]}`
+	output := `{"outcome":"observation","scope":"tendency","summary":"她开始更认真地对待别人的紧张","observation":"她似乎把别人托付的重要时刻放在心上了。","private_notes":"面试承诺需要跟进","evidence_event_ids":["dream-u1","dream-a1"]}`
 	model.QueueText(output)
 	runner := NewGrowthRunner(eventStore, personaStore, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 3, 0, 0, 0, time.UTC)))
 	first, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly"})
@@ -110,7 +110,7 @@ func TestGrowthRunnerRejectsPublicSelfThatEchoesPrivateEvidence(t *testing.T) {
 	}
 	personaStore := openGrowthPersonaStore(t)
 	model := &brain.FakeChatModel{}
-	model.QueueText(`{"summary":"她听到了对方的紧张","public_self_draft":"我明天面试，真的很紧张，怕自己表现不好","evidence_event_ids":["private-confidence"]}`)
+	model.QueueText(`{"outcome":"revision","scope":"values","summary":"她听到了对方的紧张","patches":[{"section":"stable","operation":"replace","content":"我明天面试，真的很紧张，怕自己表现不好","reason":"错误地把私密原话当成稳定自我"}],"evidence_event_ids":["private-confidence"]}`)
 	runner := NewGrowthRunner(eventStore, personaStore, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 3, 0, 0, 0, time.UTC)))
 	_, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-leak"})
 	if err == nil || !strings.Contains(err.Error(), "echoes private evidence") {
@@ -133,7 +133,7 @@ func TestGrowthRunnerAutomaticallyAppliesValidatedSelfGrowth(t *testing.T) {
 		t.Fatal(err)
 	}
 	model := &brain.FakeChatModel{}
-	model.QueueText(`{"summary":"她开始更认真地对待别人的紧张","public_self_draft":"我会把别人托付给我的重要时刻放在心上。","private_notes":"面试承诺需要跟进","evidence_event_ids":["dream-u1","dream-a1"]}`)
+	model.QueueText(`{"outcome":"revision","scope":"tendency","summary":"她开始更认真地对待别人的紧张","patches":[{"section":"recent","operation":"replace","content":"最近我会把别人托付给我的重要时刻放在心上。","reason":"她反复记住并跟进别人的紧张时刻"}],"private_notes":"面试承诺需要跟进","evidence_event_ids":["dream-u1","dream-a1"]}`)
 	runner := NewGrowthRunner(eventStore, personaStore, model, clock)
 	runner.SetSelfService(self)
 	result, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-auto"})
@@ -174,7 +174,7 @@ func TestGrowthPromptSeesCurrentSelfAndDiscountsSelfInfluencedEvidence(t *testin
 		t.Fatal(err)
 	}
 	model := &brain.FakeChatModel{}
-	model.QueueText(`{"summary":"没有足够证据支持稳定变化","public_self_draft":"我仍在观察自己最近的安静。","evidence_event_ids":["quiet-after-self"]}`)
+	model.QueueText(`{"outcome":"no_change","scope":"tendency","summary":"没有足够证据支持稳定变化","evidence_event_ids":["quiet-after-self"]}`)
 	runner := NewGrowthRunner(eventStore, personaStore, model, clock)
 	if _, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-context"}); err != nil {
 		t.Fatal(err)
@@ -186,7 +186,71 @@ func TestGrowthPromptSeesCurrentSelfAndDiscountsSelfInfluencedEvidence(t *testin
 		}
 	}
 	system := model.Requests[0].Messages[0].Content
-	if !strings.Contains(system, "不是另一个人格") || !strings.Contains(system, "不能直接证明稳定人格") {
+	if !strings.Contains(system, "不是另一个人格") || !strings.Contains(system, "不能仅凭单次冲击直接重写价值观") {
 		t.Fatalf("growth system prompt does not bound observer/self-reinforcement semantics:\n%s", system)
+	}
+}
+
+func TestGrowthNoChangeIsSuccessfulAndLeavesSelfUntouched(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	personaStore := openGrowthPersonaStore(t)
+	clock := kernel.NewVirtualClock(time.Date(2026, 5, 2, 3, 0, 0, 0, time.UTC))
+	self := persona.NewSelfService(personaStore, clock, "littly")
+	if _, err := self.EnsureSeeded(ctx, "稳定底色"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := self.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"outcome":"no_change","scope":"tendency","summary":"这些日子没有形成新的稳定自我理解","evidence_event_ids":[]}`)
+	runner := NewGrowthRunner(eventStore, personaStore, model, clock)
+	runner.SetSelfService(self)
+	result, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-no-change"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Applied || result.Proposal.Outcome != persona.GrowthOutcomeNoChange || result.Proposal.Status != persona.GrowthCompleted {
+		t.Fatalf("no-change growth treated as failure or revision: %+v applied=%v", result.Proposal, result.Applied)
+	}
+	after, err := self.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Version != before.Version || after.PublicAddendum != before.PublicAddendum || after.PrivateSelf != before.PrivateSelf {
+		t.Fatalf("no-change growth modified self: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestGrowthObservationIsArchivedAsReflectiveEvidenceNotSelf(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	personaStore := openGrowthPersonaStore(t)
+	clock := kernel.NewVirtualClock(time.Date(2026, 5, 3, 3, 0, 0, 0, time.UTC))
+	self := persona.NewSelfService(personaStore, clock, "littly")
+	if _, err := self.EnsureSeeded(ctx, "稳定底色"); err != nil {
+		t.Fatal(err)
+	}
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"outcome":"observation","scope":"values","summary":"一个重要冲击开始让她重新思考信任","observation":"她还不能确定信任意味着什么，但这件事值得继续回望。","evidence_event_ids":["dream-u1","dream-a1"]}`)
+	runner := NewGrowthRunner(eventStore, personaStore, model, clock)
+	runner.SetSelfService(self)
+	result, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-observation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Applied {
+		t.Fatalf("observation must not revise self: %+v", result.Proposal)
+	}
+	events, err := eventStore.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", Kinds: []string{store.EventKindGrowthObservation}, Limit: 10})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("growth observation not archived as source evidence: %+v err=%v", events, err)
+	}
+	if events[0].AudienceScope != store.AudienceAgentPrivate || !strings.Contains(events[0].Content, "继续回望") {
+		t.Fatalf("growth observation audience/content wrong: %+v", events[0])
 	}
 }

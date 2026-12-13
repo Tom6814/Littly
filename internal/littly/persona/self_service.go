@@ -79,8 +79,12 @@ func (s *SelfService) Rollback(ctx context.Context, targetVersion int64) (SelfSt
 	if err := ValidateSelfState(restored); err != nil {
 		return SelfState{}, err
 	}
-	if err := s.store.PutSelf(ctx, restored); err != nil {
+	ok, err := s.store.PutSelfIfVersion(ctx, restored, current.Version)
+	if err != nil {
 		return SelfState{}, err
+	}
+	if !ok {
+		return SelfState{}, fmt.Errorf("self state changed during rollback (base version %d)", current.Version)
 	}
 	return restored, nil
 }
@@ -91,9 +95,10 @@ func (s *SelfService) Revisions(ctx context.Context, limit int) ([]SelfState, er
 	return s.store.SelfRevisions(ctx, s.instanceID, limit)
 }
 
-// ApplyGrowthProposal activates one validated proposal as a new public/private
-// self revision. It may be called by the Growth runner itself after mechanical
-// validation; self-growth is not an owner approval queue.
+// ApplyGrowthProposal activates one validated revision proposal as a local
+// patch. BaseVersion is an optimistic-concurrency check: a stale reflective
+// pass must not overwrite newer self-understanding. no_change/observation are
+// completed records and deliberately do not touch SELF.
 func (s *SelfService) ApplyGrowthProposal(ctx context.Context, proposalID string) (SelfState, error) {
 	proposal, found, err := s.store.GrowthProposal(ctx, proposalID)
 	if err != nil {
@@ -108,21 +113,54 @@ func (s *SelfService) ApplyGrowthProposal(ctx context.Context, proposalID string
 	if proposal.Status != GrowthShadow {
 		return SelfState{}, fmt.Errorf("growth proposal %q is not in shadow state", proposalID)
 	}
+	if proposal.Outcome != GrowthOutcomeRevision {
+		proposal.Status = GrowthCompleted
+		if err := s.store.PutGrowthProposal(ctx, proposal); err != nil {
+			return SelfState{}, err
+		}
+		return s.Current(ctx)
+	}
 	state, err := s.Current(ctx)
 	if err != nil {
 		return SelfState{}, err
 	}
-	state.PublicAddendum = proposal.PublicSelfDraft
-	state.PrivateSelf = proposal.PrivateNotes
+	baseVersion := state.Version
+	if proposal.BaseVersion != 0 && proposal.BaseVersion != state.Version {
+		// The self write and proposal status write are two rows. If a crash happened
+		// between them, the already-patched current snapshot is the idempotent
+		// completion proof; repair the audit status instead of applying twice.
+		if proposal.BaseVersion < state.Version && strings.TrimSpace(state.PublicAddendum) == strings.TrimSpace(proposal.PublicSelfDraft) {
+			proposal.Status = GrowthApplied
+			if err := s.store.PutGrowthProposal(ctx, proposal); err != nil {
+				return SelfState{}, err
+			}
+			return state, nil
+		}
+		return SelfState{}, fmt.Errorf("growth proposal base version %d is stale; current self version is %d", proposal.BaseVersion, state.Version)
+	}
+	patched, diff, err := ApplySelfPatches(state.PublicAddendum, proposal.Patches)
+	if err != nil {
+		return SelfState{}, err
+	}
+	_ = diff // The complete before/after snapshots carry the audit truth.
+	state.PublicAddendum = patched
+	// PrivateNotes are the proposal's audit notes, not a patch surface. Keeping
+	// private self untouched here prevents a weekly reflective pass from
+	// wholesale-rewriting either visibility layer.
 	state.Version++
 	state.UpdatedAt = s.clock.Now()
 	if err := ValidateSelfState(state); err != nil {
 		return SelfState{}, err
 	}
-	if err := s.store.PutSelf(ctx, state); err != nil {
+	ok, err := s.store.PutSelfIfVersion(ctx, state, baseVersion)
+	if err != nil {
 		return SelfState{}, err
 	}
+	if !ok {
+		return SelfState{}, fmt.Errorf("self state changed while applying growth proposal (base version %d)", baseVersion)
+	}
 	proposal.Status = GrowthApplied
+	proposal.PublicSelfDraft = state.PublicAddendum
 	if err := s.store.PutGrowthProposal(ctx, proposal); err != nil {
 		return SelfState{}, err
 	}

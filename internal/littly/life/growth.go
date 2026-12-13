@@ -55,9 +55,19 @@ func (r *GrowthRunner) Run(ctx context.Context, request GrowthRequest) (GrowthRe
 		request.Limit = 80
 	}
 	ctx, corrID := kernel.EnsureCorrelationID(ctx)
-	highWatermark, err := r.events.LatestChangeSeq(ctx)
+	// Observations written by Growth itself are reflective artifacts, not new
+	// independent life input. Exclude them from the batch watermark so a
+	// successful observation does not invalidate its own idempotency key.
+	growthInputs, err := r.events.CurrentEvents(ctx, store.EventQuery{
+		PersonID: request.InstanceID, Limit: 1, Ascending: false,
+		Kinds: []string{store.EventKindMessage, store.EventKindDiary, store.EventKindWhisper, store.EventKindActivity},
+	})
 	if err != nil {
 		return GrowthResult{}, err
+	}
+	var highWatermark int64
+	if len(growthInputs) > 0 {
+		highWatermark = growthInputs[0].ChangeSeq
 	}
 	contractID := request.ContractID
 	if contractID == "" {
@@ -122,16 +132,19 @@ func (r *GrowthRunner) Run(ctx context.Context, request GrowthRequest) (GrowthRe
 }
 
 type growthOutput struct {
-	Summary          string   `json:"summary"`
-	PublicSelfDraft  string   `json:"public_self_draft"`
-	PrivateNotes     string   `json:"private_notes"`
-	EvidenceEventIDs []string `json:"evidence_event_ids"`
+	Outcome          string              `json:"outcome"`
+	Scope            string              `json:"scope"`
+	Summary          string              `json:"summary"`
+	Observation      string              `json:"observation"`
+	Patches          []persona.SelfPatch `json:"patches"`
+	PrivateNotes     string              `json:"private_notes"`
+	EvidenceEventIDs []string            `json:"evidence_event_ids"`
 }
 
 func (r *GrowthRunner) run(ctx context.Context, request GrowthRequest, contract store.WorkContract) (GrowthResult, error) {
 	events, err := r.events.CurrentEvents(ctx, store.EventQuery{
 		PersonID: request.InstanceID, Limit: request.Limit, Ascending: false,
-		Kinds: []string{store.EventKindMessage, store.EventKindDiary, store.EventKindWhisper, store.EventKindActivity},
+		Kinds: []string{store.EventKindMessage, store.EventKindDiary, store.EventKindWhisper, store.EventKindActivity, store.EventKindGrowthObservation},
 	})
 	if err != nil {
 		return GrowthResult{}, err
@@ -170,17 +183,32 @@ func (r *GrowthRunner) run(ctx context.Context, request GrowthRequest, contract 
 			evidence = appendIfMissing(evidence, id)
 		}
 	}
-	if len(evidence) == 0 {
-		return GrowthResult{}, fmt.Errorf("growth proposal has no valid evidence refs")
+	outcome := strings.TrimSpace(output.Outcome)
+	scope := strings.TrimSpace(output.Scope)
+	if scope == "" {
+		scope = persona.GrowthScopeStableTrait
+	}
+	if outcome != persona.GrowthOutcomeNoChange && len(evidence) == 0 {
+		return GrowthResult{}, fmt.Errorf("growth outcome %q has no valid evidence refs", outcome)
+	}
+	publicDraft := ""
+	if outcome == persona.GrowthOutcomeRevision {
+		patched, _, err := persona.ApplySelfPatches(selfState.PublicAddendum, output.Patches)
+		if err != nil {
+			return GrowthResult{}, fmt.Errorf("growth self patch: %w", err)
+		}
+		publicDraft = patched
+		if echoesPrivateEvidence(publicDraft, events) {
+			return GrowthResult{}, fmt.Errorf("growth public self patch echoes private evidence")
+		}
 	}
 	proposal := persona.GrowthProposal{
 		ID: contract.ID + "_proposal", InstanceID: request.InstanceID,
-		Summary: strings.TrimSpace(output.Summary), PublicSelfDraft: strings.TrimSpace(output.PublicSelfDraft),
+		Outcome: outcome, Scope: scope, Summary: strings.TrimSpace(output.Summary),
+		Observation: strings.TrimSpace(output.Observation), Patches: output.Patches,
+		BaseVersion: selfState.Version, PublicSelfDraft: publicDraft,
 		PrivateNotes: strings.TrimSpace(output.PrivateNotes), EvidenceEventIDs: evidence,
 		Status: persona.GrowthShadow, CreatedAt: r.clock.Now(),
-	}
-	if echoesPrivateEvidence(proposal.PublicSelfDraft, events) {
-		return GrowthResult{}, fmt.Errorf("growth public self draft echoes private evidence")
 	}
 	if err := persona.ValidateGrowthProposal(proposal); err != nil {
 		return GrowthResult{}, err
@@ -189,6 +217,27 @@ func (r *GrowthRunner) run(ctx context.Context, request GrowthRequest, contract 
 		return GrowthResult{}, err
 	}
 	result := GrowthResult{Proposal: proposal, Receipt: store.ChangeReceipt{CostTokens: response.Usage.TotalTokens}}
+	if outcome == persona.GrowthOutcomeObservation {
+		now := r.clock.Now()
+		observationEvent := store.SourceEvent{
+			ID: contract.ID + "_observation", PersonID: request.InstanceID, Role: "assistant",
+			Kind: store.EventKindGrowthObservation, Content: proposal.Observation,
+			AudienceScope: store.AudienceAgentPrivate, AudiencePeopleIDs: []string{request.InstanceID},
+			Payload:    map[string]any{"growth_proposal_id": proposal.ID, "scope": proposal.Scope, "evidence_event_ids": evidence},
+			OccurredAt: now, RecordedAt: now,
+		}
+		if _, err := r.events.AppendEvents(ctx, observationEvent); err != nil {
+			return GrowthResult{}, fmt.Errorf("archive growth observation: %w", err)
+		}
+	}
+	if outcome == persona.GrowthOutcomeNoChange || outcome == persona.GrowthOutcomeObservation {
+		proposal.Status = persona.GrowthCompleted
+		if err := r.persona.PutGrowthProposal(ctx, proposal); err != nil {
+			return GrowthResult{}, err
+		}
+		result.Proposal = proposal
+		return result, nil
+	}
 	if r.self != nil {
 		if _, err := r.self.ApplyGrowthProposal(ctx, proposal.ID); err != nil {
 			return GrowthResult{}, fmt.Errorf("activate validated growth proposal: %w", err)
@@ -242,10 +291,22 @@ func growthMessages(events []store.SourceEvent, selfState persona.SelfState) []b
 	}
 	var selfText strings.Builder
 	if strings.TrimSpace(selfState.PublicAddendum) != "" || strings.TrimSpace(selfState.PrivateSelf) != "" {
-		fmt.Fprintf(&selfText, "当前自我理解（版本 %d，更新于 %s）：\n公开层：%s\n内部层：%s\n\n", selfState.Version, selfUpdated, selfState.PublicAddendum, selfState.PrivateSelf)
+		fmt.Fprintf(&selfText, "当前自我理解（版本 %d，更新于 %s）：\n公开层：\n%s\n内部层：%s\n\n", selfState.Version, selfUpdated, selfState.PublicAddendum, selfState.PrivateSelf)
 	}
+	system := `你在帮助同一个连续存在的数字人从更长时间尺度回望自己的生活。你不是另一个人格，也不是替她决定她是谁的外部代理；你只是她的潜意识式反思过程。只输出 JSON：
+{"outcome":"no_change|observation|revision","scope":"mood|tendency|stable_trait|values","summary":"...","observation":"...","patches":[{"section":"stable|recent|contextual","operation":"replace|remove","content":"...","reason":"..."}],"private_notes":"...","evidence_event_ids":["..."]}
+
+规则：
+- no_change 是完全正常的成功结果；不要为了显得成长而修改她。可以连续很多次没有 revision。
+- observation 记录值得继续观察的理解，但不进入稳定 SELF。
+- revision 只能做局部 patch：stable=稳定自我理解，recent=近期倾向，contextual=关系中的不同表现。不要重写整份 SELF。
+- SELF 是描述性的自我理解，不是行为命令。习惯、口癖、表达方式可以减弱、消失、重新出现，也可以因关系和情境不同。
+- mood 不能 revision。tendency 只能 patch recent。values 只能 patch stable。
+- 重要事件可以立刻引发 observation 或重新思考，但不能仅凭单次冲击直接重写价值观。价值观 revision 需要来自不同时间的经历、反思、前后差异和反例材料；先形成 observation，让后来的生活继续检验它。
+- 已被当前自我理解影响过的行为是弱证据，不能单独证明稳定人格改变。
+- 必须引用真实 event id；observation/revision 不能没有证据。公开内容不能泄露私人关系细节。`
 	return []brain.Message{
-		{Role: brain.RoleSystem, Content: "你在帮助一个连续存在的数字人回望自己的生活，准备一份影子成长观察。你不是另一个人格，也不是在给她下达行为指令。只输出 JSON：{\"summary\":\"...\",\"public_self_draft\":\"可以公开呈现的自我理解\",\"private_notes\":\"内部观察\",\"evidence_event_ids\":[\"...\"]}。必须引用真实 event id；公开草稿不能泄露任何私人关系细节；这会经过证据和隐私校验。自我理解是描述性的，不是命令她以后必须怎样表现；短期情绪、单次事件和已经被当前自我理解影响过的行为，都不能直接证明稳定人格或价值观改变。"},
+		{Role: brain.RoleSystem, Content: system},
 		{Role: brain.RoleUser, Content: selfText.String() + transcript.String()},
 	}
 }

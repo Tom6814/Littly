@@ -65,6 +65,9 @@ const (
 	EventKindMemoryProjection = "memory_projection"
 	// EventKindKnowledgeIngest records an external knowledge document/span intake.
 	EventKindKnowledgeIngest = "knowledge_ingest"
+	// EventKindGrowthObservation records reflective evidence that did not yet
+	// become stable self-understanding.
+	EventKindGrowthObservation = "growth_observation"
 )
 
 // Source event lifecycle states.

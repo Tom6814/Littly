@@ -219,17 +219,40 @@ func ValidateGoal(goal Goal) error {
 }
 
 const (
-	GrowthShadow   = "shadow"
-	GrowthApplied  = "applied"
-	GrowthRejected = "rejected"
+	GrowthShadow    = "shadow"
+	GrowthApplied   = "applied"
+	GrowthRejected  = "rejected"
+	GrowthCompleted = "completed"
 )
 
-// GrowthProposal is a shadow-mode personality change proposal. It is evidence
-// and a draft, never an automatic overwrite of who she is.
+const (
+	GrowthOutcomeNoChange    = "no_change"
+	GrowthOutcomeObservation = "observation"
+	GrowthOutcomeRevision    = "revision"
+)
+
+const (
+	GrowthScopeMood        = "mood"
+	GrowthScopeTendency    = "tendency"
+	GrowthScopeStableTrait = "stable_trait"
+	GrowthScopeValues      = "values"
+)
+
+// GrowthProposal is an evidence-bound record of one reflective pass. Its
+// outcome distinguishes a successful no-change pass, a subconscious observation
+// and a local self revision. It is audit/continuity state, never a routine
+// owner-approval queue.
 type GrowthProposal struct {
-	ID               string    `json:"id"`
-	InstanceID       string    `json:"instance_id"`
-	Summary          string    `json:"summary"`
+	ID          string      `json:"id"`
+	InstanceID  string      `json:"instance_id"`
+	Outcome     string      `json:"outcome"`
+	Scope       string      `json:"scope"`
+	Summary     string      `json:"summary"`
+	Observation string      `json:"observation,omitempty"`
+	Patches     []SelfPatch `json:"patches,omitempty"`
+	BaseVersion int64       `json:"base_version"`
+	// PublicSelfDraft is the resulting audit snapshot after local patches, not
+	// a model-authored whole-person replacement draft.
 	PublicSelfDraft  string    `json:"public_self_draft"`
 	PrivateNotes     string    `json:"private_notes"`
 	EvidenceEventIDs []string  `json:"evidence_event_ids"`
@@ -241,17 +264,60 @@ func ValidateGrowthProposal(proposal GrowthProposal) error {
 	if strings.TrimSpace(proposal.ID) == "" || strings.TrimSpace(proposal.InstanceID) == "" {
 		return fmt.Errorf("growth proposal id and instance id are required")
 	}
-	if len(proposal.EvidenceEventIDs) == 0 {
-		return fmt.Errorf("growth proposal %q requires evidence", proposal.ID)
+	switch proposal.Outcome {
+	case GrowthOutcomeNoChange:
+		if len(proposal.Patches) != 0 || strings.TrimSpace(proposal.PublicSelfDraft) != "" {
+			return fmt.Errorf("growth no-change outcome must not revise self")
+		}
+	case GrowthOutcomeObservation:
+		if strings.TrimSpace(proposal.Observation) == "" {
+			return fmt.Errorf("growth observation text is required")
+		}
+		if len(proposal.EvidenceEventIDs) == 0 {
+			return fmt.Errorf("growth observation requires evidence")
+		}
+		if len(proposal.Patches) != 0 || strings.TrimSpace(proposal.PublicSelfDraft) != "" {
+			return fmt.Errorf("growth observation must not revise self")
+		}
+	case GrowthOutcomeRevision:
+		if len(proposal.EvidenceEventIDs) == 0 {
+			return fmt.Errorf("growth revision requires evidence")
+		}
+		if len(proposal.Patches) == 0 {
+			return fmt.Errorf("growth revision requires local self patches")
+		}
+		if strings.TrimSpace(proposal.PublicSelfDraft) == "" {
+			return fmt.Errorf("growth revision requires the resulting self snapshot")
+		}
+	default:
+		return fmt.Errorf("growth outcome %q is invalid", proposal.Outcome)
 	}
-	if strings.TrimSpace(proposal.PublicSelfDraft) == "" {
-		return fmt.Errorf("growth proposal %q public self draft is required", proposal.ID)
+	switch proposal.Scope {
+	case GrowthScopeMood, GrowthScopeTendency, GrowthScopeStableTrait, GrowthScopeValues:
+	default:
+		return fmt.Errorf("growth scope %q is invalid", proposal.Scope)
 	}
-	if containsMachineNoise(proposal.PublicSelfDraft) {
+	if proposal.Outcome == GrowthOutcomeRevision {
+		if proposal.Scope == GrowthScopeMood {
+			return fmt.Errorf("mood is transient and cannot revise self")
+		}
+		for _, patch := range proposal.Patches {
+			if err := ValidateSelfPatch(patch); err != nil {
+				return err
+			}
+			if proposal.Scope == GrowthScopeTendency && patch.Section != SelfSectionRecent {
+				return fmt.Errorf("tendency revision may only patch the recent section")
+			}
+			if proposal.Scope == GrowthScopeValues && patch.Section != SelfSectionStable {
+				return fmt.Errorf("values revision may only patch the stable section")
+			}
+		}
+	}
+	if containsMachineNoise(proposal.PublicSelfDraft) || containsMachineNoise(proposal.Observation) {
 		return fmt.Errorf("growth proposal %q contains machine language", proposal.ID)
 	}
 	switch proposal.Status {
-	case GrowthShadow, GrowthApplied, GrowthRejected:
+	case GrowthShadow, GrowthApplied, GrowthRejected, GrowthCompleted:
 	default:
 		return fmt.Errorf("growth proposal %q status %q is invalid", proposal.ID, proposal.Status)
 	}
