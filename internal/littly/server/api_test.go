@@ -665,3 +665,92 @@ func TestAPISelfHistoryAndRollbackAreAppendOnly(t *testing.T) {
 		t.Fatalf("rollback did not append restored head: %+v", rollback.Self)
 	}
 }
+
+func TestAPIReasoningTraceEndpointRequiresAuthAndReplaysStructuredTrace(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	model.QueueText("我在。")
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	defer runtime.Close()
+	server := httptest.NewServer(NewAPI(runtime, model, "secret").Handler())
+	defer server.Close()
+
+	chatBody := []byte(`{"request_key":"trace-api-1","conversation_id":"local","actor_id":"owner","peer_id":"owner","content":"你好"}`)
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/v3/chat", bytes.NewReader(chatBody))
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chatResult struct {
+		Turn store.ConversationTurn `json:"turn"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&chatResult); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if chatResult.Turn.CorrelationID == "" {
+		t.Fatalf("missing correlation: %+v", chatResult)
+	}
+
+	resp, err = http.Get(server.URL + "/v3/debug/reasoning?correlation_id=" + chatResult.Turn.CorrelationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated reasoning trace status=%d", resp.StatusCode)
+	}
+
+	req, _ = http.NewRequest(http.MethodGet, server.URL+"/v3/debug/reasoning?correlation_id="+chatResult.Turn.CorrelationID, nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var replay struct {
+		ModelCalls []struct {
+			ID             string          `json:"id"`
+			Status         string          `json:"status"`
+			ReasoningState string          `json:"reasoning_state"`
+			RequestJSON    json.RawMessage `json:"request_json"`
+		} `json:"model_calls"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&replay); err != nil {
+		t.Fatal(err)
+	}
+	if len(replay.ModelCalls) != 1 || replay.ModelCalls[0].ID == "" || replay.ModelCalls[0].Status != "success" {
+		t.Fatalf("reasoning replay wrong: %+v", replay)
+	}
+	if !strings.Contains(string(replay.ModelCalls[0].RequestJSON), "你好") {
+		t.Fatalf("trace does not preserve actual prompt: %s", replay.ModelCalls[0].RequestJSON)
+	}
+
+	deleteBody := []byte(`{"correlation_id":"` + chatResult.Turn.CorrelationID + `"}`)
+	req, _ = http.NewRequest(http.MethodPost, server.URL+"/v3/debug/reasoning/delete", bytes.NewReader(deleteBody))
+	req.Header.Set("Authorization", "Bearer secret")
+	deleteResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = deleteResp.Body.Close()
+	if deleteResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete trace status=%d", deleteResp.StatusCode)
+	}
+}
+
+func TestAPIReasoningTraceRequiresExplicitOwnerTokenEvenWhenAPIOpen(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	runtime := openGoldenRuntime(t, model, &captureChannel{})
+	defer runtime.Close()
+	server := httptest.NewServer(NewAPI(runtime, model, "").Handler())
+	defer server.Close()
+	resp, err := http.Get(server.URL + "/v3/debug/reasoning?correlation_id=x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("ownerless trace status=%d", resp.StatusCode)
+	}
+}

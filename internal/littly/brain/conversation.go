@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +41,20 @@ type ToolSelector interface {
 // experience-safe language. It is optional and must not expose operational noise.
 type SituationProvider interface {
 	Situation(ctx context.Context, input IncomingMessage) ([]string, error)
+}
+
+// ReasoningHydrator restores provider-exposed reasoning for assistant messages
+// when a provider protocol requires it for tool-calling continuity. Missing or
+// deleted reasoning stays missing; the harness must never invent it.
+type ReasoningHydrator interface {
+	ReasoningForTurnContent(ctx context.Context, turnID, content string) (string, bool, error)
+}
+
+// TurnTraceHydrator is an optional richer form of ReasoningHydrator (SPEC §15.5). It can
+// reconstruct assistant/tool subrounds for providers whose tool-calling
+// protocol requires the exact reasoning and tool results to be replayed.
+type TurnTraceHydrator interface {
+	ModelMessagesForTurn(ctx context.Context, turnID string) ([]Message, bool, error)
 }
 
 // ToolApprover decides whether a concrete high-risk call has already been
@@ -113,6 +128,7 @@ type ConversationService struct {
 	personaStore      persona.Store
 	knowledgeStore    memory.ProjectionStore
 	situationProvider SituationProvider
+	reasoningHydrator ReasoningHydrator
 	config            ConversationConfig
 }
 
@@ -166,6 +182,10 @@ func (s *ConversationService) SetKnowledgeStore(knowledgeStore memory.Projection
 
 func (s *ConversationService) SetSituationProvider(provider SituationProvider) {
 	s.situationProvider = provider
+}
+
+func (s *ConversationService) SetReasoningHydrator(hydrator ReasoningHydrator) {
+	s.reasoningHydrator = hydrator
 }
 
 // SetSelfPublic updates the semi-static public self surface after an explicit,
@@ -365,6 +385,16 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 		MaxContextChars: s.config.MaxContextChars,
 	})
 	modelMessages := built.Messages()
+	memoryRefs := []string{}
+	for _, item := range recallItems {
+		memoryRefs = append(memoryRefs, sourceRefs(item)...)
+	}
+	for _, item := range knowledgeItems {
+		if item.ID != "" {
+			memoryRefs = append(memoryRefs, item.ID)
+		}
+	}
+	contextVersion := fmt.Sprintf("static:%s;source_seq:%d;turn:%s", built.StaticHash, request.ChangeSeq, turn.TurnID)
 	selectedSpecs := s.toolSpecs
 	if s.toolSelector != nil {
 		selectedSpecs = s.toolSelector.SelectTools(ctx, requestInputForMessage(request))
@@ -375,7 +405,11 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 	for round := 0; round <= s.config.MaxToolRounds; round++ {
 		final, err = s.model.Chat(ctx, ChatRequest{
 			Route: "conversation", Messages: modelMessages, Tools: toolSchemas(selectedSpecs),
-			Metadata: map[string]string{"phase": "act", "correlation_id": turn.CorrelationID},
+			Metadata: map[string]string{
+				"phase": "act", "correlation_id": turn.CorrelationID, "turn_id": turn.TurnID,
+				"round": strconv.Itoa(round), "context_version": contextVersion,
+				"prompt_static_hash": built.StaticHash, "memory_refs": strings.Join(memoryRefs, ","),
+			},
 		})
 		if err != nil {
 			return ConversationResult{}, store.FailureModel, err.Error()
@@ -389,10 +423,10 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 		if s.toolExec == nil {
 			return ConversationResult{}, store.FailureTool, "model requested tools but no executor is configured"
 		}
-		assistantMessage := Message{Role: "assistant", Content: final.Message.Content, ToolCalls: append([]ToolCall(nil), final.Message.ToolCalls...)}
+		assistantMessage := Message{Role: "assistant", Content: final.Message.Content, ReasoningContent: final.Message.ReasoningContent, ToolCalls: append([]ToolCall(nil), final.Message.ToolCalls...)}
 		modelMessages = append(modelMessages, assistantMessage)
 		for _, call := range final.Message.ToolCalls {
-			result, err := s.executeTool(ctx, call, request, turn)
+			result, err := s.executeTool(ctx, call, request, turn, final.ModelCallID, round)
 			if err != nil {
 				return ConversationResult{}, store.FailureTool, err.Error()
 			}
@@ -540,7 +574,23 @@ func (s *ConversationService) conversationMessages(ctx context.Context, request 
 	}
 	messages := make([]Message, 0, len(events))
 	for _, event := range events {
-		messages = append(messages, Message{Role: event.Role, Content: event.Content, Name: event.ActorID})
+		message := Message{Role: event.Role, Content: event.Content, Name: event.ActorID}
+		if event.Role == "assistant" && s.reasoningHydrator != nil {
+			if turnHydrator, ok := s.reasoningHydrator.(TurnTraceHydrator); ok {
+				if turnMessages, found, err := turnHydrator.ModelMessagesForTurn(ctx, event.TurnID); err != nil {
+					return nil, time.Time{}, err
+				} else if found {
+					messages = append(messages, turnMessages...)
+					continue
+				}
+			}
+			if reasoning, found, err := s.reasoningHydrator.ReasoningForTurnContent(ctx, event.TurnID, event.Content); err != nil {
+				return nil, time.Time{}, err
+			} else if found {
+				message.ReasoningContent = reasoning
+			}
+		}
+		messages = append(messages, message)
 	}
 	return messages, prior, nil
 }
@@ -662,10 +712,11 @@ func (s *ConversationService) recordPromptAudit(ctx context.Context, request sto
 	_, _ = s.store.AppendEvents(ctx, event)
 }
 
-func (s *ConversationService) executeTool(ctx context.Context, modelCall ToolCall, request store.SourceEvent, turn store.ConversationTurn) (tools.Result, error) {
+func (s *ConversationService) executeTool(ctx context.Context, modelCall ToolCall, request store.SourceEvent, turn store.ConversationTurn, traceModelCallID string, round int) (tools.Result, error) {
 	call := tools.Call{
 		ID: modelCall.ID, Name: modelCall.Name, Arguments: modelCall.Arguments,
 		PersonID: request.PersonID, CorrelationID: turn.CorrelationID,
+		ModelCallID: traceModelCallID, Round: round,
 	}
 	if s.approver != nil {
 		approved, err := s.approver.Approved(ctx, call)

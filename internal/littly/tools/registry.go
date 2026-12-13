@@ -189,7 +189,11 @@ type Call struct {
 	Arguments     json.RawMessage `json:"arguments,omitempty"`
 	PersonID      string          `json:"person_id,omitempty"`
 	CorrelationID string          `json:"correlation_id,omitempty"`
-	Approved      bool            `json:"approved,omitempty"`
+	// ModelCallID and Round are observability coordinates only. They never
+	// participate in authorization.
+	ModelCallID string `json:"model_call_id,omitempty"`
+	Round       int    `json:"round,omitempty"`
+	Approved    bool   `json:"approved,omitempty"`
 }
 
 const (

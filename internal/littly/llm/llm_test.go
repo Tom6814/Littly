@@ -35,6 +35,7 @@ func TestChatParsesContentAndToolCalls(t *testing.T) {
 	cfg.BaseURL = srv.URL
 	cfg.APIKey = "test-key"
 	cfg.Model = "deepseek-flash"
+	cfg.Stream = "never"
 	c, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -68,6 +69,7 @@ func TestChatRetriesServerErrors(t *testing.T) {
 	cfg := config.Default().Brain
 	cfg.BaseURL = srv.URL
 	cfg.APIKey = "k"
+	cfg.Stream = "never"
 	c, _ := New(cfg)
 	res, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "x"}}})
 	if err != nil {

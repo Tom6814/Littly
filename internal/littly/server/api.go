@@ -77,6 +77,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v3/history", a.withAuth(a.handleHistory))
 	mux.HandleFunc("POST /v3/events/revise", a.withAuth(a.handleReviseEvent))
 	mux.HandleFunc("GET /v3/debug/trace", a.withAuth(a.handleDebugTrace))
+	mux.HandleFunc("GET /v3/debug/reasoning", a.withTraceAuth(a.handleReasoningTrace))
+	mux.HandleFunc("POST /v3/debug/reasoning/delete", a.withTraceAuth(a.handleDeleteReasoningTrace))
 	mux.HandleFunc("GET /v3/goals", a.withAuth(a.handleGoals))
 	mux.HandleFunc("GET /v3/activities", a.withAuth(a.handleActivities))
 	mux.HandleFunc("GET /v3/self", a.withAuth(a.handleSelf))
@@ -108,6 +110,23 @@ func (a *API) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if a.ownerToken != "" && r.Header.Get("Authorization") != "Bearer "+a.ownerToken {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// Reasoning traces are controlled diagnostic evidence, not ordinary local
+// runtime state. Unlike the development convenience of an unauthenticated
+// ownerless local API, they always require an explicitly configured token.
+func (a *API) traceAccessAllowed(r *http.Request) bool {
+	return a.ownerToken != "" && r.Header.Get("Authorization") == "Bearer "+a.ownerToken
+}
+
+func (a *API) withTraceAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !a.traceAccessAllowed(r) {
+			writeError(w, http.StatusUnauthorized, "reasoning trace requires owner token authorization")
 			return
 		}
 		next(w, r)
@@ -935,10 +954,69 @@ func (a *API) handleDebugTrace(w http.ResponseWriter, r *http.Request) {
 			receipts = append(receipts, items...)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	response := map[string]any{
 		"correlation_id": correlationID, "events": matchedEvents, "turns": matchedTurns,
 		"work_contracts": matchedContracts, "receipts": receipts,
-	})
+	}
+	if a.runtime.TraceStore != nil {
+		if a.traceAccessAllowed(r) {
+			if replay, traceErr := a.runtime.TraceStore.Trace(r.Context(), correlationID); traceErr == nil {
+				response["reasoning_trace"] = replay
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (a *API) handleReasoningTrace(w http.ResponseWriter, r *http.Request) {
+	correlationID := strings.TrimSpace(r.URL.Query().Get("correlation_id"))
+	if correlationID == "" {
+		writeError(w, http.StatusBadRequest, "correlation_id is required")
+		return
+	}
+	if a.runtime.TraceStore == nil {
+		writeError(w, http.StatusNotFound, "reasoning trace store unavailable")
+		return
+	}
+	replay, err := a.runtime.TraceStore.Trace(r.Context(), correlationID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, replay)
+}
+
+type deleteReasoningTraceRequest struct {
+	CorrelationID string    `json:"correlation_id"`
+	Before        time.Time `json:"before"`
+}
+
+func (a *API) handleDeleteReasoningTrace(w http.ResponseWriter, r *http.Request) {
+	if a.runtime.TraceStore == nil {
+		writeError(w, http.StatusNotFound, "reasoning trace store unavailable")
+		return
+	}
+	var input deleteReasoningTraceRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	var calls, executions int64
+	var err error
+	switch {
+	case strings.TrimSpace(input.CorrelationID) != "":
+		calls, executions, err = a.runtime.TraceStore.DeleteCorrelation(r.Context(), strings.TrimSpace(input.CorrelationID))
+	case !input.Before.IsZero():
+		calls, executions, err = a.runtime.TraceStore.DeleteBefore(r.Context(), input.Before)
+	default:
+		writeError(w, http.StatusBadRequest, "correlation_id or before is required")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"model_calls_deleted": calls, "tool_executions_deleted": executions})
 }
 
 func (a *API) handleHistory(w http.ResponseWriter, r *http.Request) {

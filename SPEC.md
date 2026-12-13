@@ -571,6 +571,20 @@ Debug 页面 SHOULD 能离线读取文件/数据库，不要求目标进程存�
 
 Prompt 和记忆原文是高敏感数据。日志 MUST 分类、轮转、限制保留，不得默认导出或随备份分享给不可信对象。
 
+### §15.4 Reasoning Trace 与 Harness 对照回放
+
+支持 provider-native reasoning 的模型调用 SHOULD 进入独立受控 Reasoning Trace；它是诊断证据，不是生活记忆、情绪事实或 prompt 内容。每次模型调用 MUST 尽量结构化记录 provider、model、本地 model call id、provider response/request id、thinking/effort/streaming 状态、起止时间、成功/失败/中断状态、provider 原始 `reasoning_content`、最终 `content`、模型提出的 tool calls、usage/reasoning tokens、实际请求消息、注入记忆引用、prompt/context 版本和 correlation/turn/round 坐标。`reasoning_content`、最终 content、tool calls 与 harness tool results MUST 保持为独立结构，不得合并成一个普通文本。
+
+Streaming 实现 MUST 分别累积 `delta.reasoning_content` 与 `delta.content`，合并 incremental tool calls，并把 `[DONE]` 前中断、超时或 decode 错误标为 partial/incomplete；部分内容 MUST NOT 被标成 complete。缺少 reasoning 时 MUST 诚实标记 missing/not_applicable，不得伪造本地摘要。截断/脱敏/持久化状态 MUST 明示；本地生成文本 MUST NOT 伪装成 provider 原始 reasoning。
+
+一次行为的多轮模型/工具链 MUST 可回放为 model call → reasoning → proposed tool call → harness tool result → next model call → final content。Harness tool execution MUST 记录调用参数、状态、真实结果/错误、untrusted 标记和发起它的 model call/round，使最终回答可以反向追到推理、工具和实际执行结果。上下文压缩 MUST NOT 在 assistant tool-call 与其 tool result 之间切断 provider transcript。
+
+### §15.5 Reasoning 协议连续性与受控存储
+
+DeepSeek 这类要求 tool-calling 历史回传 reasoning 的 provider，在带 tools 的后续请求中 SHOULD 回传相关历史 assistant message 的 provider 原始 `reasoning_content`，包括未实际触发 tool call 的相关轮次；缺失或已删除的 reasoning MUST 保持缺失，不得重建伪造。该协议 MUST 由 provider adapter 局部实现，不得强加给不需要它的 provider。进程重启后 SHOULD 能从受控 trace 恢复同一 provider transcript，但 memory/life projection MUST NOT 依赖 reasoning trace 作为生活事实。
+
+Reasoning Trace 可能包含私密 prompt、记忆和推理原文，MUST NOT 写入普通运行日志。存储 SHOULD 与业务事件分离、文件权限受控、查询接口要求认证，并 MUST 提供明确 retention/deletion 机制。系统 MUST NOT 记录 API key 或认证 secret；脱敏只能处理明显 secret 形状，不能把私人内容误认为已匿名化。采集 MUST 复用原始 API 响应，不得为了日志额外调用模型。
+
 ---
 
 ## §16 — 配置与模型路由
@@ -583,6 +597,7 @@ Prompt 和记忆原文是高敏感数据。日志 MUST 分类、轮转、限制�
 
 - 主对话与每日 Dream SHOULD 默认共用同一 Brain 模型，以保持第一人称连续性；
 - Growth MAY 配置独立观察者模型；未配置时 MUST 回退主 Brain。无论使用哪个模型，Growth 都是同一个 Littly 在更长时间尺度上理解自己，不得被命名、提示或路由成另一个 Agent/人格；
+- provider-native thinking/reasoning 控制 SHOULD 在明确支持该协议的 runtime/provider 边界开启；shared transport MUST NOT 仅因 base URL/model 名称像某个 provider，就替所有 legacy caller 隐式改变工具协议；
 - utility/cheap classification MAY 使用较小模型；
 - 模型切换 MUST NOT 重置她的身份、记忆或关系。
 
@@ -647,7 +662,8 @@ v2 `Person` 资料 MAY 在字段有效时迁移为 v3 People；channel account b
 - 外部延迟消息的 OccurredAt/RecordedAt/TimePrecision 诚实保留；
 - memory UpdatedAt 不得冒充原始生活时间，多来源记忆使用范围/粗精度/unknown；
 - Dream transcript 时间元数据与可信时间排序；
-- Growth revision 的原始证据/历史反思分层、scope-section 映射、正 BaseVersion、同 base 冲突、重复应用与 SQLite/PostgreSQL 事务一致性。
+- Growth revision 的原始证据/历史反思分层、scope-section 映射、正 BaseVersion、同 base 冲突、重复应用与 SQLite/PostgreSQL 事务一致性；
+- reasoning/content/tool calls/tool results 独立保存，streaming accumulation、中断 partial、缺失 reasoning honest-missing、多轮 tool calling、跨轮 reasoning passback、重启后 trace 查询、provider request/response id、上下文压缩不切断 tool protocol round，以及最终回答到 harness 执行结果的对照回放。
 
 ### §18.3 质量门
 

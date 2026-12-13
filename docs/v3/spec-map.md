@@ -15,6 +15,7 @@
 | §11 Goals、承诺与 NOW | `internal/littly/persona/state.go`, `internal/littly/persona/commitments.go`, `internal/littly/life/goals.go`, `internal/littly/server/runtime.go` |
 | §12 SELF、Dream 与 Growth | `internal/littly/life/dream.go`, `internal/littly/life/growth.go`, `internal/littly/persona/store.go` |
 | §14 工具、插件与 ACP | `internal/littly/tools/registry.go`, `internal/littly/acp/acp.go`, `internal/littly/server/acp_runner.go` |
+| §15 可观测性与调试 | `internal/littly/observability`, `internal/littly/server/api.go`, `internal/littly/llm/llm.go`, `internal/littly/brain/compaction.go` |
 | §17 迁移与兼容 | `internal/littly/store/v2migration.go`, `cmd/littly-v3-migrate` |
 | §18 测试与质量门 | `internal/littly/archtest`, `internal/littly/server/golden_test.go` |
 

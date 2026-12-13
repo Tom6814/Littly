@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/felinics/memoh/internal/littly/brain"
+	"github.com/felinics/memoh/internal/littly/config"
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/life"
 	"github.com/felinics/memoh/internal/littly/llm"
@@ -39,6 +40,7 @@ func main() {
 	timeZone := flag.String("timezone", os.Getenv("LITTLY_V3_TIMEZONE"), "IANA timezone for quiet hours/dream windows; empty uses host local time")
 	backgroundBudget := flag.Int64("background-token-budget", envInt64("LITTLY_V3_BACKGROUND_TOKEN_BUDGET", 100000), "daily token budget for background life work")
 	proactivePerDay := flag.Int("proactive-per-day", int(envInt64("LITTLY_V3_PROACTIVE_PER_DAY", 0)), "optional maximum delivered proactive interruptions per day; 0 means no fixed cap")
+	traceRetentionDays := flag.Int("trace-retention-days", int(envInt64("LITTLY_V3_TRACE_RETENTION_DAYS", 30)), "days to retain controlled reasoning/harness traces; negative keeps them indefinitely")
 	ownerToken := flag.String("owner-token", os.Getenv("LITTLY_V3_OWNER_TOKEN"), "owner bearer token for the local API")
 	webhookURL := flag.String("webhook-url", os.Getenv("LITTLY_V3_WEBHOOK_URL"), "generic outbound webhook URL for non-local channels")
 	webhookSecret := flag.String("webhook-secret", os.Getenv("LITTLY_V3_WEBHOOK_SECRET"), "optional HMAC secret for outbound webhook delivery")
@@ -47,8 +49,11 @@ func main() {
 
 	format := envDefault("LITTLY_FORMAT", "openai")
 	baseURL := os.Getenv("LITTLY_BASE_URL")
-	modelName := envDefault("LITTLY_MODEL", "deepseek-chat")
-	client, err := llm.NewForFormat(format, baseURL, modelName, "", 90, 0)
+	modelName := envDefault("LITTLY_MODEL", "deepseek-flash")
+	client, err := llm.New(config.Brain{
+		Format: format, BaseURL: baseURL, Model: modelName, TimeoutSeconds: 90,
+		Thinking: envDefault("LITTLY_THINKING", "enabled"), ReasoningEffort: envDefault("LITTLY_REASONING_EFFORT", "high"), Stream: envDefault("LITTLY_STREAM", "auto"),
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "configure model: %v\n", err)
 		os.Exit(1)
@@ -58,7 +63,10 @@ func main() {
 	if strings.TrimSpace(*growthModelName) != "" {
 		growthFormat := envDefault("LITTLY_GROWTH_FORMAT", format)
 		growthBaseURL := envDefault("LITTLY_GROWTH_BASE_URL", baseURL)
-		growthClient, err := llm.NewForFormat(growthFormat, growthBaseURL, *growthModelName, os.Getenv("LITTLY_GROWTH_API_KEY"), 90, 0)
+		growthClient, err := llm.New(config.Brain{
+			Format: growthFormat, BaseURL: growthBaseURL, Model: *growthModelName, APIKey: os.Getenv("LITTLY_GROWTH_API_KEY"), TimeoutSeconds: 90,
+			Thinking: envDefault("LITTLY_THINKING", "enabled"), ReasoningEffort: envDefault("LITTLY_REASONING_EFFORT", "high"), Stream: envDefault("LITTLY_STREAM", "auto"),
+		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "configure growth model: %v\n", err)
 			os.Exit(1)
@@ -79,7 +87,7 @@ func main() {
 		}
 	}
 	runtime, err := server.OpenRuntime(server.RuntimeConfig{
-		DataDir: *dataDir, PostgresDSN: *postgresDSN, TimeZone: *timeZone, BackgroundTokenBudget: *backgroundBudget, ProactivePerDay: *proactivePerDay,
+		DataDir: *dataDir, PostgresDSN: *postgresDSN, TimeZone: *timeZone, BackgroundTokenBudget: *backgroundBudget, ProactivePerDay: *proactivePerDay, TraceRetentionDays: *traceRetentionDays,
 		Identity: brain.StaticIdentity{
 			Name: "Littly", Nature: "一个连续存在的数字人",
 			Values:     []string{"珍惜真实的关系", "诚实面对不知道和做不到"},

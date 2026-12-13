@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -64,12 +65,23 @@ type Response struct {
 	ToolCalls        []ToolCall
 	Usage            Usage
 	Model            string
+
+	Provider           string
+	ProviderResponseID string
+	ProviderRequestID  string
+	ThinkingEnabled    bool
+	ReasoningEffort    string
+	Streaming          bool
+	Complete           bool
 }
 
 type Usage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens      int `json:"prompt_tokens"`
+	CompletionTokens  int `json:"completion_tokens"`
+	TotalTokens       int `json:"total_tokens"`
+	CompletionDetails struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details,omitempty"`
 }
 
 type Client interface {
@@ -78,6 +90,27 @@ type Client interface {
 }
 
 var ErrMissingKey = errors.New("missing LLM API key (set LITTLY_API_KEY or config brain.api_key)")
+
+// PartialResponseError carries an incomplete streaming response. The partial
+// content is observability evidence only; callers must still treat the call as
+// failed rather than accepting a partial utterance as final speech.
+type PartialResponseError struct {
+	Response Response
+	Err      error
+}
+
+func (e *PartialResponseError) Error() string {
+	if e == nil || e.Err == nil {
+		return "partial llm response"
+	}
+	return e.Err.Error()
+}
+func (e *PartialResponseError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // ---------------------------------------------------------------------------
 // OpenAI chat/completions (the default protocol)
@@ -89,6 +122,22 @@ type chatClient struct{ cfg wireConfig }
 
 func (c *chatClient) Model() string { return c.cfg.model }
 
+// SupportsReasoningPassback reports the provider-local requirement to replay
+// assistant reasoning_content through tool-calling history. It is deliberately
+// not part of Client: callers may probe it optionally instead of forcing every
+// provider/fake to know DeepSeek vocabulary.
+func (c *chatClient) SupportsReasoningPassback() bool {
+	return c.isDeepSeek() && c.thinkingEnabled()
+}
+
+// ProviderName is another optional capability probe used only for diagnostics.
+func (c *chatClient) ProviderName() string {
+	if c.isDeepSeek() {
+		return "deepseek"
+	}
+	return "openai-compatible"
+}
+
 type chatMessage struct {
 	Role             string     `json:"role"`
 	Content          any        `json:"content"`
@@ -99,18 +148,21 @@ type chatMessage struct {
 }
 
 type chatRequest struct {
-	Model       string        `json:"model"`
-	Messages    []chatMessage `json:"messages"`
-	Tools       []Tool        `json:"tools,omitempty"`
-	Temperature float64       `json:"temperature"`
-	MaxTokens   int           `json:"max_tokens,omitempty"`
-	Stream      bool          `json:"stream"`
-	// DeepSeek V4 thinking mode is enabled by default. Tool-call history must
-	// then carry reasoning_content across every round; the service does not
-	// persist that private chain, so explicitly disable thinking for this
-	// OpenAI-compatible endpoint. Reasoning fields remain supported if a future
-	// model/provider returns them.
-	Thinking map[string]string `json:"thinking,omitempty"`
+	Model         string        `json:"model"`
+	Messages      []chatMessage `json:"messages"`
+	Tools         []Tool        `json:"tools,omitempty"`
+	Temperature   float64       `json:"temperature"`
+	MaxTokens     int           `json:"max_tokens,omitempty"`
+	Stream        bool          `json:"stream"`
+	StreamOptions *struct {
+		IncludeUsage bool `json:"include_usage"`
+	} `json:"stream_options,omitempty"`
+	// DeepSeek thinking mode is enabled only when the endpoint/model is known
+	// to support it (or the operator explicitly asks). For tool-calling
+	// conversations, reasoning_content is carried back on assistant messages;
+	// it is never fabricated for providers that do not return it.
+	Thinking        map[string]string `json:"thinking,omitempty"`
+	ReasoningEffort string            `json:"reasoning_effort,omitempty"`
 }
 
 type chatResponse struct {
@@ -140,15 +192,42 @@ func (c *chatClient) Chat(ctx context.Context, req Request) (Response, error) {
 			Name:             m.Name,
 		})
 	}
-	body, err := json.Marshal(chatRequest{
+	thinking := c.thinkingEnabled()
+	streaming := c.streamingEnabled(thinking)
+	reasoningEffort := ""
+	if thinking && c.isDeepSeek() {
+		reasoningEffort = c.reasoningEffort()
+	}
+	requestBody := chatRequest{
 		Model: c.cfg.model, Messages: messages, Tools: req.Tools,
 		Temperature: req.Temperature, MaxTokens: c.cfg.maxTokens(req),
-		Thinking: map[string]string{"type": "disabled"},
-	})
+		Stream: streaming, ReasoningEffort: reasoningEffort,
+	}
+	if streaming {
+		requestBody.StreamOptions = &struct {
+			IncludeUsage bool `json:"include_usage"`
+		}{IncludeUsage: true}
+	}
+	if c.isDeepSeek() {
+		// DeepSeek enables thinking server-side unless told otherwise. The
+		// shared transport remains conservative for legacy callers, while v3
+		// explicitly sets enabled at its runtime boundary. Non-DeepSeek providers
+		// never receive this provider-local control.
+		state := "enabled"
+		if !thinking {
+			state = "disabled"
+		}
+		requestBody.Thinking = map[string]string{"type": state}
+	}
+	body, err := json.Marshal(requestBody)
 	if err != nil {
 		return Response{}, err
 	}
-	raw, err := c.cfg.postJSON(ctx, c.cfg.baseURL+"/chat/completions", body, map[string]string{
+	meta := c.responseMeta(thinking, streaming, reasoningEffort)
+	if streaming {
+		return c.chatStream(ctx, body, meta)
+	}
+	raw, headers, err := c.cfg.postJSONDetailed(ctx, c.cfg.baseURL+"/chat/completions", body, map[string]string{
 		"Authorization": "Bearer " + c.cfg.apiKey,
 	})
 	if err != nil {
@@ -166,13 +245,210 @@ func (c *chatClient) Chat(ctx context.Context, req Request) (Response, error) {
 	}
 	choice := decoded.Choices[0]
 	text, _ := choice.Message.Content.(string)
+	meta.Content = text
+	meta.ReasoningContent = choice.Message.ReasoningContent
+	meta.ToolCalls = choice.Message.ToolCalls
+	meta.Usage = decoded.Usage
+	if decoded.Model != "" {
+		meta.Model = decoded.Model
+	}
+	meta.ProviderResponseID = decoded.ID
+	meta.ProviderRequestID = providerRequestID(headers)
+	meta.Complete = true
+	return meta, nil
+}
+
+func (c *chatClient) isDeepSeek() bool {
+	return strings.Contains(strings.ToLower(c.cfg.baseURL), "deepseek") || strings.HasPrefix(strings.ToLower(c.cfg.model), "deepseek")
+}
+
+func (c *chatClient) thinkingEnabled() bool {
+	switch c.cfg.thinking {
+	case "enabled", "on", "true":
+		return true
+	case "disabled", "off", "false":
+		return false
+	default:
+		// Thinking is opt-in at this shared transport layer. DeepSeek enables
+		// it server-side when requested, but legacy callers may still be unable
+		// to replay reasoning_content through tool rounds; silently opting them
+		// in would break their protocol continuity.
+		return false
+	}
+}
+
+func (c *chatClient) reasoningEffort() string {
+	if c.cfg.reasoningEffort != "" {
+		return c.cfg.reasoningEffort
+	}
+	if c.isDeepSeek() {
+		return "high"
+	}
+	return ""
+}
+
+func (c *chatClient) streamingEnabled(thinking bool) bool {
+	switch c.cfg.stream {
+	case "always", "on", "true", "enabled":
+		return true
+	case "never", "off", "false", "disabled":
+		return false
+	default:
+		return thinking && c.isDeepSeek()
+	}
+}
+
+func (c *chatClient) responseMeta(thinking, streaming bool, reasoningEffort string) Response {
+	provider := "openai-compatible"
+	if c.isDeepSeek() {
+		provider = "deepseek"
+	}
 	return Response{
-		Content:          text,
-		ReasoningContent: choice.Message.ReasoningContent,
-		ToolCalls:        choice.Message.ToolCalls,
-		Usage:            decoded.Usage,
-		Model:            decoded.Model,
-	}, nil
+		Provider: provider, Model: c.cfg.model, ThinkingEnabled: thinking,
+		ReasoningEffort: reasoningEffort, Streaming: streaming,
+	}
+}
+
+type chatStreamToolCallDelta struct {
+	Index    int    `json:"index"`
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+type chatStreamChunk struct {
+	ID      string `json:"id"`
+	Model   string `json:"model"`
+	Choices []struct {
+		Delta struct {
+			Content          string                    `json:"content"`
+			ReasoningContent string                    `json:"reasoning_content"`
+			ToolCalls        []chatStreamToolCallDelta `json:"tool_calls"`
+		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
+	} `json:"choices"`
+	Usage *Usage `json:"usage"`
+	Error *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error"`
+}
+
+func mergeStreamToolCall(calls []ToolCall, delta chatStreamToolCallDelta) []ToolCall {
+	idx := delta.Index
+	if idx < 0 {
+		idx = 0
+	}
+	for len(calls) <= idx {
+		calls = append(calls, ToolCall{Type: "function"})
+	}
+	call := &calls[idx]
+	if delta.ID != "" {
+		call.ID = delta.ID
+	}
+	if delta.Type != "" {
+		call.Type = delta.Type
+	} else if call.Type == "" {
+		call.Type = "function"
+	}
+	if delta.Function.Name != "" {
+		call.Function.Name += delta.Function.Name
+	}
+	call.Function.Arguments += delta.Function.Arguments
+	return calls
+}
+
+// chatStream consumes DeepSeek/OpenAI SSE chunks while keeping reasoning and
+// final content as separate accumulators. EOF before [DONE] is partial evidence,
+// never a complete message.
+func (c *chatClient) chatStream(ctx context.Context, body []byte, meta Response) (Response, error) {
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.baseURL+"/chat/completions", bytes.NewReader(body))
+		if err != nil {
+			return Response{}, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "text/event-stream")
+		httpReq.Header.Set("Authorization", "Bearer "+c.cfg.apiKey)
+		resp, err = c.cfg.http.Do(httpReq)
+		if err != nil {
+			return meta, err
+		}
+		meta.ProviderRequestID = providerRequestID(resp.Header)
+		if (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500) && attempt < 2 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			select {
+			case <-ctx.Done():
+				return meta, ctx.Err()
+			case <-time.After(time.Duration(attempt+1) * 300 * time.Millisecond):
+			}
+			continue
+		}
+		break
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return meta, fmt.Errorf("llm http %d: %s", resp.StatusCode, truncate(string(raw), 600))
+	}
+	reader := bufio.NewReaderSize(resp.Body, 64*1024)
+	done := false
+	for {
+		line, readErr := reader.ReadString('\n')
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "data:") {
+			payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+			if payload == "[DONE]" {
+				done = true
+				break
+			}
+			if payload != "" {
+				var chunk chatStreamChunk
+				if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+					return meta, &PartialResponseError{Response: meta, Err: fmt.Errorf("llm stream decode: %w", err)}
+				}
+				if chunk.Error != nil {
+					return meta, &PartialResponseError{Response: meta, Err: fmt.Errorf("llm stream error: %s", chunk.Error.Message)}
+				}
+				if chunk.ID != "" {
+					meta.ProviderResponseID = chunk.ID
+				}
+				if chunk.Model != "" {
+					meta.Model = chunk.Model
+				}
+				if len(chunk.Choices) > 0 {
+					delta := chunk.Choices[0].Delta
+					meta.ReasoningContent += delta.ReasoningContent
+					meta.Content += delta.Content
+					for _, call := range delta.ToolCalls {
+						meta.ToolCalls = mergeStreamToolCall(meta.ToolCalls, call)
+					}
+				}
+				if chunk.Usage != nil {
+					meta.Usage = *chunk.Usage
+				}
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				if done {
+					break
+				}
+				return meta, &PartialResponseError{Response: meta, Err: fmt.Errorf("llm stream ended before [DONE]")}
+			}
+			return meta, &PartialResponseError{Response: meta, Err: readErr}
+		}
+	}
+	if !done {
+		return meta, &PartialResponseError{Response: meta, Err: fmt.Errorf("llm stream incomplete")}
+	}
+	meta.Complete = true
+	return meta, nil
 }
 
 // openAIContent keeps the text-only shape when there is no image, and switches
@@ -261,18 +537,23 @@ func newHTTPClient(timeout time.Duration) *http.Client {
 // text carries the provider's own message so a bad model name or a rejected key
 // is visible instead of being reported as a generic failure.
 func (c wireConfig) postJSON(ctx context.Context, url string, body []byte, headers map[string]string) ([]byte, error) {
+	raw, _, err := c.postJSONDetailed(ctx, url, body, headers)
+	return raw, err
+}
+
+func (c wireConfig) postJSONDetailed(ctx context.Context, url string, body []byte, headers map[string]string) ([]byte, http.Header, error) {
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, nil, ctx.Err()
 			case <-time.After(time.Duration(attempt) * 2 * time.Second):
 			}
 		}
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		for key, value := range headers {
@@ -290,11 +571,23 @@ func (c wireConfig) postJSON(ctx context.Context, url string, body []byte, heade
 			continue
 		}
 		if resp.StatusCode >= 400 {
-			return nil, fmt.Errorf("llm http %d: %s", resp.StatusCode, truncate(string(raw), 600))
+			return nil, resp.Header, fmt.Errorf("llm http %d: %s", resp.StatusCode, truncate(string(raw), 600))
 		}
-		return raw, nil
+		return raw, resp.Header, nil
 	}
-	return nil, fmt.Errorf("llm failed: %w", lastErr)
+	return nil, nil, fmt.Errorf("llm failed: %w", lastErr)
+}
+
+func providerRequestID(headers http.Header) string {
+	if headers == nil {
+		return ""
+	}
+	for _, key := range []string{"x-ds-trace-id", "x-request-id", "request-id"} {
+		if value := strings.TrimSpace(headers.Get(key)); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // schemaForProvider returns a copy of a tool schema with keys a given provider

@@ -1,6 +1,10 @@
 package brain
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestCompactConversationPreservesTailAndReportsOmission(t *testing.T) {
 	messages := []Message{
@@ -20,5 +24,19 @@ func TestCompactConversationPreservesTailAndReportsOmission(t *testing.T) {
 	original, omitted := compactConversation(messages, 0)
 	if omitted != 0 || len(original) != len(messages) {
 		t.Fatalf("zero budget should disable compaction")
+	}
+}
+
+func TestCompactConversationDoesNotSplitToolProtocolRound(t *testing.T) {
+	messages := []Message{
+		{Role: RoleUser, Content: "first"},
+		{Role: RoleAssistant, Content: "", ReasoningContent: strings.Repeat("r", 30), ToolCalls: []ToolCall{{ID: "call-1", Name: "lookup", Arguments: json.RawMessage(`{"q":"x"}`)}}},
+		{Role: RoleTool, ToolCallID: "call-1", Name: "lookup", Content: strings.Repeat("tool", 20)},
+		{Role: RoleAssistant, Content: strings.Repeat("answer", 20)},
+		{Role: RoleUser, Content: "current"},
+	}
+	compacted, omitted := compactConversation(messages, 80)
+	if omitted == 0 || len(compacted) != 1 || compacted[0].Role != RoleUser {
+		t.Fatalf("compaction split a tool protocol round: omitted=%d messages=%+v", omitted, compacted)
 	}
 }

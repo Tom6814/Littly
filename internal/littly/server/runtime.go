@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/felinics/memoh/internal/littly/life"
 	"github.com/felinics/memoh/internal/littly/llm"
 	"github.com/felinics/memoh/internal/littly/memory"
+	"github.com/felinics/memoh/internal/littly/observability"
 	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/social"
 	"github.com/felinics/memoh/internal/littly/store"
@@ -47,6 +49,11 @@ type RuntimeConfig struct {
 	QuietHours            life.QuietHours
 	ActivityConfig        life.ActivityConfig
 	MCPServers            []MCPServerBinding
+	// TraceRetentionDays controls controlled reasoning/harness trace retention.
+	// Zero keeps the default 30 days; negative means keep indefinitely. The
+	// trace is observability data, not life memory, so it needs an explicit
+	// deletion policy rather than silently accumulating forever.
+	TraceRetentionDays int
 }
 
 type Runtime struct {
@@ -70,6 +77,7 @@ type Runtime struct {
 	Clock         kernel.Clock
 	Channel       brain.Channel
 	WorkspaceRoot string
+	TraceStore    *observability.Store
 
 	closers []interface{ Close() error }
 
@@ -144,6 +152,22 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		_ = closeAnyStore(personaStore)
 		return nil, err
 	}
+	traceStore, err := observability.OpenSQLiteStore(filepath.Join(config.DataDir, "traces.db"))
+	if err != nil {
+		_ = closeEventStore(events)
+		_ = closeAnyStore(projections)
+		_ = closeAnyStore(personaStore)
+		_ = closeAnyStore(socialStore)
+		return nil, err
+	}
+	retentionDays := config.TraceRetentionDays
+	if retentionDays == 0 {
+		retentionDays = 30
+	}
+	if retentionDays > 0 {
+		_, _, _ = traceStore.DeleteBefore(context.Background(), clock.Now().Add(-time.Duration(retentionDays)*24*time.Hour))
+	}
+	model = observability.NewTracingModel(model, traceStore)
 	nowService := persona.NewNowService(personaStore, clock, config.InstanceID)
 	selfService := persona.NewSelfService(personaStore, clock, config.InstanceID)
 	selfBase := strings.TrimSpace(config.SelfBase)
@@ -190,6 +214,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	}
 	mcpRouter := tools.NewMCPRouter()
 	executor := tools.NewGuardedExecutor(registry, mcpRouter.Handler(coreToolHandler), newToolAuditSink(events, config.InstanceID, clock), clock)
+	tracedExecutor := observability.NewTracingToolExecutor(executor, traceStore)
 	mcpClients := []interface{ Close() error }{}
 	for _, binding := range config.MCPServers {
 		client, err := tools.StartMCPStdioClient(binding.Config)
@@ -217,10 +242,11 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		SelfPublic:      selfState.PublicAddendum,
 		MaxContextChars: 16000,
 	}
-	conversation := brain.NewConversationService(events, model, brain.NewPromptBuilder(), recaller, executor, nil, registry.Specs(), channel, clock, conversationConfig)
+	conversation := brain.NewConversationService(events, model, brain.NewPromptBuilder(), recaller, tracedExecutor, nil, registry.Specs(), channel, clock, conversationConfig)
 	conversation.SetPersonaStore(personaStore)
 	conversation.SetKnowledgeStore(projections)
 	conversation.SetSituationProvider(socialSituationProvider{social: socialStore, clock: clock})
+	conversation.SetReasoningHydrator(traceStore)
 	conversation.SetToolSelector(lazyToolSelector{registry: registry, core: []string{"update_now"}, max: 4, refresh: func() { refreshSelfCapabilities(registry, workspaceRoot) }})
 	proactive := brain.NewProactiveService(events, model, channel, clock, conversationConfig)
 	outbox := brain.NewOutbox(events, channel, clock)
@@ -268,8 +294,8 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
 		Life: lifeLoop, Signals: signalBus, Activity: activity, Budget: budget, Attention: tracker,
 		Now: nowService, Tools: registry, MCPRouter: mcpRouter, ACP: acpCoordinator, Clock: clock,
-		Social: socialStore, Self: selfService, Channel: channel, WorkspaceRoot: workspaceRoot,
-		closers: append([]interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}}, mcpClients...),
+		Social: socialStore, Self: selfService, Channel: channel, WorkspaceRoot: workspaceRoot, TraceStore: traceStore,
+		closers: append([]interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}, traceStore}, mcpClients...),
 	}, nil
 }
 
@@ -414,6 +440,16 @@ func (r *Runtime) TickLife(ctx context.Context) (life.TickResult, error) {
 	return r.Life.Tick(ctx, life.IntentionsFromSignals(signals, goalsByID, now))
 }
 
+func (r *Runtime) traceModel(model brain.ChatModel) brain.ChatModel {
+	if model == nil || r == nil || r.TraceStore == nil {
+		return model
+	}
+	if _, already := model.(*observability.TracingModel); already {
+		return model
+	}
+	return observability.NewTracingModel(model, r.TraceStore)
+}
+
 // RunDreamIfDue runs consolidation only while the activity ladder is in DREAM
 // and the immutable high watermark has moved beyond the last proven cursor.
 func (r *Runtime) RunDreamIfDue(ctx context.Context, model brain.ChatModel) (life.DreamResult, bool, error) {
@@ -441,7 +477,7 @@ func (r *Runtime) RunDream(ctx context.Context, model brain.ChatModel, request l
 	if request.InstanceID == "" {
 		request.InstanceID = "littly"
 	}
-	result, err := r.DreamRunner(model).RunNext(ctx, request)
+	result, err := r.DreamRunner(r.traceModel(model)).RunNext(ctx, request)
 	if err == nil {
 		// Diary and whisper are her own inner artifacts. A project discovered
 		// there does not need anyone to mention it first; provenance is the
@@ -467,7 +503,7 @@ func (r *Runtime) RunGrowth(ctx context.Context, model brain.ChatModel, request 
 	if request.InstanceID == "" {
 		request.InstanceID = "littly"
 	}
-	result, err := r.GrowthRunner(model).Run(ctx, request)
+	result, err := r.GrowthRunner(r.traceModel(model)).Run(ctx, request)
 	if err == nil && result.Applied {
 		if state, stateErr := r.Self.Current(ctx); stateErr == nil {
 			r.Conversation.SetSelfPublic(state.PublicAddendum)
@@ -644,11 +680,18 @@ func (a LLMAdapter) Chat(ctx context.Context, req brain.ChatRequest) (brain.Chat
 	if a.Client == nil {
 		return brain.ChatResponse{}, fmt.Errorf("nil llm client")
 	}
+	reasoningPassback := false
+	if provider, ok := a.Client.(interface{ SupportsReasoningPassback() bool }); ok {
+		reasoningPassback = provider.SupportsReasoningPassback()
+	}
 	messages := make([]llm.Message, 0, len(req.Messages))
 	for _, message := range req.Messages {
 		converted := llm.Message{
 			Role: llm.Role(message.Role), Content: message.Content,
 			Name: message.Name, ToolCallID: message.ToolCallID,
+		}
+		if reasoningPassback {
+			converted.ReasoningContent = message.ReasoningContent
 		}
 		for _, call := range message.ToolCalls {
 			var legacy llm.ToolCall
@@ -669,19 +712,32 @@ func (a LLMAdapter) Chat(ctx context.Context, req brain.ChatRequest) (brain.Chat
 		}})
 	}
 	response, err := a.Client.Chat(ctx, llm.Request{Messages: messages, Tools: legacyTools})
-	if err != nil {
-		return brain.ChatResponse{}, err
+	out := brain.ChatResponse{Model: a.Client.Model()}
+	if provider, ok := a.Client.(interface{ ProviderName() string }); ok {
+		out.Provider = provider.ProviderName()
 	}
-	out := brain.ChatResponse{
-		Message: brain.Message{Role: brain.RoleAssistant, Content: response.Content},
+	partial := (*llm.PartialResponseError)(nil)
+	if err != nil && errors.As(err, &partial) {
+		response = partial.Response
+	} else if err != nil {
+		return out, err
+	}
+	out = brain.ChatResponse{
+		Message: brain.Message{Role: brain.RoleAssistant, Content: response.Content, ReasoningContent: response.ReasoningContent},
 		Usage: brain.Usage{
-			InputTokens: int64(response.Usage.PromptTokens), OutputTokens: int64(response.Usage.CompletionTokens), TotalTokens: int64(response.Usage.TotalTokens),
+			InputTokens: int64(response.Usage.PromptTokens), OutputTokens: int64(response.Usage.CompletionTokens), TotalTokens: int64(response.Usage.TotalTokens), ReasoningTokens: int64(response.Usage.CompletionDetails.ReasoningTokens),
 		},
+		Provider: response.Provider, Model: response.Model, ProviderResponseID: response.ProviderResponseID, ProviderRequestID: response.ProviderRequestID,
+		ThinkingEnabled: response.ThinkingEnabled, ReasoningEffort: response.ReasoningEffort,
+		Streaming: response.Streaming, Complete: response.Complete,
 	}
 	for _, call := range response.ToolCalls {
 		out.Message.ToolCalls = append(out.Message.ToolCalls, brain.ToolCall{
 			ID: call.ID, Name: call.Function.Name, Arguments: json.RawMessage(call.Function.Arguments),
 		})
+	}
+	if err != nil {
+		return out, &brain.PartialResponseError{Response: out, Err: err}
 	}
 	return out, nil
 }

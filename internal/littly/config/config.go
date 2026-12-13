@@ -47,6 +47,17 @@ type Brain struct {
 	MaxTokens      int     `json:"max_tokens"`
 	TimeoutSeconds int     `json:"timeout_seconds"`
 	MaxToolRounds  int     `json:"max_tool_rounds"`
+	// Thinking controls provider-native thinking mode: enabled, disabled or
+	// auto. Auto is conservative in the shared transport because legacy callers
+	// may not replay provider reasoning through tool rounds; v3 enables it
+	// explicitly at its runtime boundary.
+	Thinking string `json:"thinking,omitempty"`
+	// ReasoningEffort is provider-native effort vocabulary (for DeepSeek:
+	// low/high/max). Empty uses the provider default.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// Stream is auto, always or never. Auto streams DeepSeek thinking calls so
+	// reasoning deltas can be observed without changing the final semantics.
+	Stream string `json:"stream,omitempty"`
 }
 
 type Heartbeat struct {

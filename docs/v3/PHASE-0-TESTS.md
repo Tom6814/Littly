@@ -238,7 +238,7 @@ Phase 0 完成的最低条件：
 
 - stdio MCP server 不经过 shell 启动，使用 newline-delimited JSON-RPC initialize/initialized/tools/list/tools/call；
 - server 子进程默认看不到服务进程的模型 key、数据库凭据和 token，只能看到 operator 显式声明的 env；
-- server 上有工具不代表她能用：未在 operator policy 中单独声明 risk/side-effect/approval 的 remote tool MUST 返回 unknown/denied；
+- 已接入 server 上的工具默认成为她的能力；runtime MUST 自动建立本地 risk/side-effect/timeout 元数据，operator policy 只能覆盖、限流、关闭或显式审批，不得把逐项请示主人当成默认人格边界；
 - MCP 超时不能让迟到响应串到下一次调用；
 - MCP 文本结果作为 untrusted external data 记录，默认 audience 是 agent-private。
 
@@ -267,6 +267,21 @@ Phase 0 完成的最低条件：
 - manifest 中绝对路径、`..` 逃逸或缺少 `{input}` 的命令 MUST 被拒绝/忽略。
 - 自建工具输出 MUST 标记为 untrusted execution output，不得成为系统指令。
 - risk=high 只影响审计、速率、timeout 等执行元数据，不得自动变成 owner approval。
+
+
+---
+
+### 3.21 DeepSeek Reasoning Trace 与 Harness 对照
+
+- thinking 模式下 DeepSeek 返回的 provider 原始 `reasoning_content` MUST 与最终 `content`、tool calls、harness tool results 分开保存；不得合并成普通 transcript。
+- streaming SSE MUST 分别拼接 `delta.reasoning_content` 与 `delta.content`，合并 incremental tool calls，保存 usage/reasoning tokens，并把 `[DONE]` 前中断标为 partial。
+- 缺少 reasoning 时 MUST 标记 missing/not_applicable；不得伪造本地摘要，也不得把截断内容标记 complete。
+- 多轮 tool calling MUST 保留每一轮 model call、reasoning、proposed tool call、真实 tool execution result 和下一轮 model call。
+- 带 tools 的后续 DeepSeek 请求 MUST 回传相关历史 assistant `reasoning_content` 和 tool result；重启后 reconstruction 不得伪造缺失字段。
+- 非 DeepSeek 或不需要该协议的 provider MUST NOT 被强制发送 DeepSeek 专有 thinking/reasoning 控制。
+- trace MUST 包含 provider/model/model call id/provider response id/provider request id/correlation id/turn id/round/context version/prompt hash/memory refs/start/end/status/streaming/thinking/effort/redacted/truncated/persisted 等定位与完整性元数据。
+- debug reasoning API MUST 要求认证；trace 文件权限受控；可按 correlation 或 retention cutoff 删除。
+- 真实 DeepSeek 验收 MUST 至少覆盖一次普通回答和一次多轮 tool calling；如果 provider 在某轮没有暴露 reasoning，记录应显示 honest missing，而不是测试伪造成功。
 
 ## 4. 架构 fitness tests
 
