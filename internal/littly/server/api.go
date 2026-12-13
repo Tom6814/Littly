@@ -100,7 +100,6 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/dream", a.withAuth(a.handleDream))
 	mux.HandleFunc("POST /v3/growth", a.withAuth(a.handleGrowth))
 	mux.HandleFunc("GET /v3/growth/proposals", a.withAuth(a.handleGrowthProposals))
-	mux.HandleFunc("POST /v3/growth/apply", a.withAuth(a.handleApplyGrowth))
 	mux.HandleFunc("POST /v3/breakglass", a.withAuth(a.handleBreakGlass))
 	return mux
 }
@@ -450,27 +449,6 @@ func (a *API) handleGrowth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
-}
-
-func (a *API) handleApplyGrowth(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		ProposalID string `json:"proposal_id"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil || strings.TrimSpace(input.ProposalID) == "" {
-		writeError(w, http.StatusBadRequest, "proposal_id is required")
-		return
-	}
-	if err := a.runtime.ApplyGrowthProposal(r.Context(), input.ProposalID); err != nil {
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	state, err := a.runtime.Self.Current(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	state.PrivateSelf = ""
-	writeJSON(w, http.StatusOK, state)
 }
 
 func (a *API) resolvePersonID(r *http.Request, channel, externalOrPersonID, conversationID string) string {

@@ -508,15 +508,6 @@ func (r *Runtime) RollbackSelf(ctx context.Context, version int64) (persona.Self
 	return state, nil
 }
 
-func (r *Runtime) ApplyGrowthProposal(ctx context.Context, proposalID string) error {
-	state, err := r.Self.ApplyGrowthProposal(ctx, proposalID)
-	if err != nil {
-		return err
-	}
-	r.Conversation.SetSelfPublic(state.PublicAddendum)
-	return nil
-}
-
 type dreamRelationshipAssessor struct {
 	service *social.RelationshipService
 }

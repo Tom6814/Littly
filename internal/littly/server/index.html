@@ -210,7 +210,7 @@ function activityLabel(activity) {
 async function refreshStatus() {
   try {
     const status = await api('/v3/status');
-    const growth = status.pending_growth_proposals ? ` · 待决定成长 ${status.pending_growth_proposals} 条` : '';
+    const growth = status.pending_growth_proposals ? ` · 待恢复反思 ${status.pending_growth_proposals} 条` : '';
     document.getElementById('lifeStatus').textContent = `${activityLabel(status.activity)} · 后台花费 ${status.background_tokens_today}/${status.background_token_limit} · 记忆整理进度 ${status.dream_cursor}/${status.latest_change_seq}${growth}`;
   } catch {}
 }
@@ -405,25 +405,12 @@ async function refreshGrowth() {
       const row = document.createElement('div');
       row.style.margin = '8px 0';
       const title = document.createElement('div');
-      const statusLabel = {shadow:'待你决定', applied:'已生效', rejected:'已放下'}[proposal.status] || proposal.status;
+      const statusLabel = {shadow:'未完成，需故障恢复', completed:'已记录', applied:'已生效', rejected:'已放下'}[proposal.status] || proposal.status;
       title.textContent = `${statusLabel} · ${proposal.summary || proposal.public_self_draft || '一份成长提案'}`;
       row.appendChild(title);
-      if (proposal.status === 'shadow') {
-        const button = document.createElement('button');
-        button.textContent = '应用';
-        button.style.marginTop = '4px';
-        button.addEventListener('click', async () => {
-          try {
-            await api('/v3/growth/apply', {proposal_id: proposal.id});
-            setStatus('growthStatus', '已应用。');
-            refreshGrowth();
-          } catch (err) { setStatus('growthStatus', friendlyError(err), true); }
-        });
-        row.appendChild(button);
-      }
       list.appendChild(row);
     }
-    if (!(data.proposals || []).length) list.textContent = '还没有提案。';
+    if (!(data.proposals || []).length) list.textContent = '还没有成长记录。';
   } catch {}
 }
 document.getElementById('refreshGrowth').addEventListener('click', refreshGrowth);
@@ -431,7 +418,7 @@ document.getElementById('runGrowth').addEventListener('click', async () => {
   try {
     setStatus('growthStatus', '正在生成…');
     await api('/v3/growth', {});
-    setStatus('growthStatus', '已生成。');
+    setStatus('growthStatus', '已完成一次回望。');
     refreshGrowth();
   } catch (err) { setStatus('growthStatus', friendlyError(err), true); }
 });
