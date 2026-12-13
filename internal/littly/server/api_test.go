@@ -363,7 +363,7 @@ func TestAPIInboundWebhookRequiresFreshSignatureAndIsIdempotent(t *testing.T) {
 	runtime := openGoldenRuntime(t, model, &captureChannel{})
 	server := httptest.NewServer(NewAPI(runtime, model, "").WithWebhookSecret("hook-secret").Handler())
 	defer server.Close()
-	body := []byte(`{"request_key":"hook-1","conversation_id":"wechat-owner","channel":"wechat","actor_id":"wx-owner","peer_id":"wx-owner","content":" webhook 你好 "}`)
+	body := []byte(`{"request_key":"hook-1","conversation_id":"wechat-owner","channel":"wechat","actor_id":"wx-owner","peer_id":"wx-owner","participant_ids":["wx-owner","wx-friend","littly"],"content":" webhook 你好 "}`)
 	timestamp := strconv.FormatInt(runtime.Clock.Now().Unix(), 10)
 	sign := func(raw []byte) string {
 		mac := hmac.New(sha256.New, []byte("hook-secret"))
@@ -408,12 +408,28 @@ func TestAPIInboundWebhookRequiresFreshSignatureAndIsIdempotent(t *testing.T) {
 		t.Fatalf("idempotent webhook caused duplicate model calls: %d", model.CallCount())
 	}
 	people, err := runtime.Social.People(context.Background(), "littly", 10)
-	if err != nil || len(people) != 1 || people[0].Tier != social.TierStranger {
-		t.Fatalf("webhook stranger was not bootstrapped as a social person: %+v err=%v", people, err)
+	if err != nil || len(people) != 2 {
+		t.Fatalf("webhook strangers were not bootstrapped as social people: %+v err=%v", people, err)
 	}
-	accounts, err := runtime.Social.AccountsForPerson(context.Background(), "littly", people[0].ID)
+	ownerPerson := social.Person{}
+	for _, person := range people {
+		if person.DisplayName == "wx-owner" && person.Tier == social.TierStranger {
+			ownerPerson = person
+		}
+	}
+	if ownerPerson.ID == "" {
+		t.Fatalf("webhook owner stranger missing: %+v", people)
+	}
+	accounts, err := runtime.Social.AccountsForPerson(context.Background(), "littly", ownerPerson.ID)
 	if err != nil || len(accounts) != 1 || accounts[0].Verified {
 		t.Fatalf("stranger account binding wrong: %+v err=%v", accounts, err)
+	}
+	events, err := runtime.Events.CurrentEvents(context.Background(), store.EventQuery{PersonID: "littly", ConversationID: "wechat-owner", Limit: 5})
+	if err != nil || len(events) == 0 {
+		t.Fatalf("webhook events missing: %+v err=%v", events, err)
+	}
+	if len(events[0].ParticipantIDs) != 3 || events[0].ParticipantIDs[0] != ownerPerson.ID || events[0].ParticipantIDs[1] == "wx-friend" || events[0].ParticipantIDs[2] != "littly" {
+		t.Fatalf("group participants were not resolved as distinct social identities: %+v", events[0].ParticipantIDs)
 	}
 }
 

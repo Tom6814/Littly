@@ -134,6 +134,12 @@ func (a *API) handleChatInput(w http.ResponseWriter, r *http.Request, input chat
 	}
 	input.ActorID = a.resolvePersonID(r, input.Channel, input.ActorID)
 	input.PeerID = a.resolvePersonID(r, input.Channel, input.PeerID)
+	for index, id := range input.ParticipantIDs {
+		input.ParticipantIDs[index] = a.resolvePersonID(r, input.Channel, id)
+	}
+	for index, id := range input.AudiencePeopleIDs {
+		input.AudiencePeopleIDs[index] = a.resolvePersonID(r, input.Channel, id)
+	}
 	result, err := a.runtime.HandleMessage(r.Context(), brain.IncomingMessage{
 		RequestKey: input.RequestKey, ConversationID: input.ConversationID, ConversationType: input.ConversationType,
 		Channel: input.Channel, ActorID: input.ActorID, PeerID: input.PeerID,
@@ -447,7 +453,10 @@ func (a *API) handleApplyGrowth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) resolvePersonID(r *http.Request, channel, externalOrPersonID string) string {
-	if externalOrPersonID == "" {
+	if externalOrPersonID == "" || externalOrPersonID == "littly" {
+		return externalOrPersonID
+	}
+	if _, found, err := a.runtime.Social.Person(r.Context(), "littly", externalOrPersonID); err == nil && found {
 		return externalOrPersonID
 	}
 	account, found, err := a.runtime.Social.AccountByExternal(r.Context(), "littly", channel, externalOrPersonID)
