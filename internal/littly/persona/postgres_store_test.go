@@ -3,8 +3,11 @@ package persona
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/felinics/memoh/internal/littly/kernel"
 )
 
 func openPostgresPersonaStore(t *testing.T) *PostgresStore {
@@ -65,6 +68,43 @@ func TestPostgresPersonaStorePersistsNowGoalsSelfAndWorkspace(t *testing.T) {
 	loaded, found, err := store.GrowthProposal(ctx, proposal.ID)
 	if err != nil || !found || loaded.Outcome != GrowthOutcomeRevision || len(loaded.Patches) != 1 || loaded.BaseVersion != 3 {
 		t.Fatalf("growth proposal roundtrip wrong: %+v found=%v err=%v", loaded, found, err)
+	}
+	service := NewSelfService(store, kernel.NewVirtualClock(now), "pg_"+suffix)
+	applied, err := service.ApplyGrowthProposal(ctx, proposal.ID)
+	if err != nil {
+		t.Fatalf("postgres growth apply transaction: %v", err)
+	}
+	if applied.Version != 4 {
+		t.Fatalf("postgres growth revision version wrong: %+v", applied)
+	}
+	loaded, found, err = store.GrowthProposal(ctx, proposal.ID)
+	if err != nil || !found || loaded.Status != GrowthApplied {
+		t.Fatalf("postgres proposal status was not transactionally applied: %+v found=%v err=%v", loaded, found, err)
+	}
+	if _, err := service.ApplyGrowthProposal(ctx, proposal.ID); err == nil {
+		t.Fatal("postgres applied proposal must not apply twice")
+	}
+
+	missingNext := applied
+	missingNext.PublicAddendum += "\n\n## 近期倾向\n不应落库。"
+	missingNext.Version++
+	missingProposal := proposal
+	missingProposal.ID = "pg_missing_" + suffix
+	missingProposal.Status = GrowthApplied
+	missingProposal.PublicSelfDraft = missingNext.PublicAddendum
+	ok, err = store.ApplyGrowthRevision(ctx, missingNext, applied.Version, missingProposal)
+	if err != nil {
+		t.Fatalf("postgres missing-proposal transaction probe: %v", err)
+	}
+	if ok {
+		t.Fatal("postgres missing proposal row was reported as applied")
+	}
+	current, err := service.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Version != applied.Version || strings.Contains(current.PublicAddendum, "不应落库") {
+		t.Fatalf("postgres failed growth transaction left half state: %+v", current)
 	}
 	item := WorkspaceItem{ID: "pg_ws_" + suffix, InstanceID: "pg_" + suffix, Kind: WorkspaceNote, Title: "读书", Body: "今晚继续", SourceEventIDs: []string{"ev"}, CreatedAt: now, UpdatedAt: now}
 	if err := store.PutWorkspaceItem(ctx, item); err != nil {

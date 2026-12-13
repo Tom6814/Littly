@@ -238,6 +238,23 @@ func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest,
 			break
 		}
 	}
+	// Dream must reason over life in trusted event-time order, not merely in
+	// archive ingestion order. Unknown occurrence times keep their honesty and
+	// fall back to record order only for deterministic transcript placement.
+	sort.SliceStable(batch, func(i, j int) bool {
+		left, right := batch[i], batch[j]
+		lt, rt := left.OccurredAt, right.OccurredAt
+		if lt.IsZero() {
+			lt = left.RecordedAt
+		}
+		if rt.IsZero() {
+			rt = right.RecordedAt
+		}
+		if !lt.Equal(rt) {
+			return lt.Before(rt)
+		}
+		return left.ChangeSeq < right.ChangeSeq
+	})
 	result := DreamResult{UntilChangeSeq: until, DryRun: request.DryRun}
 	for _, event := range batch {
 		result.InputEventIDs = append(result.InputEventIDs, event.ID)
@@ -349,10 +366,26 @@ func (r *DreamRunner) runDreamJobs(ctx context.Context, batch []store.SourceEven
 	return merged, cost, nil
 }
 
+func dreamTimeText(at time.Time) string {
+	if at.IsZero() {
+		return "unknown"
+	}
+	return at.UTC().Format("2006-01-02 15:04:05 UTC")
+}
+
+func writeDreamTranscriptEvent(transcript *strings.Builder, event store.SourceEvent) {
+	precision := event.TimePrecision
+	if precision == "" {
+		precision = store.PrecisionUnknown
+	}
+	fmt.Fprintf(transcript, "[%s] occurred=%s recorded=%s precision=%s kind=%s role=%s speaker=%s: %s\n",
+		event.ID, dreamTimeText(event.OccurredAt), dreamTimeText(event.RecordedAt), precision, event.Kind, event.Role, dreamSpeakerLabel(event), event.Content)
+}
+
 func dreamMemoryMessages(events []store.SourceEvent) []brain.Message {
 	var transcript strings.Builder
 	for _, event := range events {
-		fmt.Fprintf(&transcript, "[%s] %s: %s\n", event.ID, dreamSpeakerLabel(event), event.Content)
+		writeDreamTranscriptEvent(&transcript, event)
 	}
 	return []brain.Message{
 		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。这个 consolidator job 只输出语义记忆 JSON，不写日记、关系或计划。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"initiatives\":[],\"relationships\":[],\"diary\":\"\",\"whisper\":\"\"}。没有证据就留空"},
@@ -363,7 +396,7 @@ func dreamMemoryMessages(events []store.SourceEvent) []brain.Message {
 func dreamReflectionMessages(events []store.SourceEvent) []brain.Message {
 	var transcript strings.Builder
 	for _, event := range events {
-		fmt.Fprintf(&transcript, "[%s] %s: %s\n", event.ID, dreamSpeakerLabel(event), event.Content)
+		writeDreamTranscriptEvent(&transcript, event)
 	}
 	return []brain.Message{
 		{Role: brain.RoleSystem, Content: "你在理解一个数字人的经历中形成的自我意愿和社会关系。这个 reflection job 只输出 initiatives 和 relationships JSON。initiatives 只收她为自己想做、需要持续投入的事；不要收“帮你/提醒你/为你”这类对别人的承诺。relationships 只收她对某个人的关系理解；猜测必须用 speculative，证据冲突用 contested，不能无证据。格式：{\"memories\":[],\"initiatives\":[{\"text\":\"我想...\",\"source_event_ids\":[\"...\"}],\"relationships\":[{\"person_id\":\"...\",\"tier\":\"acquaintance\",\"relationship\":\"...\",\"summary\":\"...\",\"source_event_ids\":[\"...\"],\"certainty\":\"speculative|confirmed|contested\",\"confirmation_question\":\"...\"}],\"diary\":\"\",\"whisper\":\"\"}"},
@@ -374,10 +407,10 @@ func dreamReflectionMessages(events []store.SourceEvent) []brain.Message {
 func dreamArtifactMessages(events []store.SourceEvent) []brain.Message {
 	var transcript strings.Builder
 	for _, event := range events {
-		fmt.Fprintf(&transcript, "[%s] %s: %s\n", event.ID, dreamSpeakerLabel(event), event.Content)
+		writeDreamTranscriptEvent(&transcript, event)
 	}
 	return []brain.Message{
-		{Role: brain.RoleSystem, Content: "你在为一个数字人写夜间整理后的第一人称 artifact。这个 artifact job 只输出 diary 和 whisper JSON。日记和内心话必须忠于 transcript，不得新增事实，不得暴露机械过程。格式：{\"memories\":[],\"initiatives\":[],\"relationships\":[],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}"},
+		{Role: brain.RoleSystem, Content: "你在为一个数字人写夜间整理后的第一人称 artifact。这个 artifact job 只输出 diary 和 whisper JSON。日记和内心话必须忠于 transcript，不得新增事实，不得暴露机械过程；日记写作时间是系统记录的当前时间，被叙述经历的时间以 transcript 的 occurred/precision 为准，二者不得混同。格式：{\"memories\":[],\"initiatives\":[],\"relationships\":[],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}"},
 		{Role: brain.RoleUser, Content: transcript.String()},
 	}
 }

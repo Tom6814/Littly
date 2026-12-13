@@ -478,3 +478,77 @@ func TestCommitmentProjectsOnlyAfterSuccessfulDelivery(t *testing.T) {
 		t.Fatalf("delivery backoff state wrong: %+v found=%v err=%v", stored, found, err)
 	}
 }
+
+func TestIncomingTimePrecisionIsNotUpgraded(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	model := &FakeChatModel{}
+	model.QueueText("我记得这件事是晚些时候才送到的。")
+	service := newConversationService(eventStore, model, &FakeChannel{}, testClock(), nil, nil)
+	external := testClock().Now().Add(-time.Hour)
+	if _, err := service.HandleMessage(ctx, IncomingMessage{
+		RequestKey: "time-precision", ConversationID: "conv", Channel: "test", ActorID: "owner", PeerID: "owner",
+		Content: "延迟送达", OccurredAt: external,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := eventStore.CurrentEvents(ctx, store.EventQuery{ConversationID: "conv", Roles: []string{"user"}, Limit: 5})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("time precision event missing: %+v err=%v", events, err)
+	}
+	if events[0].TimePrecision != store.PrecisionMinute {
+		t.Fatalf("external timestamp was silently upgraded: %+v", events[0])
+	}
+	if !events[0].OccurredAt.Equal(external) || events[0].RecordedAt.Equal(events[0].OccurredAt) {
+		t.Fatalf("occurred/recorded semantics wrong: %+v", events[0])
+	}
+}
+
+func TestCommitmentRelativeTimeUsesUtteranceTimeNotDeliveryRecoveryTime(t *testing.T) {
+	ctx := context.Background()
+	personaStore, err := persona.OpenSQLiteStore(filepath.Join(t.TempDir(), "persona.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer personaStore.Close()
+	uttered := time.Date(2026, 3, 8, 22, 0, 0, 0, time.UTC)
+	event := store.SourceEvent{ID: "assistant-delayed", PersonID: "littly", Role: "assistant", Kind: store.EventKindMessage, Content: "我明天提醒你面试。", OccurredAt: uttered, RecordedAt: uttered}
+	recovered := uttered.Add(72 * time.Hour)
+	RecordCommitments(ctx, personaStore, event, recovered)
+	goals, err := personaStore.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen})
+	if err != nil || len(goals) != 1 {
+		t.Fatalf("goal missing: %+v err=%v", goals, err)
+	}
+	want := time.Date(2026, 3, 9, 0, 0, 0, 0, uttered.Location())
+	if !goals[0].DueAt.Equal(want) {
+		t.Fatalf("delivery recovery moved relative time: got=%s want=%s", goals[0].DueAt, want)
+	}
+}
+
+func TestTimePulseIgnoresBackgroundArtifactsAsHumanConversation(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	clock := testClock()
+	lastHuman := clock.Now().Add(-20 * time.Minute)
+	if _, err := eventStore.AppendEvents(ctx,
+		store.SourceEvent{ID: "last-human", PersonID: "littly", ConversationID: "conv-a", ActorID: "person-a", Role: "user", Kind: store.EventKindMessage, Content: "上次说话", OccurredAt: lastHuman, RecordedAt: lastHuman},
+		store.SourceEvent{ID: "recent-dream", PersonID: "littly", ConversationID: "conv-a", ActorID: "littly", Role: "assistant", Kind: store.EventKindWhisper, Content: "内心整理", OccurredAt: clock.Now().Add(-time.Minute), RecordedAt: clock.Now().Add(-time.Minute)},
+	); err != nil {
+		t.Fatal(err)
+	}
+	model := &FakeChatModel{}
+	model.QueueText("嗯，过了一会儿。")
+	service := newConversationService(eventStore, model, &FakeChannel{}, clock, nil, nil)
+	if _, err := service.HandleMessage(ctx, incoming("time-pulse", "你刚刚是不是想了什么")); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, message := range model.Requests[0].Messages {
+		if strings.Contains(message.Content, "过了一会儿") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("background artifact suppressed/reset human time pulse: %+v", model.Requests[0].Messages)
+	}
+}

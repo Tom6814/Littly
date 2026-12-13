@@ -236,6 +236,7 @@ const (
 	GrowthScopeTendency    = "tendency"
 	GrowthScopeStableTrait = "stable_trait"
 	GrowthScopeValues      = "values"
+	GrowthScopeContextual  = "contextual"
 )
 
 // GrowthProposal is an evidence-bound record of one reflective pass. Its
@@ -296,23 +297,31 @@ func ValidateGrowthProposal(proposal GrowthProposal) error {
 		return fmt.Errorf("growth outcome %q is invalid", proposal.Outcome)
 	}
 	switch proposal.Scope {
-	case GrowthScopeMood, GrowthScopeTendency, GrowthScopeStableTrait, GrowthScopeValues:
+	case GrowthScopeMood, GrowthScopeTendency, GrowthScopeStableTrait, GrowthScopeValues, GrowthScopeContextual:
 	default:
 		return fmt.Errorf("growth scope %q is invalid", proposal.Scope)
 	}
 	if proposal.Outcome == GrowthOutcomeRevision {
-		if proposal.Scope == GrowthScopeMood {
+		if proposal.BaseVersion <= 0 {
+			return fmt.Errorf("growth revision requires a positive base version; legacy base_version=0 proposals must be rejected and regenerated")
+		}
+		allowedSection := ""
+		switch proposal.Scope {
+		case GrowthScopeMood:
 			return fmt.Errorf("mood is transient and cannot revise self")
+		case GrowthScopeTendency:
+			allowedSection = SelfSectionRecent
+		case GrowthScopeStableTrait, GrowthScopeValues:
+			allowedSection = SelfSectionStable
+		case GrowthScopeContextual:
+			allowedSection = SelfSectionContextual
 		}
 		for _, patch := range proposal.Patches {
 			if err := ValidateSelfPatch(patch); err != nil {
 				return err
 			}
-			if proposal.Scope == GrowthScopeTendency && patch.Section != SelfSectionRecent {
-				return fmt.Errorf("tendency revision may only patch the recent section")
-			}
-			if proposal.Scope == GrowthScopeValues && patch.Section != SelfSectionStable {
-				return fmt.Errorf("values revision may only patch the stable section")
+			if patch.Section != allowedSection {
+				return fmt.Errorf("%s revision may only patch the %s section", proposal.Scope, allowedSection)
 			}
 		}
 	}

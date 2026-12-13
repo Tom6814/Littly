@@ -208,7 +208,9 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		}
 		mcpClients = append(mcpClients, client)
 	}
-	recaller := brain.Recaller(aliasingRecaller{base: memory.NewHybridRecaller(memory.NewProjectionRecaller(projections, clock), memory.NewLexicalRecaller(events)), social: socialStore})
+	projectionRecaller := memory.NewProjectionRecaller(projections, clock)
+	projectionRecaller.SetEventStore(events)
+	recaller := brain.Recaller(aliasingRecaller{base: memory.NewHybridRecaller(projectionRecaller, memory.NewLexicalRecaller(events)), social: socialStore})
 	conversationConfig := brain.ConversationConfig{
 		InstanceID:      config.InstanceID,
 		Identity:        config.Identity,

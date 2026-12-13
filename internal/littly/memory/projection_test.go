@@ -307,3 +307,39 @@ func TestProjectionsRebuildFromArchivedProjectionArtifacts(t *testing.T) {
 		t.Fatalf("stale rebuilt memory wrong: %+v found=%v err=%v", rebuilt, found, err)
 	}
 }
+
+func TestProjectionRecallUsesSourceEventTimeNotProjectionUpdateTime(t *testing.T) {
+	ctx := context.Background()
+	events := openRecallStore(t)
+	oldAt := time.Date(2025, 11, 3, 21, 0, 0, 0, time.UTC)
+	newerAt := time.Date(2026, 1, 8, 9, 30, 0, 0, time.UTC)
+	for _, ev := range []store.SourceEvent{
+		{ID: "evt-time-a", PersonID: "littly", Role: "user", Kind: store.EventKindMessage, Content: "几个月前的事", AudienceScope: store.AudienceAgentPublic, OccurredAt: oldAt, RecordedAt: oldAt.Add(time.Minute), TimePrecision: store.PrecisionMinute},
+		{ID: "evt-time-b", PersonID: "littly", Role: "user", Kind: store.EventKindMessage, Content: "后来的事", AudienceScope: store.AudienceAgentPublic, OccurredAt: newerAt, RecordedAt: newerAt.Add(time.Minute), TimePrecision: store.PrecisionDay},
+	} {
+		if _, err := events.AppendEvents(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projections := openProjectionStore(t)
+	record := memoryRecord("time-truth", "一段跨时间的经历", store.AudienceAgentPublic, nil, "")
+	record.SourceEventIDs = []string{"evt-time-a", "evt-time-b"}
+	if err := projections.PutMemory(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	recaller := NewProjectionRecaller(projections, kernel.NewVirtualClock(projectionTime()))
+	recaller.SetEventStore(events)
+	items, err := recaller.Recall(ctx, RecallQuery{InstanceID: "littly", Viewer: Viewer{PeopleID: "person-a"}, Text: "跨时间"})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("recall failed: %+v err=%v", items, err)
+	}
+	if !items[0].OccurredAt.Equal(oldAt) || !items[0].OccurredAtEnd.Equal(newerAt) {
+		t.Fatalf("memory used wrong occurrence span: %+v", items[0])
+	}
+	if items[0].OccurredAt.Equal(record.UpdatedAt) {
+		t.Fatalf("projection update time masqueraded as occurrence time: %+v", items[0])
+	}
+	if items[0].TimePrecision != store.PrecisionDay {
+		t.Fatalf("aggregate precision was upgraded instead of using least precise source: %+v", items[0])
+	}
+}

@@ -83,6 +83,8 @@ type RecallItem struct {
 	TurnID         string
 	Text           string
 	OccurredAt     time.Time
+	OccurredAtEnd  time.Time
+	TimePrecision  string
 	AudienceScope  string
 	Score          float64
 	Uncertain      bool
@@ -140,6 +142,7 @@ func (r *LexicalRecaller) Recall(ctx context.Context, query RecallQuery) ([]Reca
 			TurnID:        event.TurnID,
 			Text:          event.Content,
 			OccurredAt:    event.OccurredAt,
+			TimePrecision: event.TimePrecision,
 			AudienceScope: event.AudienceScope,
 			Score:         score,
 		})

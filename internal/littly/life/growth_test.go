@@ -2,6 +2,7 @@ package life
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -252,5 +253,163 @@ func TestGrowthObservationIsArchivedAsReflectiveEvidenceNotSelf(t *testing.T) {
 	}
 	if events[0].AudienceScope != store.AudienceAgentPrivate || !strings.Contains(events[0].Content, "继续回望") {
 		t.Fatalf("growth observation audience/content wrong: %+v", events[0])
+	}
+}
+
+func TestGrowthRevisionCannotUseReflectionAsIndependentEvidence(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	now := time.Date(2026, 5, 6, 3, 0, 0, 0, time.UTC)
+	if _, err := eventStore.AppendEvents(ctx, store.SourceEvent{ID: "old-observation", PersonID: "littly", Role: "assistant", Kind: store.EventKindGrowthObservation, Content: "过去的反思：她可能更安静了。", AudienceScope: store.AudienceAgentPrivate, AudiencePeopleIDs: []string{"littly"}, Payload: map[string]any{"evidence_event_ids": []string{"dream-a1"}}, OccurredAt: now, RecordedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	personaStore := openGrowthPersonaStore(t)
+	clock := kernel.NewVirtualClock(now)
+	self := persona.NewSelfService(personaStore, clock, "littly")
+	if _, err := self.EnsureSeeded(ctx, "稳定底色"); err != nil {
+		t.Fatal(err)
+	}
+	patch := `"patches":[{"section":"recent","operation":"replace","content":"最近她更安静。","reason":"反思"}]`
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"outcome":"revision","scope":"tendency","summary":"只引用旧反思",` + patch + `,"evidence_event_ids":["old-observation"]}`)
+	runner := NewGrowthRunner(eventStore, personaStore, model, clock)
+	runner.SetSelfService(self)
+	_, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-reflection-only"})
+	if err == nil || !strings.Contains(err.Error(), "original life event") {
+		t.Fatalf("reflection-only revision was not rejected: %v", err)
+	}
+
+	model.QueueText(`{"outcome":"revision","scope":"tendency","summary":"原始经历与旧反思一起使用",` + patch + `,"evidence_event_ids":["dream-a1","old-observation"]}`)
+	result, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-raw-plus-reflection"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Applied {
+		t.Fatalf("raw evidence plus reflection should be able to revise: %+v", result.Proposal)
+	}
+	prompt := model.Requests[0].Messages[1].Content
+	if !strings.Contains(prompt, "历史反思材料（过去的模型反思，不是独立生活事件）") || !strings.Contains(prompt, "当时依据的原始证据") {
+		t.Fatalf("reflection is not labeled as non-independent material:\n%s", prompt)
+	}
+}
+
+func TestGrowthReflectionsDoNotCrowdOutRawLifeWindow(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	now := time.Date(2026, 5, 7, 20, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("raw-%d", i)
+		if _, err := eventStore.AppendEvents(ctx, store.SourceEvent{ID: id, PersonID: "littly", Role: "assistant", Kind: store.EventKindMessage, Content: "真实生活 " + id, AudienceScope: store.AudienceAgentPrivate, AudiencePeopleIDs: []string{"littly"}, OccurredAt: now.Add(time.Duration(i) * time.Minute), RecordedAt: now.Add(time.Duration(i) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 30; i++ {
+		id := fmt.Sprintf("reflection-%02d", i)
+		if _, err := eventStore.AppendEvents(ctx, store.SourceEvent{ID: id, PersonID: "littly", Role: "assistant", Kind: store.EventKindGrowthObservation, Content: "旧反思 " + id, AudienceScope: store.AudienceAgentPrivate, AudiencePeopleIDs: []string{"littly"}, OccurredAt: now.Add(time.Duration(i+10) * time.Minute), RecordedAt: now.Add(time.Duration(i+10) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	personaStore := openGrowthPersonaStore(t)
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"outcome":"no_change","scope":"tendency","summary":"没有足够证据","evidence_event_ids":[]}`)
+	runner := NewGrowthRunner(eventStore, personaStore, model, kernel.NewVirtualClock(now.Add(time.Hour)))
+	if _, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", Limit: 3, ContractID: "growth-window"}); err != nil {
+		t.Fatal(err)
+	}
+	prompt := model.Requests[0].Messages[1].Content
+	for _, id := range []string{"raw-0", "raw-1", "raw-2"} {
+		if !strings.Contains(prompt, "["+id+"]") {
+			t.Fatalf("raw life evidence crowded out of prompt:\n%s", prompt)
+		}
+	}
+	if strings.Count(prompt, "[reflection-") > 20 {
+		t.Fatalf("reflection input was not independently bounded:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "不等于固定的最近一周") {
+		t.Fatalf("growth prompt does not state actual observation window:\n%s", prompt)
+	}
+}
+
+func TestGrowthRetryRecoversExactShadowProposalWithoutRegenerating(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	personaStore := openGrowthPersonaStore(t)
+	now := time.Date(2026, 5, 9, 2, 0, 0, 0, time.UTC)
+	clock := kernel.NewVirtualClock(now)
+	self := persona.NewSelfService(personaStore, clock, "littly")
+	seeded, err := self.EnsureSeeded(ctx, "稳定底色")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal := persona.GrowthProposal{
+		ID: "growth-crash_proposal", InstanceID: "littly", Outcome: persona.GrowthOutcomeRevision, Scope: persona.GrowthScopeTendency,
+		Summary: "崩溃前已验证的局部修订", BaseVersion: seeded.Version,
+		Patches:         []persona.SelfPatch{{Section: persona.SelfSectionRecent, Operation: "replace", Content: "最近她更愿意主动分享小事。", Reason: "原始证据"}},
+		PublicSelfDraft: "## 近期倾向\n最近她更愿意主动分享小事。", EvidenceEventIDs: []string{"dream-a1"}, Status: persona.GrowthShadow, CreatedAt: now,
+	}
+	if err := personaStore.PutGrowthProposal(ctx, proposal); err != nil {
+		t.Fatal(err)
+	}
+	model := &brain.FakeChatModel{} // no output queued: recovery must not regenerate
+	runner := NewGrowthRunner(eventStore, personaStore, model, clock)
+	runner.SetSelfService(self)
+	result, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-crash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Applied || len(model.Requests) != 0 {
+		t.Fatalf("retry did not recover exact proposal without regeneration: %+v calls=%d", result, len(model.Requests))
+	}
+	state, err := self.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Version != seeded.Version+1 || !strings.Contains(state.PublicAddendum, "主动分享小事") {
+		t.Fatalf("recovered proposal did not apply exactly once: %+v", state)
+	}
+	// A second retry observes the applied status and must not apply or regenerate again.
+	result, err = runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-crash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(model.Requests) != 0 || state.Version != seeded.Version+1 {
+		t.Fatalf("second retry regenerated or reapplied: result=%+v state=%+v calls=%d", result, state, len(model.Requests))
+	}
+}
+
+func TestGrowthReloadsOriginalExperienceBehindHistoricalObservation(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	base := time.Date(2026, 5, 10, 10, 0, 0, 0, time.UTC)
+	for _, event := range []store.SourceEvent{
+		{ID: "linked-original", PersonID: "littly", Role: "user", Kind: store.EventKindMessage, Content: "那件很早以前但真正发生的事", ActorID: "person-a", AudienceScope: store.AudienceAgentPublic, OccurredAt: base, RecordedAt: base},
+		{ID: "reflection-linking-original", PersonID: "littly", Role: "assistant", Kind: store.EventKindGrowthObservation, Content: "过去我觉得这件事可能重要。", AudienceScope: store.AudienceAgentPrivate, Payload: map[string]any{"evidence_event_ids": []string{"linked-original"}}, OccurredAt: base.Add(time.Hour), RecordedAt: base.Add(time.Hour)},
+		{ID: "latest-raw", PersonID: "littly", Role: "user", Kind: store.EventKindMessage, Content: "最近发生的事", ActorID: "person-a", AudienceScope: store.AudienceAgentPublic, OccurredAt: base.Add(2 * time.Hour), RecordedAt: base.Add(2 * time.Hour)},
+	} {
+		if _, err := eventStore.AppendEvents(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	personaStore := openGrowthPersonaStore(t)
+	clock := kernel.NewVirtualClock(base.Add(3 * time.Hour))
+	self := persona.NewSelfService(personaStore, clock, "littly")
+	if _, err := self.EnsureSeeded(ctx, "稳定底色"); err != nil {
+		t.Fatal(err)
+	}
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"outcome":"revision","scope":"tendency","summary":"重新核对原始经历","patches":[{"section":"recent","operation":"replace","content":"最近她会重新核对旧判断背后的真实经历。","reason":"原始经历"}],"evidence_event_ids":["linked-original","reflection-linking-original"]}`)
+	runner := NewGrowthRunner(eventStore, personaStore, model, clock)
+	runner.SetSelfService(self)
+	result, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", Limit: 1, ContractID: "growth-linked-original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Applied {
+		t.Fatalf("linked original evidence was not accepted as raw evidence: %+v", result.Proposal)
+	}
+	prompt := model.Requests[0].Messages[1].Content
+	if !strings.Contains(prompt, "历史反思指向的原始经历") || !strings.Contains(prompt, "那件很早以前但真正发生的事") {
+		t.Fatalf("original experience behind observation was not reloaded:\n%s", prompt)
 	}
 }

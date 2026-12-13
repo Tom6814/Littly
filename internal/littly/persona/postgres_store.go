@@ -298,6 +298,45 @@ func (s *PostgresStore) PutSelfIfVersion(ctx context.Context, state SelfState, e
 	return true, tx.Commit()
 }
 
+func (s *PostgresStore) ApplyGrowthRevision(ctx context.Context, state SelfState, expectedVersion int64, proposal GrowthProposal) (bool, error) {
+	if err := ValidateSelfState(state); err != nil {
+		return false, err
+	}
+	if err := ValidateGrowthProposal(proposal); err != nil {
+		return false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	boundTx := storeutil.PostgresTx{Tx: tx}
+	result, err := boundTx.ExecContext(ctx, `UPDATE v3_self_states SET immutable_base=?, public_addendum=?, private_self=?, version=?, updated_at=?
+		WHERE instance_id=? AND version=?`, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, state.Version, unixNano(state.UpdatedAt), state.InstanceID, expectedVersion)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil || affected == 0 {
+		return false, err
+	}
+	if _, err := boundTx.ExecContext(ctx, `INSERT INTO v3_self_revisions(instance_id, version, immutable_base, public_addendum, private_self, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(instance_id, version) DO NOTHING`,
+		state.InstanceID, state.Version, state.ImmutableBase, state.PublicAddendum, state.PrivateSelf, unixNano(state.UpdatedAt)); err != nil {
+		return false, err
+	}
+	result, err = boundTx.ExecContext(ctx, `UPDATE v3_growth_proposals SET status=?, public_self_draft=? WHERE id=? AND status=?`,
+		GrowthApplied, state.PublicAddendum, proposal.ID, GrowthShadow)
+	if err != nil {
+		return false, err
+	}
+	affected, err = result.RowsAffected()
+	if err != nil || affected == 0 {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 func (s *PostgresStore) SelfRevisions(ctx context.Context, instanceID string, limit int) ([]SelfState, error) {
 	if limit <= 0 {
 		limit = 20

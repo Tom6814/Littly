@@ -317,14 +317,18 @@ PromptBuilder MUST 明确区分：
 
 ### §9.2 时间表达
 
+系统负责知道和记录时间，AI 负责理解和体验时间。系统 MUST 是以下客观时间事实的唯一权威：当前时间、消息发生时间、记录时间、更新时间、时间间隔、时区换算、日历日期、承诺/任务触发时间。LLM MAY 理解“昨天、上周、过了很久”等自然语言并形成主观时间感，但 MUST NOT 生成或修改权威时间戳，也不得自行承担时区换算。
+
 系统 MUST 区分：
 
-- 消息发生时间；
-- 当前渲染时间；
-- 各时区解释；
-- 人发起的交互与后台自主行为。
+- 消息发生时间（OccurredAt）、记录时间（RecordedAt）、更新时间（UpdatedAt）与当前渲染时间；
+- 时间精度（exact/minute/hour/day/unknown）；模糊时间 MUST NOT 被升级成精确时间；
+- 各时区解释； civil timezone 的换算 MUST 由系统完成；
+- 人发起的交互与后台自主行为。Dream、Growth、outbox、ACP 不得重置人际对话间隔。
 
-长时间间隔 SHOULD 以 conversation-flow time pulse 表示，而不是给每条消息加噪声标签或频繁改写 system prompt。时钟 MUST 通过 `kernel.Clock` 注入；生命循环和记忆逻辑 MUST NOT 直接读取全局 wall clock。
+长时间间隔 SHOULD 以 conversation-flow time pulse 表示，而不是给每条消息加噪声标签或频繁改写 system prompt。默认小于 15 分钟不产生 time pulse；达到 15 分钟时只给轻量自然间隔提示，更长间隔 SHOULD 逐渐粗化。当前时间 MAY 作为一条简短 dynamic fact 注入，必须与 time pulse 区分，且 MUST NOT 每轮注入大段时间块。时钟 MUST 通过 `kernel.Clock` 注入；生命循环和记忆逻辑 MUST NOT 直接读取全局 wall clock。
+
+`RuntimeConfig.TimeZone` 是 Littly 自身生活节律（quiet hours、Dream、daily budget）的 civil timezone；未配置时 MAY 使用 host local fallback，但显式部署 SHOULD 设置 IANA timezone，避免不同主机行为不一致。`Person.Timezone` 只表示显式配置的联系人时区，用于理解该联系人的自然语言时间线索；它 MUST NOT 改变 Littly 自身生活节律，二者不是互相覆盖的优先级关系。系统 MUST NOT 从 IP、语言、机房或模型猜测推断它。延迟送达的消息 MUST 保留可信原始发生时间；若原始时间不可信或缺失，则使用可信系统接收时间并保留对应精度，不得伪装成原始发生时间。记忆 projection 的 UpdatedAt MUST NOT 冒充原始生活发生时间；多来源记忆 SHOULD 保留真实时间范围、较粗精度或 unknown，而不是伪造单一精确瞬间。自然语言时间意图可以由模型识别，但绝对时间 MUST 由系统以该话语的可信发生时间为参照解析；歧义应保留原文/不确定性，而不是编造确定时间。
 
 ### §9.3 诚实约束
 
@@ -410,7 +414,7 @@ NOW MUST 由结构化状态或专用 `update_now` 工具安全渲染；模型 MU
 
 SELF MUST 分为 immutable base、public-safe addendum、private/internal self。Public/private 是可见范围；stable/recent/contextual 是内容性质，二者 MUST NOT 混成同一个维度。Growth MUST NOT 修改 immutable base。public-safe addendum SHOULD 用 Markdown 语义组织为：稳定自我理解、近期倾向、关系中的不同表现；这 MUST NOT 演化成新的心理特质数据库。注入对话时，public-safe addendum MUST 被经验编译器明确表述为“她此刻对自己的理解”，不得裸奔成逐条必须执行的行为指令；习惯、口癖和近期倾向是描述性、可变化、可重新出现的表现，而不是 obedience rules。
 
-所有 SELF 修改 MUST 有版本、diff、证据、生成时间和回滚路径。自动修改 MUST 是指明 section/operation/reason 的局部 patch，MUST NOT 每周生成并覆盖整份 public self。自动 patch MUST 支持 BaseVersion/乐观并发冲突检测；若基础文本已被后续版本改变，不得盲目覆盖。
+所有 SELF 修改 MUST 有版本、diff、证据、生成时间和回滚路径。自动修改 MUST 是指明 section/operation/reason 的局部 patch，MUST NOT 每周生成并覆盖整份 public self。自动 patch MUST 支持正的 BaseVersion/乐观并发冲突检测；BaseVersion 必须等于当前 SELF 版本，缺失或旧版 proposal（包括历史 BaseVersion=0）MUST 被拒绝并重新生成，不得绕过版本检查。若基础文本已被后续版本改变，不得盲目覆盖。Markdown patch SHOULD 尽量从原 section 行直接拼接，保留未修改区域的缩进、嵌套列表、空行和代码块；重复 section、结构化标题注入和把全部 SELF 删除 MUST 被拒绝。SELF 版本、历史快照、proposal 状态的生效 SHOULD 在同一 SQLite/PostgreSQL 事务中完成，避免半应用状态；不得为此引入通用 workflow engine。
 
 ### §12.2 Dream
 
@@ -440,7 +444,7 @@ Growth 是周度/年度级潜意识复盘，不得处理日常流水，也不是
 
 - evidence ids 存在且可访问；observation/revision MUST 有证据，no_change MAY 没有新证据；
 - Growth 输入 MUST 包含当前 SELF 的版本/更新时间、带时间戳的证据和既往 growth observation；发生在当前 SELF 更新之后的行为 MUST 被标记为可能受自我理解影响的弱证据，不得被当作完全独立的人格证据；
-- scope MUST 区分 `mood` / `tendency` / `stable_trait` / `values`；mood MUST NOT revision，tendency 只能 patch recent，values 只能 patch stable；
+- scope MUST 区分 `mood` / `tendency` / `stable_trait` / `values` / `contextual`；mood MUST NOT revision，tendency 只能 patch recent，stable_trait 与 values 只能 patch stable，contextual 只能 patch contextual；stable trait MUST NOT 被误写成关系情境表现；
 - 重要事件 MAY 立即触发 observation 或重新思考，但 MUST NOT 仅凭单次冲击直接重写价值观。价值观变化 SHOULD 由不同时间的经历、反思、前后观点差异和反例材料支持；系统 MUST NOT 用简单 observation 条数、事件条数或数值评分机械判定价值观是否已经改变；
 - revision MUST 是局部 patch，且不得重写未涉及的 section；
 - immutable base 未变；
@@ -448,7 +452,9 @@ Growth 是周度/年度级潜意识复盘，不得处理日常流水，也不是
 - BaseVersion 与当前版本一致，版本可回滚；
 - 泄漏/audience 检查通过；至少 MUST 有机械 backstop 阻止 public-safe 文本长段逐字复制非公开证据。
 
-Growth observation MUST 作为 append-only 的内心反思证据归档，供后续 Growth 回望；它 MUST NOT 注入普通对话或改写 SELF。proposal 的 private_notes 是审计说明，不是可整段覆盖 private/internal self 的 patch surface。Shadow/影子提案 MAY 作为调试和审计表示存在，但 MUST NOT 被设计成常规人工批准队列。
+Growth observation MUST 作为 append-only 的内心反思证据归档，供后续 Growth 回望；它 MUST NOT 注入普通对话或改写 SELF。原始生活证据与历史反思材料 MUST 在输入中分离，并有独立检索/数量预算，防止反复 Growth 把原始事件挤出窗口。Observation MAY 帮助维持思考连续性，但 prompt MUST 明确它是过去的模型反思，不是独立生活事件；系统 MUST 保存 observation 所依据的原始事件引用。revision MUST 引用至少一条有效的原始生活事件，不得只引用历史 Growth observation，也不得让 observation 通过自我引用获得原始证据权威。重新审视 observation 时 SHOULD 回看其原始经历及之后支持/反驳它的经历。proposal 的 private_notes 是审计说明，不是可整段覆盖 private/internal self 的 patch surface。Shadow/影子提案 MAY 作为调试和审计表示存在，但 MUST NOT 被设计成常规人工批准队列。
+
+Dream transcript MUST 携带系统提供的简明时间事实：OccurredAt、RecordedAt、TimePrecision，必要时包含时区；unknown 必须显式保持 unknown。事件发生时间与日记写作时间 MUST 区分。Growth prompt MUST 说明实际观察窗口：按最近 N 条事件选择时，应给出真实覆盖范围，不得伪称固定“最近一周”；执行周期与观察窗口是两个概念。
 
 ### §12.5 机制整数
 
@@ -636,7 +642,12 @@ v2 `Person` 资料 MAY 在字段有效时迁移为 v3 People；channel account b
 - Dream 处理到一半被用户消息打断，可从 cursor 恢复；
 - A 的私密记忆不出现在 B 的 prompt/recall；
 - outbound retry 不产生重复发送；
-- failed turn 不进入语义记忆。
+- failed turn 不进入语义记忆；
+- 14:59/15:00 的 time pulse 阈值、跨午夜、时区表示变化和背景任务不重置人际间隔；
+- 外部延迟消息的 OccurredAt/RecordedAt/TimePrecision 诚实保留；
+- memory UpdatedAt 不得冒充原始生活时间，多来源记忆使用范围/粗精度/unknown；
+- Dream transcript 时间元数据与可信时间排序；
+- Growth revision 的原始证据/历史反思分层、scope-section 映射、正 BaseVersion、同 base 冲突、重复应用与 SQLite/PostgreSQL 事务一致性。
 
 ### §18.3 质量门
 

@@ -65,6 +65,7 @@ type BuildInput struct {
 	NowState       string
 	Situation      []string
 	TimePulse      string
+	CurrentTime    string
 	Memories       []MemoryCue
 	Knowledge      []KnowledgeCue
 	External       []ExternalMaterial
@@ -184,6 +185,9 @@ func renderStaticSystem(identity StaticIdentity) string {
 func renderDynamicBlocks(input BuildInput) []ContextBlock {
 	blocks := []ContextBlock{}
 	var present strings.Builder
+	if input.CurrentTime != "" {
+		present.WriteString(input.CurrentTime + "\n")
+	}
 	if input.TimePulse != "" {
 		present.WriteString(input.TimePulse + "\n")
 	}

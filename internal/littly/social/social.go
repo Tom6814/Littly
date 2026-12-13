@@ -25,10 +25,12 @@ const (
 )
 
 type Person struct {
-	ID           string `json:"id"`
-	InstanceID   string `json:"instance_id"`
-	DisplayName  string `json:"display_name"`
-	Nickname     string `json:"nickname"`
+	ID          string `json:"id"`
+	InstanceID  string `json:"instance_id"`
+	DisplayName string `json:"display_name"`
+	Nickname    string `json:"nickname"`
+	// Timezone is only meaningful when explicitly configured for this person.
+	// v3 never infers it from IP, language, host location or model guesses.
 	Timezone     string `json:"timezone"`
 	Tier         string `json:"tier"`
 	Relationship string `json:"relationship"`
@@ -48,6 +50,11 @@ func ValidatePerson(person Person) error {
 	}
 	if strings.TrimSpace(person.DisplayName) == "" {
 		return fmt.Errorf("person %q display name is required", person.ID)
+	}
+	if strings.TrimSpace(person.Timezone) != "" {
+		if _, err := time.LoadLocation(strings.TrimSpace(person.Timezone)); err != nil {
+			return fmt.Errorf("person %q timezone %q is not a valid IANA timezone", person.ID, person.Timezone)
+		}
 	}
 	if person.Tier == "" {
 		person.Tier = TierStranger

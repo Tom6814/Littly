@@ -140,10 +140,12 @@ Phase 0 完成的最低条件：
 
 - [ ] system static prefix 在同一人物配置下 byte-for-byte 稳定；
 - [ ] 动态时间 pulse 不出现在 static prefix；
-- [ ] 跨 6 小时对话产生明确 time pulse；
+- [ ] 14:59 不产生 time pulse，15:00 产生轻量 time pulse；一小时、数小时、一天以上粒度逐渐粗化；
 - [ ] 模型不被要求复述时间元数据；
 - [ ] 背景行为和人际消息使用不同的时间解释上下文；
-- [ ] 生日/跨年/时区变化有 golden tests。
+- [ ] 生日/跨年/时区变化有 golden tests；
+- [ ] 后台 Dream/Growth/outbox/ACP 不得重置人际对话间隔；
+- [ ] 延迟消息区分 occurred/recorded，空精度不得升级为 exact，相对时间以话语发生时间为参照。
 
 ### 3.8 Memory / knowledge / workspace 边界
 
@@ -177,7 +179,8 @@ Phase 0 完成的最低条件：
 - [ ] 一个 job failure 不阻止后续 job；
 - [ ] dry-run 不写 memory/diary/SELF，不推进 cursor；
 - [ ] 只有 consolidator job 可写 semantic memory；
-- [ ] transcript 重标 `ME/THEM` 或明确人名，避免 you 指代混乱。
+- [ ] transcript 重标 `ME/THEM` 或明确人名，避免 you 指代混乱；
+- [ ] Dream transcript 包含 occurred/recorded/time precision，unknown 保持 unknown，并按可信发生时间排序。
 
 ### 3.11 Growth 自动自我成长
 
@@ -188,10 +191,11 @@ Phase 0 完成的最低条件：
 - [ ] evidence-bound `revision` 通过 schema/privacy/immutable-base/BaseVersion 校验后自动局部 patch SELF，并留下可回滚版本和 receipt；
 - [ ] revision 只修改指定 section；未涉及的稳定/近期/关系内容保持字节级不变；
 - [ ] evidence id 不存在时校验失败；
+- [ ] reflection-only revision 被拒绝；raw+reflection 可以成立；observation 与原始事件分区且不互相挤占；
 - [ ] Growth prompt 包含当前 SELF 版本/时间、事件时间戳与既往 observation；当前 SELF 更新后的行为被标记为弱证据；
-- [ ] mood 不能 revision；tendency 只能 patch recent；values 只能 patch stable；单次重要事件不得被 prompt 协议允许直接重写价值观；
+- [ ] mood 不能 revision；tendency 只能 patch recent；stable_trait/values 只能 patch stable；contextual 只能 patch contextual；单次重要事件不得被 prompt 协议允许直接重写价值观；
 - [ ] SELF public addendum 注入聊天时被明确 frame 为描述性自我理解，而非行为指令；
-- [ ] SELF 每次修改都有完整历史快照、diff 与 append-only rollback（恢复也产生新版本）；BaseVersion 过期的 patch 必须冲突失败；
+- [ ] SELF 每次修改都有完整历史快照、diff 与 append-only rollback（恢复也产生新版本）；BaseVersion 过期/缺失/为 0 的 patch 必须冲突失败；SQLite/PostgreSQL 原子应用，重复 apply 与同 base 并发不得覆盖；
 - [ ] immutable base diff 出现时校验失败；
 - [ ] private evidence 生成 public self 时触发 audience 检查；
 - [ ] growth version 可回滚；无效 proposal 失败且不进入人工审批等待态；
@@ -204,7 +208,7 @@ Phase 0 完成的最低条件：
 - [ ] 未声明 risk tier 的工具不能注册；
 - [ ] 外部内容被包裹为 untrusted data；
 - [ ] 插件 SKILL.md 不能覆盖系统安全约束；
-- [ ] ACP 高风险动作进入 approval；
+- [ ] ACP 风险标记进入审计、速率、预算和环境边界；默认不进入主人审批；
 - [ ] ACP callback replay 不重复记账/推进；
 - [ ] secrets 不进入 ACP prompt/log；
 - [ ] tool audit 能关联 corr_id。

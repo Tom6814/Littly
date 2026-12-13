@@ -125,17 +125,10 @@ func (s *SelfService) ApplyGrowthProposal(ctx context.Context, proposalID string
 		return SelfState{}, err
 	}
 	baseVersion := state.Version
-	if proposal.BaseVersion != 0 && proposal.BaseVersion != state.Version {
-		// The self write and proposal status write are two rows. If a crash happened
-		// between them, the already-patched current snapshot is the idempotent
-		// completion proof; repair the audit status instead of applying twice.
-		if proposal.BaseVersion < state.Version && strings.TrimSpace(state.PublicAddendum) == strings.TrimSpace(proposal.PublicSelfDraft) {
-			proposal.Status = GrowthApplied
-			if err := s.store.PutGrowthProposal(ctx, proposal); err != nil {
-				return SelfState{}, err
-			}
-			return state, nil
-		}
+	if proposal.BaseVersion <= 0 {
+		return SelfState{}, fmt.Errorf("growth proposal %q has no valid base version; reject legacy base_version=0 and regenerate it against current self", proposalID)
+	}
+	if proposal.BaseVersion != state.Version {
 		return SelfState{}, fmt.Errorf("growth proposal base version %d is stale; current self version is %d", proposal.BaseVersion, state.Version)
 	}
 	patched, diff, err := ApplySelfPatches(state.PublicAddendum, proposal.Patches)
@@ -152,17 +145,14 @@ func (s *SelfService) ApplyGrowthProposal(ctx context.Context, proposalID string
 	if err := ValidateSelfState(state); err != nil {
 		return SelfState{}, err
 	}
-	ok, err := s.store.PutSelfIfVersion(ctx, state, baseVersion)
+	proposal.Status = GrowthApplied
+	proposal.PublicSelfDraft = state.PublicAddendum
+	ok, err := s.store.ApplyGrowthRevision(ctx, state, baseVersion, proposal)
 	if err != nil {
 		return SelfState{}, err
 	}
 	if !ok {
-		return SelfState{}, fmt.Errorf("self state changed while applying growth proposal (base version %d)", baseVersion)
-	}
-	proposal.Status = GrowthApplied
-	proposal.PublicSelfDraft = state.PublicAddendum
-	if err := s.store.PutGrowthProposal(ctx, proposal); err != nil {
-		return SelfState{}, err
+		return SelfState{}, fmt.Errorf("self state or proposal changed while applying growth proposal (base version %d)", baseVersion)
 	}
 	return state, nil
 }

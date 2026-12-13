@@ -433,3 +433,12 @@ func TestSQLiteEventStoreWorkContractAndImmutableReceipts(t *testing.T) {
 		t.Fatalf("duplicate receipt mutated history: %+v", receipts)
 	}
 }
+
+func TestSourceEventRejectsUnknownPrecisionVocabulary(t *testing.T) {
+	events := openTestSQLiteEventStore(t)
+	now := time.Date(2026, 3, 8, 20, 0, 0, 0, time.UTC)
+	_, err := events.AppendEvents(context.Background(), SourceEvent{ID: "bad-precision", PersonID: "littly", Role: "user", Kind: EventKindMessage, Content: "x", OccurredAt: now, RecordedAt: now, TimePrecision: "precise-ish"})
+	if err == nil {
+		t.Fatal("invalid time precision vocabulary was accepted")
+	}
+}

@@ -65,6 +65,7 @@ type IncomingMessage struct {
 	AudiencePeopleIDs []string
 	Content           string
 	OccurredAt        time.Time
+	TimePrecision     string
 	ExternalID        string
 	ReplyTo           string
 	Metadata          map[string]any
@@ -235,7 +236,7 @@ func (s *ConversationService) HandleMessage(ctx context.Context, input IncomingM
 			ParticipantIDs: normalizeIDs(input.ParticipantIDs), AudienceScope: input.AudienceScope,
 			AudiencePeopleIDs: normalizeIDs(input.AudiencePeopleIDs), Role: "user",
 			Kind: store.EventKindMessage, Content: input.Content, Payload: cloneMap(input.Metadata),
-			OccurredAt: input.OccurredAt, RecordedAt: now, TurnID: turnID, ReplyTo: input.ReplyTo,
+			OccurredAt: input.OccurredAt, RecordedAt: now, TimePrecision: input.TimePrecision, TurnID: turnID, ReplyTo: input.ReplyTo,
 			ExternalID: input.ExternalID, RequestKey: input.RequestKey, CorrelationID: corrID,
 		}
 		turn = store.ConversationTurn{
@@ -286,6 +287,14 @@ func (s *ConversationService) normalizeIncoming(input IncomingMessage) IncomingM
 	}
 	if input.OccurredAt.IsZero() {
 		input.OccurredAt = s.clock.Now()
+		if input.TimePrecision == "" {
+			input.TimePrecision = store.PrecisionExact
+		}
+	} else if input.TimePrecision == "" {
+		// A source-supplied timestamp is not automatically exact merely because
+		// it fits in a time.Time. Platform adapters may mark exact timestamps;
+		// otherwise minute precision is the honest default.
+		input.TimePrecision = store.PrecisionMinute
 	}
 	if input.AudienceScope == "" {
 		if input.ConversationType == "group" {
@@ -336,11 +345,17 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 	if err != nil {
 		return ConversationResult{}, store.FailureContext, err.Error()
 	}
+	if !request.OccurredAt.IsZero() {
+		if delay := s.clock.Now().Sub(request.OccurredAt); delay >= time.Minute {
+			situation = append(situation, "这条消息写于 "+request.OccurredAt.Format("2006-01-02 15:04")+"，你是稍后才收到它的。")
+		}
+	}
 	built := s.prompts.Build(BuildInput{
 		Identity:        s.config.Identity,
 		SelfPublic:      s.config.SelfPublic,
 		NowState:        s.config.NowState,
 		TimePulse:       TimePulse(prior, request.OccurredAt),
+		CurrentTime:     CurrentTimeText(s.clock.Now()),
 		Situation:       situation,
 		Memories:        memoryCues(recallItems),
 		Knowledge:       knowledgeCues(knowledgeItems),
@@ -446,7 +461,13 @@ func RecordCommitments(ctx context.Context, personaStore persona.Store, assistan
 		return
 	}
 	RecordSelfInitiatives(ctx, personaStore, assistantEvent, now)
-	for _, candidate := range persona.ExtractCommitments(assistantEvent.Content, now) {
+	// "明天" belongs to the moment she wrote the sentence. Delivery retry or
+	// restart must not silently move the promised day forward.
+	reference := assistantEvent.OccurredAt
+	if reference.IsZero() {
+		reference = now
+	}
+	for _, candidate := range persona.ExtractCommitments(assistantEvent.Content, reference) {
 		id := persona.CommitmentGoalID(assistantEvent.ID, candidate.Text)
 		if _, found, err := personaStore.Goal(ctx, id); err != nil || found {
 			// Projection is idempotent. In particular, recovery must never
@@ -600,6 +621,9 @@ func memoryCues(items []memory.RecallItem) []MemoryCue {
 		when := ""
 		if !item.OccurredAt.IsZero() {
 			when = item.OccurredAt.Format("2006-01-02")
+			if !item.OccurredAtEnd.IsZero() && item.OccurredAtEnd.After(item.OccurredAt) {
+				when += " 至 " + item.OccurredAtEnd.Format("2006-01-02")
+			}
 		}
 		out = append(out, MemoryCue{
 			Text: item.Text, When: when, Uncertain: item.Uncertain,

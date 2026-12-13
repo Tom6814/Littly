@@ -163,8 +163,9 @@ func HashSources(events []store.SourceEvent) string {
 // available as a fallback/recovery path, but normal conversation should prefer
 // consolidated memory once Dream exists.
 type ProjectionRecaller struct {
-	Store ProjectionStore
-	clock kernel.Clock
+	Store  ProjectionStore
+	events store.EventStore
+	clock  kernel.Clock
 }
 
 func NewProjectionRecaller(projections ProjectionStore, clock kernel.Clock) *ProjectionRecaller {
@@ -172,6 +173,13 @@ func NewProjectionRecaller(projections ProjectionStore, clock kernel.Clock) *Pro
 		panic("memory: projection recaller requires store and clock")
 	}
 	return &ProjectionRecaller{Store: projections, clock: clock}
+}
+
+// SetEventStore lets recall recover the real occurrence time of cited source
+// events. Without it the recaller must leave occurrence time unknown rather
+// than masquerading projection update time as life history.
+func (r *ProjectionRecaller) SetEventStore(events store.EventStore) {
+	r.events = events
 }
 
 func (r *ProjectionRecaller) Recall(ctx context.Context, query RecallQuery) ([]RecallItem, error) {
@@ -189,11 +197,17 @@ func (r *ProjectionRecaller) Recall(ctx context.Context, query RecallQuery) ([]R
 	items := make([]RecallItem, 0, len(records))
 	ids := make([]string, 0, len(records))
 	for _, record := range records {
+		occurred, occurredEnd, precision, err := r.sourceTimeSpan(ctx, record.SourceEventIDs)
+		if err != nil {
+			return nil, err
+		}
 		items = append(items, RecallItem{
 			SourceEventID:  record.SourceEventIDs[0],
 			SourceEventIDs: append([]string(nil), record.SourceEventIDs...),
 			Text:           record.Text,
-			OccurredAt:     record.UpdatedAt,
+			OccurredAt:     occurred,
+			OccurredAtEnd:  occurredEnd,
+			TimePrecision:  precision,
 			AudienceScope:  record.AudienceScope,
 			Score:          record.RecallScore,
 			Uncertain:      record.Uncertain,
@@ -206,6 +220,64 @@ func (r *ProjectionRecaller) Recall(ctx context.Context, query RecallQuery) ([]R
 		_ = r.Store.TouchMemories(ctx, ids, r.clock.Now())
 	}
 	return items, nil
+}
+
+func precisionRank(precision string) int {
+	switch precision {
+	case store.PrecisionExact:
+		return 0
+	case store.PrecisionMinute:
+		return 1
+	case store.PrecisionHour:
+		return 2
+	case store.PrecisionDay:
+		return 3
+	default:
+		return 4
+	}
+}
+
+func worstPrecision(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if precisionRank(b) > precisionRank(a) {
+		return b
+	}
+	return a
+}
+
+func (r *ProjectionRecaller) sourceTimeSpan(ctx context.Context, ids []string) (time.Time, time.Time, string, error) {
+	if r.events == nil || len(ids) == 0 {
+		return time.Time{}, time.Time{}, store.PrecisionUnknown, nil
+	}
+	var start, end time.Time
+	precision := ""
+	found := false
+	for _, id := range ids {
+		event, ok, err := r.events.CurrentEvent(ctx, id)
+		if err != nil {
+			return time.Time{}, time.Time{}, store.PrecisionUnknown, err
+		}
+		if !ok || event.OccurredAt.IsZero() {
+			continue
+		}
+		if !found || event.OccurredAt.Before(start) {
+			start = event.OccurredAt
+		}
+		if !found || event.OccurredAt.After(end) {
+			end = event.OccurredAt
+		}
+		precision = worstPrecision(precision, event.TimePrecision)
+		found = true
+	}
+	if !found {
+		return time.Time{}, time.Time{}, store.PrecisionUnknown, nil
+	}
+	if end.Equal(start) {
+		end = time.Time{}
+	}
+	return start, end, precision, nil
 }
 
 func memoryVisible(record MemoryRecord, viewer Viewer) bool {

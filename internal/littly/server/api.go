@@ -115,16 +115,18 @@ func (a *API) withAuth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 type chatAPIRequest struct {
-	RequestKey        string   `json:"request_key"`
-	ConversationID    string   `json:"conversation_id"`
-	ConversationType  string   `json:"conversation_type"`
-	Channel           string   `json:"channel"`
-	ActorID           string   `json:"actor_id"`
-	PeerID            string   `json:"peer_id"`
-	ParticipantIDs    []string `json:"participant_ids"`
-	AudienceScope     string   `json:"audience_scope"`
-	AudiencePeopleIDs []string `json:"audience_people_ids"`
-	Content           string   `json:"content"`
+	RequestKey        string    `json:"request_key"`
+	ConversationID    string    `json:"conversation_id"`
+	ConversationType  string    `json:"conversation_type"`
+	Channel           string    `json:"channel"`
+	ActorID           string    `json:"actor_id"`
+	PeerID            string    `json:"peer_id"`
+	ParticipantIDs    []string  `json:"participant_ids"`
+	AudienceScope     string    `json:"audience_scope"`
+	AudiencePeopleIDs []string  `json:"audience_people_ids"`
+	Content           string    `json:"content"`
+	OccurredAt        time.Time `json:"occurred_at"`
+	TimePrecision     string    `json:"time_precision"`
 }
 
 func (a *API) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -158,6 +160,7 @@ func (a *API) handleChatInput(w http.ResponseWriter, r *http.Request, input chat
 		Channel: input.Channel, ActorID: input.ActorID, PeerID: input.PeerID,
 		ParticipantIDs: input.ParticipantIDs, AudienceScope: input.AudienceScope,
 		AudiencePeopleIDs: input.AudiencePeopleIDs, Content: input.Content,
+		OccurredAt: input.OccurredAt, TimePrecision: input.TimePrecision,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

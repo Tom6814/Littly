@@ -41,6 +41,9 @@ func (p socialSituationProvider) Situation(ctx context.Context, input brain.Inco
 					out = append(out, fmt.Sprintf("在你的理解里，%s 是%s：%s。", person.DisplayName, person.Relationship, latest.Summary))
 				}
 			}
+			if person.Timezone != "" {
+				out = append(out, fmt.Sprintf("%s 的明确时区是 %s；涉及ta说出的自然语言时间时，系统会把这个作为人的时区线索，而不是猜测。", person.DisplayName, person.Timezone))
+			}
 			if person.Boundaries != "" {
 				out = append(out, fmt.Sprintf("你记得与 %s 相处时需要注意：%s。", person.DisplayName, person.Boundaries))
 			}

@@ -127,6 +127,11 @@ func TestDreamRunnerConsolidatesValidatedMemoryDiaryWhisperAndReceipt(t *testing
 	if !strings.Contains(transcript, "ME:") || !strings.Contains(transcript, "THEM(person-a):") {
 		t.Fatalf("dream transcript did not relabel speakers: %s", transcript)
 	}
+	for _, want := range []string{"occurred=2026-03-08 21:00:00 UTC", "recorded=2026-03-08 21:00:00 UTC", "precision=exact"} {
+		if !strings.Contains(transcript, want) {
+			t.Fatalf("dream transcript lacks trusted time metadata %q:\n%s", want, transcript)
+		}
+	}
 }
 
 func TestDreamRunnerDryRunWritesNoDerivedArtifacts(t *testing.T) {
@@ -339,5 +344,56 @@ func TestDreamRunnerCreatesOnlyEvidenceBackedSelfInitiatives(t *testing.T) {
 	goals, err := personaStore.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Limit: 10})
 	if err != nil || len(goals) != 2 {
 		t.Fatalf("dream initiatives duplicated: %+v err=%v", goals, err)
+	}
+}
+
+func TestDreamTranscriptUsesEventTimeOrder(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	base := time.Date(2026, 3, 10, 20, 0, 0, 0, time.UTC)
+	for _, event := range []store.SourceEvent{
+		{ID: "ingested-first-later", PersonID: "littly", Role: "user", Kind: store.EventKindMessage, Content: "后发生但先入库", ActorID: "person-a", AudienceScope: store.AudienceAgentPublic, OccurredAt: base.Add(2 * time.Hour), RecordedAt: base.Add(2 * time.Hour)},
+		{ID: "ingested-second-earlier", PersonID: "littly", Role: "user", Kind: store.EventKindMessage, Content: "先发生但后入库", ActorID: "person-a", AudienceScope: store.AudienceAgentPublic, OccurredAt: base, RecordedAt: base.Add(3 * time.Hour)},
+	} {
+		if _, err := eventStore.AppendEvents(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projections := openDreamProjections(t)
+	model := &brain.FakeChatModel{}
+	queueDreamOutput(t, model, dreamModelOutput(t, []string{"ingested-second-earlier", "ingested-first-later"}))
+	runner := NewDreamRunner(eventStore, projections, model, kernel.NewVirtualClock(base.Add(4*time.Hour)))
+	if _, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-time-order"}); err != nil {
+		t.Fatal(err)
+	}
+	transcript := model.Requests[0].Messages[1].Content
+	if strings.Index(transcript, "[ingested-second-earlier]") > strings.Index(transcript, "[ingested-first-later]") {
+		t.Fatalf("dream did not sort transcript by trusted event time:\n%s", transcript)
+	}
+}
+
+func TestDreamArtifactPromptSeparatesWritingTimeFromExperienceTime(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	projections := openDreamProjections(t)
+	model := &brain.FakeChatModel{}
+	queueDreamOutput(t, model, dreamModelOutput(t, []string{"dream-u1"}))
+	runner := NewDreamRunner(eventStore, projections, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 0, 0, 0, time.UTC)))
+	if _, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-time-semantic"}); err != nil {
+		t.Fatal(err)
+	}
+	artifactPrompt := model.Requests[2].Messages[0].Content
+	if !strings.Contains(artifactPrompt, "日记写作时间") || !strings.Contains(artifactPrompt, "occurred/precision") {
+		t.Fatalf("artifact prompt does not separate writing and experience time: %s", artifactPrompt)
+	}
+}
+
+func TestDreamTranscriptKeepsUnknownTimeUnknown(t *testing.T) {
+	var transcript strings.Builder
+	writeDreamTranscriptEvent(&transcript, store.SourceEvent{ID: "unknown-time", PersonID: "littly", Role: "user", Kind: store.EventKindMessage, Content: "时间不明", ActorID: "person-a", RecordedAt: time.Date(2026, 3, 9, 1, 0, 0, 0, time.UTC), TimePrecision: store.PrecisionUnknown})
+	text := transcript.String()
+	if !strings.Contains(text, "occurred=unknown") || !strings.Contains(text, "precision=unknown") {
+		t.Fatalf("unknown event time was falsified: %s", text)
 	}
 }

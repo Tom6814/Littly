@@ -700,3 +700,16 @@ func TestSelfInitiatedSocialOutreachDoesNotWaitForOwnerApproval(t *testing.T) {
 		t.Fatalf("social prompt used owner/task framing: %q", proactivePrompt)
 	}
 }
+
+func TestRuntimeConfiguredTimezoneOverridesHostTimezone(t *testing.T) {
+	base := kernel.NewVirtualClock(time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC))
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir(), TimeZone: "Asia/Shanghai"}, &brain.FakeChatModel{}, &captureChannel{}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	now := runtime.Clock.Now()
+	if now.Location().String() != "Asia/Shanghai" || now.Hour() != 20 {
+		t.Fatalf("runtime inherited host timezone instead of configured civil timezone: %s %s", now, now.Location())
+	}
+}
