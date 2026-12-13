@@ -347,7 +347,7 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 	}
 	if !request.OccurredAt.IsZero() {
 		if delay := s.clock.Now().Sub(request.OccurredAt); delay >= time.Minute {
-			situation = append(situation, "这条消息写于 "+request.OccurredAt.Format("2006-01-02 15:04")+"，你是稍后才收到它的。")
+			situation = append(situation, "这条消息写于 "+request.OccurredAt.Format("2006-01-02 15:04 MST")+"，你是稍后才收到它的。")
 		}
 	}
 	built := s.prompts.Build(BuildInput{

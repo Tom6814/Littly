@@ -294,9 +294,6 @@ func (r *GrowthRunner) run(ctx context.Context, request GrowthRequest, contract 
 	}
 	outcome := strings.TrimSpace(output.Outcome)
 	scope := strings.TrimSpace(output.Scope)
-	if scope == "" {
-		scope = persona.GrowthScopeStableTrait
-	}
 	if outcome != persona.GrowthOutcomeNoChange && len(evidence) == 0 {
 		return GrowthResult{}, fmt.Errorf("growth outcome %q has no valid evidence refs", outcome)
 	}
