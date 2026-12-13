@@ -7,15 +7,16 @@
 | §2 架构第一性原理 | `internal/littly/kernel`, `internal/littly/archtest` |
 | §3 真源与存储 | `internal/littly/store/eventstore.go`, `internal/littly/store/sqlite_eventstore.go`, `internal/littly/server/runtime.go` |
 | §4 SourceEvent 与 Turn | `internal/littly/store/eventstore.go`, `internal/littly/brain/conversation.go`, `internal/littly/brain/outbox.go` |
-| §5 人、关系、隐私与受众 | `internal/littly/memory/recall.go`, `internal/littly/memory/projection.go` |
+| §5 人、关系、隐私与受众 | `internal/littly/memory/recall.go`, `internal/littly/memory/projection.go`, `internal/littly/social` |
 | §7 活动调度、意图与成本 | `internal/littly/life/activity.go`, `internal/littly/life/decision.go`, `internal/littly/life/budget.go`, `internal/littly/life/loop.go` |
 | §8 主动性的两道闸门 | `internal/littly/life/gates.go` |
 | §9 PromptBuilder、时间与缓存 | `internal/littly/brain/prompt.go`, `internal/littly/brain/time_pulse.go` |
 | §10 记忆本体与检索 | `internal/littly/memory/projection.go`, `internal/littly/memory/hybrid.go` |
 | §11 Goals、承诺与 NOW | `internal/littly/persona/state.go`, `internal/littly/persona/commitments.go`, `internal/littly/life/goals.go`, `internal/littly/server/runtime.go` |
-| §12 SELF、Dream 与 Growth | `internal/littly/life/dream.go`, `internal/littly/life/growth.go`, `internal/littly/persona/store.go` |
+| §12 SELF、Dream 与 Growth | `internal/littly/life/dream.go`, `internal/littly/life/growth.go`, `internal/littly/persona/store.go`, `internal/littly/persona/identity_seed.go` |
 | §14 工具、插件与 ACP | `internal/littly/tools/registry.go`, `internal/littly/acp/acp.go`, `internal/littly/server/acp_runner.go` |
 | §15 可观测性与调试 | `internal/littly/observability`, `internal/littly/server/api.go`, `internal/littly/llm/llm.go`, `internal/littly/brain/compaction.go` |
+| §16 配置、本地操作与首次初始化 | `internal/littly/server/setup.go`, `internal/littly/server/identity_seed.go`, `littly-ui/src/pages/OnboardingPage.vue` |
 | §17 迁移与兼容 | `internal/littly/store/v2migration.go`, `cmd/littly-v3-migrate` |
 | §18 测试与质量门 | `internal/littly/archtest`, `internal/littly/server/golden_test.go` |
 

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -822,7 +823,7 @@ func TestAPILifeInterfaceReadEndpointsAndAudienceBoundary(t *testing.T) {
 	})
 	_ = runtime.Projections.PutMemory(ctx, memory.MemoryRecord{
 		ID: "mem_priv", InstanceID: "littly", Text: "不能泄露的内心记忆", Kind: "episodic",
-		AudienceScope: store.AudienceAgentPrivate,
+		AudienceScope:  store.AudienceAgentPrivate,
 		SourceEventIDs: []string{"ev_priv_1"}, SourceHash: "h2", Confidence: 0.9, Lifecycle: "active",
 		CreatedAt: now, UpdatedAt: now,
 	})
@@ -904,5 +905,35 @@ func TestAPILifeInterfaceReadEndpointsAndAudienceBoundary(t *testing.T) {
 	_ = resp.Body.Close()
 	if len(histPayload.Events) == 0 || histPayload.Events[0]["recorded_at"] == nil {
 		t.Fatalf("history missing additive fields: %+v", histPayload)
+	}
+}
+
+func TestChatAPIDoesNotExposeControlledReasoningTracePayload(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	model.Queue(brain.ChatResponse{
+		Message:          brain.Message{Role: brain.RoleAssistant, Content: "最终回答", ReasoningContent: "private provider reasoning"},
+		StreamEventsJSON: json.RawMessage(`[{"delta":{"reasoning_content":"private"}}]`),
+	}, nil)
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, kernel.NewVirtualClock(time.Now().UTC()))
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer runtime.Close()
+	server := httptest.NewServer(NewAPI(runtime, model, "").Handler())
+	defer server.Close()
+	resp, err := http.Post(server.URL+"/v3/chat", "application/json", bytes.NewReader([]byte(`{"request_key":"trace-leak-check","conversation_id":"local","channel":"web","actor_id":"owner","peer_id":"owner","content":"你好"}`)))
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("chat status=%d body=%s", resp.StatusCode, body)
+	}
+	if strings.Contains(string(body), "private provider reasoning") || strings.Contains(string(body), "stream_events_json") {
+		t.Fatalf("ordinary chat response exposed controlled reasoning payload: %s", body)
+	}
+	if !strings.Contains(string(body), "最终回答") {
+		t.Fatalf("final answer missing from chat response: %s", body)
 	}
 }

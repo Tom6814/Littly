@@ -52,6 +52,12 @@ func NewProactiveService(eventStore store.EventStore, model ChatModel, channel C
 	return &ProactiveService{store: eventStore, model: model, channel: channel, clock: clock, config: config}
 }
 
+// SetIdentitySeed keeps proactive speech aligned with the same owner-confirmed
+// initial identity conception used by the reactive conversation path.
+func (s *ProactiveService) SetIdentitySeed(seed string) {
+	s.config.IdentitySeed = seed
+}
+
 func (s *ProactiveService) Generate(ctx context.Context, request ProactiveRequest) (ProactiveResult, error) {
 	if request.InstanceID == "" {
 		request.InstanceID = s.config.InstanceID
@@ -132,6 +138,9 @@ func (s *ProactiveService) Generate(ctx context.Context, request ProactiveReques
 
 func (s *ProactiveService) messages(request ProactiveRequest) []Message {
 	identity := renderIdentity(s.config.Identity)
+	if seed := strings.TrimSpace(s.config.IdentitySeed); seed != "" {
+		identity += "\n这是你最初形成身份时的设想和基础信息；它是理解自己的参考，不是必须逐条执行的命令。\n" + seed
+	}
 	occasion := strings.TrimSpace(request.Occasion)
 	if occasion == "" {
 		occasion = "到了该履行这件事的时候"

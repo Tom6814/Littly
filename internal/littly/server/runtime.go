@@ -57,6 +57,7 @@ type RuntimeConfig struct {
 }
 
 type Runtime struct {
+	InstanceID    string
 	Events        store.EventStore
 	Projections   memory.ProjectionStore
 	Persona       persona.Store
@@ -242,9 +243,20 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	projectionRecaller := memory.NewProjectionRecaller(projections, clock)
 	projectionRecaller.SetEventStore(events)
 	recaller := brain.Recaller(aliasingRecaller{base: memory.NewHybridRecaller(projectionRecaller, memory.NewLexicalRecaller(events)), social: socialStore})
+	identitySeedText := ""
+	if seed, found, seedErr := personaStore.IdentitySeed(context.Background(), config.InstanceID); seedErr != nil {
+		_ = closeEventStore(events)
+		_ = closeAnyStore(projections)
+		_ = closeAnyStore(personaStore)
+		_ = closeAnyStore(socialStore)
+		return nil, seedErr
+	} else if found {
+		identitySeedText = persona.RenderIdentitySeed(seed)
+	}
 	conversationConfig := brain.ConversationConfig{
 		InstanceID:      config.InstanceID,
 		Identity:        config.Identity,
+		IdentitySeed:    identitySeedText,
 		SelfPublic:      selfState.PublicAddendum,
 		MaxContextChars: 16000,
 	}
@@ -296,7 +308,8 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		return nil, err
 	}
 	return &Runtime{
-		Events: events, Projections: projections, Persona: personaStore,
+		InstanceID: config.InstanceID,
+		Events:     events, Projections: projections, Persona: personaStore,
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
 		Life: lifeLoop, Signals: signalBus, Activity: activity, Budget: budget, Attention: tracker,
 		Now: nowService, Tools: registry, MCPRouter: mcpRouter, ACP: acpCoordinator, Clock: clock,
@@ -355,6 +368,26 @@ func reconcileDeliveredCommitments(ctx context.Context, events store.EventStore,
 		brain.RecordCommitments(ctx, personaStore, event, when)
 	}
 	return nil
+}
+
+func (r *Runtime) ConversationInstanceID() string {
+	if r == nil || strings.TrimSpace(r.InstanceID) == "" {
+		return "littly"
+	}
+	return r.InstanceID
+}
+
+// SetIdentitySeed hot-updates the semi-static initial identity conception in
+// both reactive and proactive speech after first-run owner confirmation. The
+// stored structured seed remains distinct from SELF and ordinary memory.
+func (r *Runtime) SetIdentitySeed(seed persona.IdentitySeed) {
+	text := persona.RenderIdentitySeed(seed)
+	if r.Conversation != nil {
+		r.Conversation.SetIdentitySeed(text)
+	}
+	if r.Proactive != nil {
+		r.Proactive.SetIdentitySeed(text)
+	}
 }
 
 func (r *Runtime) TraceHealthSnapshot(ctx context.Context) observability.TraceHealth {

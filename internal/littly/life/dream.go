@@ -388,7 +388,7 @@ func dreamMemoryMessages(events []store.SourceEvent) []brain.Message {
 		writeDreamTranscriptEvent(&transcript, event)
 	}
 	return []brain.Message{
-		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。这个 consolidator job 只输出语义记忆 JSON，不写日记、关系或计划。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"initiatives\":[],\"relationships\":[],\"diary\":\"\",\"whisper\":\"\"}。没有证据就留空"},
+		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。这个 consolidator job 只输出语义记忆 JSON，不写日记、关系或计划。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。只输出一个 JSON 对象，不要 Markdown 或解释。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"initiatives\":[],\"relationships\":[],\"diary\":\"\",\"whisper\":\"\"}。没有证据就留空"},
 		{Role: brain.RoleUser, Content: transcript.String()},
 	}
 }
@@ -399,7 +399,7 @@ func dreamReflectionMessages(events []store.SourceEvent) []brain.Message {
 		writeDreamTranscriptEvent(&transcript, event)
 	}
 	return []brain.Message{
-		{Role: brain.RoleSystem, Content: "你在理解一个数字人的经历中形成的自我意愿和社会关系。这个 reflection job 只输出 initiatives 和 relationships JSON。initiatives 只收她为自己想做、需要持续投入的事；不要收“帮你/提醒你/为你”这类对别人的承诺。relationships 只收她对某个人的关系理解；猜测必须用 speculative，证据冲突用 contested，不能无证据。格式：{\"memories\":[],\"initiatives\":[{\"text\":\"我想...\",\"source_event_ids\":[\"...\"}],\"relationships\":[{\"person_id\":\"...\",\"tier\":\"acquaintance\",\"relationship\":\"...\",\"summary\":\"...\",\"source_event_ids\":[\"...\"],\"certainty\":\"speculative|confirmed|contested\",\"confirmation_question\":\"...\"}],\"diary\":\"\",\"whisper\":\"\"}"},
+		{Role: brain.RoleSystem, Content: "你在理解一个数字人的经历中形成的自我意愿和社会关系。这个 reflection job 只输出 initiatives 和 relationships JSON。initiatives 只收她为自己想做、需要持续投入的事；不要收“帮你/提醒你/为你”这类对别人的承诺。relationships 只收她对某个人的关系理解；猜测必须用 speculative，证据冲突用 contested，不能无证据。只输出一个 JSON 对象，不要 Markdown 或解释。格式：{\"memories\":[],\"initiatives\":[{\"text\":\"我想...\",\"source_event_ids\":[\"...\"]}],\"relationships\":[{\"person_id\":\"...\",\"tier\":\"acquaintance\",\"relationship\":\"...\",\"summary\":\"...\",\"source_event_ids\":[\"...\"],\"certainty\":\"speculative|confirmed|contested\",\"confirmation_question\":\"...\"}],\"diary\":\"\",\"whisper\":\"\"}"},
 		{Role: brain.RoleUser, Content: transcript.String()},
 	}
 }
@@ -410,7 +410,7 @@ func dreamArtifactMessages(events []store.SourceEvent) []brain.Message {
 		writeDreamTranscriptEvent(&transcript, event)
 	}
 	return []brain.Message{
-		{Role: brain.RoleSystem, Content: "你在为一个数字人写夜间整理后的第一人称 artifact。这个 artifact job 只输出 diary 和 whisper JSON。日记和内心话必须忠于 transcript，不得新增事实，不得暴露机械过程；日记写作时间是系统记录的当前时间，被叙述经历的时间以 transcript 的 occurred/precision 为准，二者不得混同。格式：{\"memories\":[],\"initiatives\":[],\"relationships\":[],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}"},
+		{Role: brain.RoleSystem, Content: "你在为一个数字人写夜间整理后的第一人称 artifact。这个 artifact job 只输出 diary 和 whisper JSON。日记和内心话必须忠于 transcript，不得新增事实，不得暴露机械过程；日记写作时间是系统记录的当前时间，被叙述经历的时间以 transcript 的 occurred/precision 为准，二者不得混同。只输出一个 JSON 对象，不要 Markdown 或解释。格式：{\"memories\":[],\"initiatives\":[],\"relationships\":[],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}"},
 		{Role: brain.RoleUser, Content: transcript.String()},
 	}
 }

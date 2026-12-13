@@ -3,6 +3,7 @@ package persona
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func TestPostgresPersonaStorePersistsNowGoalsSelfAndWorkspace(t *testing.T) {
 	store := openPostgresPersonaStore(t)
 	ctx := context.Background()
 	now := time.Date(2026, 4, 1, 8, 30, 0, 0, time.UTC)
-	suffix := now.Format("150405")
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	if err := store.PutNow(ctx, NowState{InstanceID: "pg_" + suffix, Doing: "陪着主人", Feeling: "安静", Situation: []string{"主人在"}, UpdatedAt: now}); err != nil {
 		t.Fatalf("put now: %v", err)
 	}
@@ -106,6 +107,20 @@ func TestPostgresPersonaStorePersistsNowGoalsSelfAndWorkspace(t *testing.T) {
 	if current.Version != applied.Version || strings.Contains(current.PublicAddendum, "不应落库") {
 		t.Fatalf("postgres failed growth transaction left half state: %+v", current)
 	}
+	seed := IdentitySeed{InstanceID: "pg_" + suffix, Version: 1, Summary: "一个安静的数字人。", Identity: []IdentitySeedItem{{Text: "她最初被设想为一个安静的数字人。", Source: IdentitySeedSourceExplicit, Evidence: "测试输入", Confirmed: true}}, CreatedAt: now, UpdatedAt: now}
+	inserted, err := store.PutIdentitySeedIfAbsent(ctx, seed)
+	if err != nil || !inserted {
+		t.Fatalf("postgres identity seed insert: inserted=%v err=%v", inserted, err)
+	}
+	inserted, err = store.PutIdentitySeedIfAbsent(ctx, seed)
+	if err != nil || inserted {
+		t.Fatalf("postgres identity seed repeat: inserted=%v err=%v", inserted, err)
+	}
+	loadedSeed, found, err := store.IdentitySeed(ctx, "pg_"+suffix)
+	if err != nil || !found || IdentitySeedFingerprint(loadedSeed) != IdentitySeedFingerprint(seed) {
+		t.Fatalf("postgres identity seed roundtrip wrong: %+v found=%v err=%v", loadedSeed, found, err)
+	}
+
 	item := WorkspaceItem{ID: "pg_ws_" + suffix, InstanceID: "pg_" + suffix, Kind: WorkspaceNote, Title: "读书", Body: "今晚继续", SourceEventIDs: []string{"ev"}, CreatedAt: now, UpdatedAt: now}
 	if err := store.PutWorkspaceItem(ctx, item); err != nil {
 		t.Fatalf("put workspace: %v", err)

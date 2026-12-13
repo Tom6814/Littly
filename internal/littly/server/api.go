@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +41,34 @@ type API struct {
 	setup         *SetupManager
 }
 
+func littlyUIDistDir() string {
+	if dir := strings.TrimSpace(os.Getenv("LITTLY_UI_DIST")); dir != "" {
+		return dir
+	}
+	// The common local product checkout layout keeps the built Vue interface in
+	// littly-ui/dist. Auto-detecting it makes the v3 binary a real first-run
+	// product entry without forcing a reverse proxy or dev server.
+	if st, err := os.Stat(filepath.Join("littly-ui", "dist", "index.html")); err == nil && !st.IsDir() {
+		return filepath.Join("littly-ui", "dist")
+	}
+	return ""
+}
+
+func spaFileHandler(root string) http.HandlerFunc {
+	fileServer := http.FileServer(http.Dir(root))
+	return func(w http.ResponseWriter, r *http.Request) {
+		cleaned := path.Clean("/" + r.URL.Path)
+		if cleaned != "/" {
+			candidate := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(cleaned, "/")))
+			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+		}
+		http.ServeFile(w, r, filepath.Join(root, "index.html"))
+	}
+}
+
 func NewAPI(runtime *Runtime, model brain.ChatModel, ownerToken string) *API {
 	return &API{runtime: runtime, model: model, ownerToken: ownerToken}
 }
@@ -65,10 +95,14 @@ func (a *API) WithSetupManager(mgr *SetupManager) *API {
 
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("content-type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(localIndexHTML))
-	})
+	if uiDir := littlyUIDistDir(); uiDir != "" {
+		mux.HandleFunc("GET /", spaFileHandler(uiDir))
+	} else {
+		mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("content-type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(localIndexHTML))
+		})
+	}
 	mux.HandleFunc("POST /v3/chat", a.withAuth(a.handleChat))
 	mux.HandleFunc("POST /v3/webhook/inbound", a.handleInboundWebhook)
 	mux.HandleFunc("GET /v3/now", a.withAuth(a.handleNow))
@@ -77,6 +111,9 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/setup/config", a.withAuth(a.handleSetupConfig))
 	mux.HandleFunc("POST /v3/setup/test", a.withAuth(a.handleSetupTest))
 	mux.HandleFunc("POST /v3/setup/complete", a.withAuth(a.handleSetupComplete))
+	mux.HandleFunc("POST /v3/setup/identity-seed/parse", a.withAuth(a.handleSetupIdentitySeedParse))
+	mux.HandleFunc("POST /v3/setup/identity-seed/confirm", a.withAuth(a.handleSetupIdentitySeedConfirm))
+	mux.HandleFunc("GET /v3/setup/identity-seed", a.withAuth(a.handleSetupIdentitySeedGet))
 	mux.HandleFunc("POST /v3/people", a.withAuth(a.handlePutPerson))
 	mux.HandleFunc("GET /v3/people", a.withAuth(a.handlePeople))
 	mux.HandleFunc("GET /v3/people/{id}/accounts", a.withAuth(a.handlePersonAccounts))
@@ -201,6 +238,11 @@ func (a *API) handleChatInput(w http.ResponseWriter, r *http.Request, input chat
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Provider-native reasoning and raw streaming chunks are controlled
+	// observability evidence. Ordinary chat callers receive her final speech and
+	// harness outcome, not a side channel around the authenticated trace API.
+	result.Response.Message.ReasoningContent = ""
+	result.Response.StreamEventsJSON = nil
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -493,9 +535,10 @@ func (a *API) resolvePersonID(r *http.Request, channel, externalOrPersonID, conv
 	if externalOrPersonID == "" || externalOrPersonID == "littly" {
 		return externalOrPersonID
 	}
-	if _, found, err := a.runtime.Social.Person(r.Context(), "littly", externalOrPersonID); err == nil && found {
-		return externalOrPersonID
-	}
+	// Channel input is external evidence, not proof of personhood. Even when a
+	// caller types an existing natural person id such as "owner", that string is
+	// still just an unverified external identifier on this channel; only a
+	// verified account binding may collapse it into the person.
 	account, found, err := a.runtime.Social.AccountByExternal(r.Context(), "littly", channel, externalOrPersonID)
 	if err == nil && found && account.Verified {
 		return account.PersonID

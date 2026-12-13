@@ -32,6 +32,8 @@ type Store interface {
 	PutSelfIfVersion(ctx context.Context, state SelfState, expectedVersion int64) (bool, error)
 	ApplyGrowthRevision(ctx context.Context, state SelfState, expectedVersion int64, proposal GrowthProposal) (bool, error)
 	SelfRevisions(ctx context.Context, instanceID string, limit int) ([]SelfState, error)
+	IdentitySeed(ctx context.Context, instanceID string) (IdentitySeed, bool, error)
+	PutIdentitySeedIfAbsent(ctx context.Context, seed IdentitySeed) (bool, error)
 	PutWorkspaceItem(ctx context.Context, item WorkspaceItem) error
 	WorkspaceItems(ctx context.Context, query WorkspaceQuery) ([]WorkspaceItem, error)
 }
@@ -121,6 +123,14 @@ func (s *SQLiteStore) migrate() error {
 			private_self TEXT NOT NULL,
 			updated_at INTEGER NOT NULL,
 			PRIMARY KEY(instance_id, version)
+		)`,
+		`CREATE TABLE IF NOT EXISTS v3_identity_seeds (
+			instance_id TEXT PRIMARY KEY,
+			seed_json TEXT NOT NULL,
+			seed_hash TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS v3_workspace_items (
 			id TEXT PRIMARY KEY,
@@ -448,6 +458,47 @@ func (s *SQLiteStore) GrowthProposals(ctx context.Context, instanceID string, li
 }
 
 type scanner interface{ Scan(dest ...any) error }
+
+func (s *SQLiteStore) IdentitySeed(ctx context.Context, instanceID string) (IdentitySeed, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT seed_json, created_at, updated_at FROM v3_identity_seeds WHERE instance_id = ?`, instanceID)
+	var raw string
+	var created, updated int64
+	if err := row.Scan(&raw, &created, &updated); err == sql.ErrNoRows {
+		return IdentitySeed{}, false, nil
+	} else if err != nil {
+		return IdentitySeed{}, false, err
+	}
+	var seed IdentitySeed
+	if err := json.Unmarshal([]byte(raw), &seed); err != nil {
+		return IdentitySeed{}, false, fmt.Errorf("decode identity seed: %w", err)
+	}
+	seed.InstanceID = instanceID
+	seed.CreatedAt = nanoTime(created)
+	seed.UpdatedAt = nanoTime(updated)
+	return NormalizeIdentitySeed(seed), true, nil
+}
+
+// PutIdentitySeedIfAbsent is intentionally insert-only. First-run identity is
+// not a mutable persona editing surface and must never silently overwrite SELF
+// or an already confirmed seed.
+func (s *SQLiteStore) PutIdentitySeedIfAbsent(ctx context.Context, seed IdentitySeed) (bool, error) {
+	seed = NormalizeIdentitySeed(seed)
+	if err := ValidateIdentitySeed(seed, true); err != nil {
+		return false, err
+	}
+	raw, err := json.Marshal(seed)
+	if err != nil {
+		return false, err
+	}
+	result, err := s.db.ExecContext(ctx, `INSERT INTO v3_identity_seeds(instance_id, seed_json, seed_hash, version, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(instance_id) DO NOTHING`,
+		seed.InstanceID, string(raw), IdentitySeedFingerprint(seed), seed.Version, unixNano(seed.CreatedAt), unixNano(seed.UpdatedAt))
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected == 1, err
+}
 
 func (s *SQLiteStore) PutWorkspaceItem(ctx context.Context, item WorkspaceItem) error {
 	if err := ValidateWorkspaceItem(item); err != nil {
