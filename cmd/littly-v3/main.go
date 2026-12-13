@@ -1,0 +1,100 @@
+// Command littly-v3 is the minimal local runtime for the v3 domain core.
+package main
+
+import (
+	"bufio"
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/felinics/memoh/internal/littly/brain"
+	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/felinics/memoh/internal/littly/life"
+	"github.com/felinics/memoh/internal/littly/llm"
+	"github.com/felinics/memoh/internal/littly/server"
+)
+
+type stdoutChannel struct{}
+
+func (stdoutChannel) Send(ctx context.Context, msg brain.OutboundMessage) (brain.DeliveryReceipt, error) {
+	fmt.Printf("Littly: %s\n", msg.Body)
+	return brain.DeliveryReceipt{State: brain.ChannelDeliverySent, ReceivedAt: time.Now().UTC()}, nil
+}
+
+func main() {
+	dataDir := flag.String("data", envDefault("LITTLY_V3_DATA", ".littly-v3"), "v3 data directory")
+	person := flag.String("person", "owner", "local person id")
+	dream := flag.Bool("dream", false, "run one dream consolidation batch")
+	growth := flag.Bool("growth", false, "run one growth shadow proposal")
+	flag.Parse()
+
+	format := envDefault("LITTLY_FORMAT", "openai")
+	baseURL := os.Getenv("LITTLY_BASE_URL")
+	modelName := envDefault("LITTLY_MODEL", "deepseek-chat")
+	client, err := llm.NewForFormat(format, baseURL, modelName, "", 90, 0)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "configure model: %v\n", err)
+		os.Exit(1)
+	}
+	model := server.LLMAdapter{Client: client}
+	runtime, err := server.OpenRuntime(server.RuntimeConfig{
+		DataDir: *dataDir,
+		Identity: brain.StaticIdentity{
+			Name: "Littly", Nature: "一个连续存在的数字人",
+			Values:     []string{"珍惜真实的关系", "诚实面对不知道和做不到"},
+			Expression: []string{"说话自然、克制、具体"},
+		},
+	}, model, stdoutChannel{}, kernel.RealClock{})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "open runtime: %v\n", err)
+		os.Exit(1)
+	}
+	defer runtime.Close()
+	ctx := context.Background()
+	if *dream {
+		result, err := runtime.DreamRunner(model).Run(ctx, life.DreamRequest{InstanceID: "littly"})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "dream failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("dream: memories=%d diary=%t whisper=%t until=%d\n", len(result.MemoryIDs), result.DiaryEventID != "", result.WhisperEventID != "", result.UntilChangeSeq)
+		return
+	}
+	if *growth {
+		result, err := runtime.GrowthRunner(model).Run(ctx, life.GrowthRequest{InstanceID: "littly"})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "growth failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("growth shadow proposal: %s\n", result.Proposal.ID)
+		return
+	}
+
+	fmt.Println("Littly v3 local chat. Ctrl-D to exit.")
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 4096), 1024*1024)
+	fmt.Print("> ")
+	for scanner.Scan() {
+		text := strings.TrimSpace(scanner.Text())
+		if text != "" {
+			_, err := runtime.Conversation.HandleMessage(ctx, brain.IncomingMessage{
+				RequestKey: kernel.NewCorrelationID(), ConversationID: "local", ConversationType: "private",
+				Channel: "cli", ActorID: *person, PeerID: *person, Content: text,
+			})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "turn failed: %v\n", err)
+			}
+		}
+		fmt.Print("> ")
+	}
+}
+
+func envDefault(name, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		return value
+	}
+	return fallback
+}
