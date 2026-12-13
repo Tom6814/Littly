@@ -19,11 +19,34 @@ func (p socialSituationProvider) Situation(ctx context.Context, input brain.Inco
 	if p.social == nil || p.clock == nil {
 		return nil, nil
 	}
+	out := []string{}
+	if input.ActorID != "" && input.ActorID != "littly" {
+		if person, found, err := p.social.Person(ctx, firstNonEmptyString(input.PersonID, "littly"), input.ActorID); err != nil {
+			return nil, err
+		} else if found {
+			if items, err := p.social.RelationshipAssessments(ctx, person.InstanceID, person.ID, 1); err != nil {
+				return nil, err
+			} else if len(items) > 0 {
+				latest := items[0]
+				switch latest.Certainty {
+				case social.RelationshipSpeculative:
+					line := fmt.Sprintf("你对 %s 的关系理解还只是猜测：%s。", person.DisplayName, latest.Summary)
+					if latest.ConfirmationQuestion != "" {
+						line += " 你心里还留着想确认的问题。"
+					}
+					out = append(out, line)
+				case social.RelationshipContested:
+					out = append(out, fmt.Sprintf("你对 %s 的关系判断有冲突证据：%s。", person.DisplayName, latest.Summary))
+				default:
+					out = append(out, fmt.Sprintf("在你的理解里，%s 是%s：%s。", person.DisplayName, person.Relationship, latest.Summary))
+				}
+			}
+		}
+	}
 	presence, err := p.social.PresenceForConversation(ctx, firstNonEmptyString(input.PersonID, "littly"), input.Channel, input.ConversationID)
 	if err != nil {
 		return nil, err
 	}
-	out := []string{}
 	now := p.clock.Now()
 	for _, item := range presence {
 		if item.State == social.PresenceOffline || now.Sub(item.UpdatedAt) > 15*time.Minute {

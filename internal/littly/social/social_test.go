@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/felinics/memoh/internal/littly/kernel"
+	archive "github.com/felinics/memoh/internal/littly/store"
 )
 
 func TestPeopleAndChannelAccounts(t *testing.T) {
@@ -90,5 +93,71 @@ func TestPresenceRequiresKnownPersonAndScopesConversation(t *testing.T) {
 	items, err = store.PresenceForConversation(context.Background(), "littly", "web", "local")
 	if err != nil || len(items) != 1 || items[0].State != PresenceOffline {
 		t.Fatalf("stale presence overwrote newer observation: %+v err=%v", items, err)
+	}
+}
+
+func TestRelationshipAssessmentAllowsDashedInferenceButRequiresCredibleEvidence(t *testing.T) {
+	ctx := context.Background()
+	socialStore, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "social.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socialStore.Close()
+	events, err := archive.OpenSQLiteEventStore(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer events.Close()
+	now := time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)
+	person := Person{ID: "person-a", InstanceID: "littly", DisplayName: "A", Tier: TierStranger, CreatedAt: now, UpdatedAt: now}
+	if err := socialStore.PutPerson(ctx, person); err != nil {
+		t.Fatal(err)
+	}
+	event := archive.SourceEvent{ID: "ev-a", PersonID: "littly", ConversationID: "conv-a", ActorID: "person-a", PeerID: "person-a", ParticipantIDs: []string{"person-a"}, AudienceScope: archive.AudienceDyadPrivate, Role: "user", Kind: archive.EventKindMessage, Content: "我和小周最近闹掰了", OccurredAt: now, RecordedAt: now}
+	if _, err := events.AppendEvents(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	service := NewRelationshipService(socialStore, events, kernel.NewVirtualClock(now))
+	confirmationGoals := []RelationshipAssessment{}
+	service.SetConfirmationGoalHandler(func(ctx context.Context, assessment RelationshipAssessment) error {
+		confirmationGoals = append(confirmationGoals, assessment)
+		return nil
+	})
+	if _, err := service.Assess(ctx, RelationshipInput{PersonID: "person-a", Relationship: "朋友？", Summary: "别人随口说的", SourceEventIDs: []string{"missing"}}); err == nil {
+		t.Fatal("assessment accepted evidence that does not exist")
+	}
+	assessment, err := service.Assess(ctx, RelationshipInput{
+		PersonID: "person-a", Tier: TierAcquaintance, Relationship: "熟人，可能正在经历友情裂痕",
+		Summary:        "她亲口说自己和小周闹掰了；我知道她的处境，但还不知道小周是谁。",
+		SourceEventIDs: []string{"ev-a"}, Certainty: RelationshipSpeculative,
+		ConfirmationQuestion: "小周和你是什么关系？",
+	})
+	if err != nil {
+		t.Fatalf("assess: %v", err)
+	}
+	if assessment.Certainty != RelationshipSpeculative || !assessment.NeedsConfirmation {
+		t.Fatalf("speculative assessment not honestly marked: %+v", assessment)
+	}
+	if len(confirmationGoals) != 1 || confirmationGoals[0].ID != assessment.ID {
+		t.Fatalf("speculative confirmation did not become a possible autonomous intention: %+v", confirmationGoals)
+	}
+	updated, found, err := socialStore.Person(ctx, "littly", "person-a")
+	if err != nil || !found || updated.Tier != TierAcquaintance || updated.Relationship == "" {
+		t.Fatalf("person projection not revised: %+v found=%v err=%v", updated, found, err)
+	}
+	confirmed, err := service.Assess(ctx, RelationshipInput{
+		PersonID: "person-a", Tier: TierFriend, Relationship: "朋友",
+		Summary:        "后来的交流已经足以说明我们不只是点头之交。",
+		SourceEventIDs: []string{"ev-a"}, Certainty: RelationshipConfirmed, SupersedesID: assessment.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if confirmed.SupersedesID != assessment.ID || confirmed.Certainty != RelationshipConfirmed {
+		t.Fatalf("relationship revision chain wrong: %+v", confirmed)
+	}
+	items, err := socialStore.RelationshipAssessments(ctx, "littly", "person-a", 10)
+	if err != nil || len(items) != 2 || items[0].ID != confirmed.ID {
+		t.Fatalf("assessment history wrong: %+v err=%v", items, err)
 	}
 }

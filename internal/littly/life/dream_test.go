@@ -230,6 +230,38 @@ func TestDreamRunnerReplayAfterPartialWriteDoesNotDuplicateDeterministicArtifact
 	}
 }
 
+type fakeRelationshipAssessor struct {
+	inputs []DreamRelationshipInput
+}
+
+func (f *fakeRelationshipAssessor) Assess(ctx context.Context, input DreamRelationshipInput) (DreamRelationshipAssessment, error) {
+	f.inputs = append(f.inputs, input)
+	return DreamRelationshipAssessment{ID: "rel-test"}, nil
+}
+
+func TestDreamRunnerCanFormEvidenceBackedSpeculativeRelationship(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	projections := openDreamProjections(t)
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"memories":[],"initiatives":[],"relationships":[{"person_id":"person-a","tier":"acquaintance","relationship":"熟人","summary":"我只是在猜测她在意小周，还没有确认","source_event_ids":["dream-a1"],"certainty":"speculative","confirmation_question":"小周和你是什么关系？"}],"diary":"","whisper":""}`)
+	assessor := &fakeRelationshipAssessor{}
+	runner := NewDreamRunner(eventStore, projections, model, kernel.NewVirtualClock(time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC)))
+	runner.SetRelationshipAssessor(assessor)
+	result, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-relationships"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.RelationshipIDs) != 1 || len(assessor.inputs) != 1 {
+		t.Fatalf("relationship assessment missing: result=%+v inputs=%+v", result.RelationshipIDs, assessor.inputs)
+	}
+	input := assessor.inputs[0]
+	if input.PersonID != "person-a" || input.Certainty != "speculative" || input.ConfirmationQuestion == "" || len(input.SourceEventIDs) != 1 {
+		t.Fatalf("relationship input wrong: %+v", input)
+	}
+}
+
 func TestDreamRunnerCreatesOnlyEvidenceBackedSelfInitiatives(t *testing.T) {
 	ctx := context.Background()
 	eventStore := openLifeEventStore(t)
@@ -243,6 +275,7 @@ func TestDreamRunnerCreatesOnlyEvidenceBackedSelfInitiatives(t *testing.T) {
 	model := &brain.FakeChatModel{}
 	output := `{"memories":[],"initiatives":[
 		{"text":"我想整理自己的读书笔记","source_event_ids":["dream-a1"]},
+		{"text":"我想联系她，问问她准备得怎么样","source_event_ids":["dream-a1"]},
 		{"text":"我想帮你整理读书笔记","source_event_ids":["dream-a1"]},
 		{"text":"我想研究星星","source_event_ids":["missing"]}
 	],"diary":"","whisper":""}`
@@ -253,12 +286,19 @@ func TestDreamRunnerCreatesOnlyEvidenceBackedSelfInitiatives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.InitiativeIDs) != 1 {
+	if len(result.InitiativeIDs) != 2 {
 		t.Fatalf("invalid initiatives were not rejected: %+v", result.InitiativeIDs)
 	}
-	goal, found, err := personaStore.Goal(ctx, result.InitiativeIDs[0])
-	if err != nil || !found || goal.Kind != "self_project" || goal.SourceEventID != "dream-a1" {
-		t.Fatalf("evidence-backed self project missing: %+v found=%v err=%v", goal, found, err)
+	kinds := map[string]string{}
+	for _, id := range result.InitiativeIDs {
+		goal, found, err := personaStore.Goal(ctx, id)
+		if err != nil || !found {
+			t.Fatalf("evidence-backed initiative missing: %+v found=%v err=%v", goal, found, err)
+		}
+		kinds[goal.Kind] = goal.Kind
+	}
+	if kinds["self_project"] == "" || kinds["social_outreach"] == "" {
+		t.Fatalf("dream initiative kinds wrong: %+v", kinds)
 	}
 	model.QueueText(output)
 	replay, err := runner.Run(ctx, DreamRequest{InstanceID: "littly", ContractID: "dream-initiatives-replay"})
@@ -269,7 +309,7 @@ func TestDreamRunnerCreatesOnlyEvidenceBackedSelfInitiatives(t *testing.T) {
 		t.Fatalf("same initiative duplicated across dream batches: %+v", replay.InitiativeIDs)
 	}
 	goals, err := personaStore.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Limit: 10})
-	if err != nil || len(goals) != 1 {
-		t.Fatalf("self project duplicated: %+v err=%v", goals, err)
+	if err != nil || len(goals) != 2 {
+		t.Fatalf("dream initiatives duplicated: %+v err=%v", goals, err)
 	}
 }

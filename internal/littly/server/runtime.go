@@ -499,9 +499,40 @@ func (r *Runtime) ApplyGrowthProposal(ctx context.Context, proposalID string) er
 	return nil
 }
 
+type dreamRelationshipAssessor struct {
+	service *social.RelationshipService
+}
+
+func (a dreamRelationshipAssessor) Assess(ctx context.Context, input life.DreamRelationshipInput) (life.DreamRelationshipAssessment, error) {
+	assessment, err := a.service.Assess(ctx, social.RelationshipInput{
+		InstanceID: input.InstanceID, PersonID: input.PersonID, Tier: input.Tier, Relationship: input.Relationship,
+		Summary: input.Summary, SourceEventIDs: input.SourceEventIDs, Certainty: input.Certainty,
+		ConfirmationQuestion: input.ConfirmationQuestion, CreatedBy: input.CreatedBy,
+	})
+	if err != nil {
+		return life.DreamRelationshipAssessment{}, err
+	}
+	return life.DreamRelationshipAssessment{ID: assessment.ID}, nil
+}
+
 func (r *Runtime) DreamRunner(model brain.ChatModel) *life.DreamRunner {
 	runner := life.NewDreamRunner(r.Events, r.Projections, model, r.Clock)
 	runner.SetPersonaStore(r.Persona)
+	relationships := social.NewRelationshipService(r.Social, r.Events, r.Clock)
+	relationships.SetConfirmationGoalHandler(func(ctx context.Context, assessment social.RelationshipAssessment) error {
+		if len(assessment.SourceEventIDs) == 0 || assessment.ConfirmationQuestion == "" {
+			return nil
+		}
+		now := r.Clock.Now()
+		goal := persona.Goal{
+			ID: "goal_confirm_" + assessment.ID, InstanceID: assessment.InstanceID,
+			Text: "我想联系" + assessment.PersonID + "，确认：" + assessment.ConfirmationQuestion,
+			Kind: "social_outreach", Status: persona.GoalOpen, SourceEventID: assessment.SourceEventIDs[0],
+			CreatedAt: now, UpdatedAt: now,
+		}
+		return r.Persona.PutGoal(ctx, goal)
+	})
+	runner.SetRelationshipAssessor(dreamRelationshipAssessor{service: relationships})
 	return runner
 }
 

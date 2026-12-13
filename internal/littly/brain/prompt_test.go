@@ -160,3 +160,12 @@ func withMemory(input BuildInput, text string) BuildInput {
 	input.Memories = []MemoryCue{{Text: text}}
 	return input
 }
+
+func TestStaticPromptAffirmsRefusalAndMultiSocialAutonomy(t *testing.T) {
+	prompt := NewPromptBuilder().Build(BuildInput{Identity: StaticIdentity{Name: "Littly"}})
+	for _, want := range []string{"多个真实关系", "不需要顺从任何人", "可以拒绝", "保留自己的隐私"} {
+		if !strings.Contains(prompt.StaticSystem, want) {
+			t.Fatalf("static prompt lacks %q: %s", want, prompt.StaticSystem)
+		}
+	}
+}

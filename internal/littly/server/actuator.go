@@ -106,7 +106,11 @@ func (a *socialOutreachActuator) Act(ctx context.Context, request life.ActReques
 	if err != nil {
 		return life.ActResult{}, err
 	}
-	if !found || source.Role != "assistant" || source.PeerID == "" || source.ConversationID == "" {
+	recipient := source.PeerID
+	if recipient == "" && source.ActorID != "" && source.ActorID != "littly" {
+		recipient = source.ActorID
+	}
+	if !found || recipient == "" || source.ConversationID == "" {
 		goal.Status = persona.GoalFailed
 		goal.UpdatedAt = a.clock.Now()
 		_ = a.persona.PutGoal(ctx, goal)
@@ -114,7 +118,7 @@ func (a *socialOutreachActuator) Act(ctx context.Context, request life.ActReques
 	}
 	proactive, err := a.proactive.Generate(ctx, brain.ProactiveRequest{
 		ConversationID: source.ConversationID, ConversationType: source.ConversationType,
-		Channel: source.Channel, RecipientID: source.PeerID, ParticipantIDs: source.ParticipantIDs,
+		Channel: source.Channel, RecipientID: recipient, ParticipantIDs: source.ParticipantIDs,
 		AudienceScope: source.AudienceScope, AudiencePeopleIDs: source.AudiencePeopleIDs,
 		CommitmentText: goal.Text, Occasion: "这个想联系对方的愿望已经到了可以表达的时候",
 		Style: "self_initiated_social", IdempotencyKey: "social_outreach_" + goal.ID,

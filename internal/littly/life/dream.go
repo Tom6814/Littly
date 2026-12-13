@@ -28,25 +28,47 @@ type DreamRequest struct {
 }
 
 type DreamResult struct {
-	Contract       store.WorkContract
-	Receipt        store.ChangeReceipt
-	MemoryIDs      []string
-	InitiativeIDs  []string
-	DiaryEventID   string
-	WhisperEventID string
-	InputEventIDs  []string
-	UntilChangeSeq int64
-	CostTokens     int64
-	DryRun         bool
+	Contract        store.WorkContract
+	Receipt         store.ChangeReceipt
+	MemoryIDs       []string
+	InitiativeIDs   []string
+	RelationshipIDs []string
+	DiaryEventID    string
+	WhisperEventID  string
+	InputEventIDs   []string
+	UntilChangeSeq  int64
+	CostTokens      int64
+	DryRun          bool
 }
 
 // DreamRunner is the only writer allowed to consolidate raw events into
 // semantic memory. Its write scope is explicit: memory projection, diary,
 // whisper and work receipts; it cannot rewrite source events or persona.
+type DreamRelationshipInput struct {
+	InstanceID           string
+	PersonID             string
+	Tier                 string
+	Relationship         string
+	Summary              string
+	SourceEventIDs       []string
+	Certainty            string
+	ConfirmationQuestion string
+	CreatedBy            string
+}
+
+type DreamRelationshipAssessment struct {
+	ID string
+}
+
+type RelationshipAssessor interface {
+	Assess(ctx context.Context, input DreamRelationshipInput) (DreamRelationshipAssessment, error)
+}
+
 type DreamRunner struct {
 	events      store.EventStore
 	projections memory.ProjectionStore
 	persona     persona.Store
+	assessor    RelationshipAssessor
 	model       brain.ChatModel
 	clock       kernel.Clock
 }
@@ -56,6 +78,12 @@ type DreamRunner struct {
 // production runtime wiring must provide it.
 func (r *DreamRunner) SetPersonaStore(personaStore persona.Store) {
 	r.persona = personaStore
+}
+
+// SetRelationshipAssessor lets Dream turn repeated relational evidence into
+// her own mutable understanding of people. Certainty is epistemic, not a gate.
+func (r *DreamRunner) SetRelationshipAssessor(assessor RelationshipAssessor) {
+	r.assessor = assessor
 }
 
 func NewDreamRunner(events store.EventStore, projections memory.ProjectionStore, model brain.ChatModel, clock kernel.Clock) *DreamRunner {
@@ -172,7 +200,7 @@ func (r *DreamRunner) Run(ctx context.Context, request DreamRequest) (DreamResul
 		ContextSources: result.InputEventIDs, ModelRoute: "dream", CostTokens: result.CostTokens,
 		ArtifactRef: strings.Join(result.MemoryIDs, ","), Outcome: contract.Status,
 		FailureReason: errorString(runErr), CreatedAt: finished,
-		Verification: map[string]any{"evidence_refs_validated": true, "initiative_count": len(result.InitiativeIDs), "dry_run": request.DryRun, "until_change_seq": highWatermark},
+		Verification: map[string]any{"evidence_refs_validated": true, "initiative_count": len(result.InitiativeIDs), "relationship_count": len(result.RelationshipIDs), "dry_run": request.DryRun, "until_change_seq": highWatermark},
 	}
 	if err := r.events.WithTx(ctx, func(tx store.StoreTx) error {
 		if err := tx.PutWorkContract(contract); err != nil {
@@ -243,6 +271,11 @@ func (r *DreamRunner) runWithContract(ctx context.Context, request DreamRequest,
 		return result, err
 	}
 	result.InitiativeIDs = initiativeIDs
+	relationshipIDs, err := r.recordDreamRelationships(ctx, output, batch, request.InstanceID)
+	if err != nil {
+		return result, err
+	}
+	result.RelationshipIDs = relationshipIDs
 	diaryID, whisperID, err := r.appendDreamArtifacts(ctx, contract, output, until)
 	if err != nil {
 		return result, err
@@ -263,6 +296,15 @@ type dreamOutput struct {
 		Text           string   `json:"text"`
 		SourceEventIDs []string `json:"source_event_ids"`
 	} `json:"initiatives"`
+	Relationships []struct {
+		PersonID             string   `json:"person_id"`
+		Tier                 string   `json:"tier"`
+		Relationship         string   `json:"relationship"`
+		Summary              string   `json:"summary"`
+		SourceEventIDs       []string `json:"source_event_ids"`
+		Certainty            string   `json:"certainty"`
+		ConfirmationQuestion string   `json:"confirmation_question"`
+	} `json:"relationships"`
 	Diary   string `json:"diary"`
 	Whisper string `json:"whisper"`
 }
@@ -273,9 +315,41 @@ func dreamMessages(events []store.SourceEvent) []brain.Message {
 		fmt.Fprintf(&transcript, "[%s] %s: %s\n", event.ID, dreamSpeakerLabel(event), event.Content)
 	}
 	return []brain.Message{
-		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。只输出 JSON。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"initiatives\":[{\"text\":\"我想...\",\"source_event_ids\":[\"...\"]}],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}。initiatives 只收她为自己想做、需要持续投入的事；不要收“帮你/提醒你/为你”这类对别人的承诺；没有证据就留空"},
+		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。只输出 JSON。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"initiatives\":[{\"text\":\"我想...\",\"source_event_ids\":[\"...\"]}],\"relationships\":[{\"person_id\":\"...\",\"tier\":\"acquaintance\",\"relationship\":\"...\",\"summary\":\"...\",\"source_event_ids\":[\"...\"],\"certainty\":\"speculative|confirmed|contested\",\"confirmation_question\":\"...\"}],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}。relationships 只收她对某个人的关系理解；猜测必须用 speculative，证据冲突用 contested，不能无证据。initiatives 只收她为自己想做、需要持续投入的事；不要收“帮你/提醒你/为你”这类对别人的承诺；没有证据就留空"},
 		{Role: brain.RoleUser, Content: transcript.String()},
 	}
+}
+
+func (r *DreamRunner) recordDreamRelationships(ctx context.Context, output dreamOutput, batch []store.SourceEvent, instanceID string) ([]string, error) {
+	if r.assessor == nil || len(output.Relationships) == 0 {
+		return nil, nil
+	}
+	valid := map[string]bool{}
+	for _, event := range batch {
+		valid[event.ID] = true
+	}
+	ids := []string{}
+	for _, candidate := range output.Relationships {
+		refs := []string{}
+		for _, ref := range candidate.SourceEventIDs {
+			if valid[ref] {
+				refs = append(refs, ref)
+			}
+		}
+		if len(refs) == 0 || strings.TrimSpace(candidate.PersonID) == "" || strings.TrimSpace(candidate.Summary) == "" {
+			continue
+		}
+		assessment, err := r.assessor.Assess(ctx, DreamRelationshipInput{
+			InstanceID: instanceID, PersonID: candidate.PersonID, Tier: candidate.Tier, Relationship: candidate.Relationship,
+			Summary: candidate.Summary, SourceEventIDs: refs, Certainty: candidate.Certainty,
+			ConfirmationQuestion: candidate.ConfirmationQuestion, CreatedBy: "dream",
+		})
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, assessment.ID)
+	}
+	return ids, nil
 }
 
 func dreamSpeakerLabel(event store.SourceEvent) string {
@@ -422,8 +496,14 @@ func (r *DreamRunner) recordDreamInitiatives(ctx context.Context, output dreamOu
 		if _, found := existingByText[text]; found {
 			continue
 		}
+		kind := "self_project"
+		if persona.IsSocialOutreachText(text) {
+			if source, ok := byID[refs[0]]; ok && strings.TrimSpace(source.PeerID) != "" {
+				kind = "social_outreach"
+			}
+		}
 		goal := persona.Goal{
-			ID: id, InstanceID: instanceID, Text: text, Kind: "self_project", Status: persona.GoalOpen,
+			ID: id, InstanceID: instanceID, Text: text, Kind: kind, Status: persona.GoalOpen,
 			SourceEventID: refs[0], CreatedAt: now, UpdatedAt: now,
 		}
 		if err := r.persona.PutGoal(ctx, goal); err != nil {

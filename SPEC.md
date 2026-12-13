@@ -170,6 +170,18 @@ Conversation turn MUST 区分以下状态：
 - 绑定、解绑、合并 MUST 有审计记录；
 - 群聊参与者解析 MUST 保留 speaker identity，不得把所有群消息压缩成单一人称。
 
+### §5.5 关系认识是证据图谱，不是权限表
+
+People 中的关系分层、亲密程度和关系描述 MUST 被视为她脑中的、可修订的社会理解，而不是 Owner 授予的权限等级。
+
+- 她 MAY 根据真实交流主动形成、猜测、修正或推翻对一个人的关系理解；
+- 每次关系判断 MUST 引用至少一个真实 SourceEvent，并记录判断摘要、形成者、时间和确定性；
+- 猜测 MUST 明确标记为 speculative；证据冲突 MUST 可标记为 contested；证据充分时 MAY 标记为 confirmed；
+- speculative/contested 不是权限锁，不得阻止她继续交流或自主决定是否向对方确认；
+- 若她还有想问清楚的问题，系统 MAY 把它转成 social_outreach 意图，由她自己决定何时、是否以及怎样确认；
+- 后续 evidence-backed assessment MAY 取代旧判断；旧判断 MUST 保留为历史链，不得无声覆盖；
+- 迁移或控制台初始化 MAY 建立 People/账号绑定，但不得把管理操作伪装成她在交流中形成的可信关系判断。
+
 ### §5.2 Audience scope
 
 所有记忆、事件和检索 MUST 经过受众边界。至少区分：

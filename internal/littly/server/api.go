@@ -61,6 +61,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v3/status", a.withAuth(a.handleStatus))
 	mux.HandleFunc("POST /v3/people", a.withAuth(a.handlePutPerson))
 	mux.HandleFunc("GET /v3/people", a.withAuth(a.handlePeople))
+	mux.HandleFunc("GET /v3/relationships", a.withAuth(a.handleRelationships))
 	mux.HandleFunc("POST /v3/accounts/bind", a.withAuth(a.handleBindAccount))
 	mux.HandleFunc("GET /v3/accounts/lookup", a.withAuth(a.handleLookupAccount))
 	mux.HandleFunc("POST /v3/presence", a.withAuth(a.handlePutPresence))
@@ -206,6 +207,23 @@ func (a *API) handlePeople(w http.ResponseWriter, r *http.Request) {
 		people = []social.Person{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"people": people})
+}
+
+func (a *API) handleRelationships(w http.ResponseWriter, r *http.Request) {
+	personID := strings.TrimSpace(r.URL.Query().Get("person_id"))
+	if personID == "" {
+		writeError(w, http.StatusBadRequest, "person_id is required")
+		return
+	}
+	items, err := a.runtime.Social.RelationshipAssessments(r.Context(), "littly", personID, 50)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []social.RelationshipAssessment{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"assessments": items})
 }
 
 type personAPIRequest struct {

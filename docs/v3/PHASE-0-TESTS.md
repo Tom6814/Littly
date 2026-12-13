@@ -233,6 +233,15 @@ Phase 0 完成的最低条件：
 
 ---
 
+### 3.18 关系证据图谱与可修订社会理解
+
+- 无真实 SourceEvent 引用的关系判断 MUST 被拒绝。
+- 引用事件若不涉及目标 Person，MUST 被拒绝。
+- speculative 猜测 MUST 保留“未证实”语义；contested 冲突 MUST 可与 confirmed 区分。
+- evidence-backed 新 assessment MAY 修改当前 Person projection，但旧 assessment MUST 保留。
+- 带 confirmation_question 的 speculative assessment MAY 生成自主 social_outreach 目标；该目标不得需要 owner approval。
+- 会话 situation MUST 能把当前联系人关系理解为第一人称语境，同时明确猜测仍是猜测。
+
 ## 4. 架构 fitness tests
 
 建议新增 `internal/littly/archtest` 或 `scripts/check-v3-arch`：

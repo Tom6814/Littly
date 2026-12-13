@@ -10,6 +10,12 @@ import (
 )
 
 const (
+	RelationshipConfirmed   = "confirmed"
+	RelationshipSpeculative = "speculative"
+	RelationshipContested   = "contested"
+)
+
+const (
 	TierStranger     = "stranger"
 	TierAcquaintance = "acquaintance"
 	TierFriend       = "friend"
@@ -111,6 +117,57 @@ func ValidateChannelAccount(account ChannelAccount) error {
 	}
 	if account.CreatedAt.IsZero() || account.UpdatedAt.IsZero() {
 		return fmt.Errorf("channel account %q timestamps are required", account.ID)
+	}
+	return nil
+}
+
+// RelationshipAssessment is one evidence-backed revision of how she understands
+// a person. The current Person row is only a projection; this append-only
+// assessment is why she believes the relationship is what it is.
+type RelationshipAssessment struct {
+	ID             string   `json:"id"`
+	InstanceID     string   `json:"instance_id"`
+	PersonID       string   `json:"person_id"`
+	Tier           string   `json:"tier,omitempty"`
+	Relationship   string   `json:"relationship,omitempty"`
+	Brief          string   `json:"brief,omitempty"`
+	Summary        string   `json:"summary"`
+	SourceEventIDs []string `json:"source_event_ids"`
+	// Certainty makes dashed inference explicit without turning it into a
+	// permission state. Speculative ties may be real in her mind while remaining
+	// honestly unconfirmed; contested means evidence points in multiple directions.
+	Certainty            string    `json:"certainty"`
+	NeedsConfirmation    bool      `json:"needs_confirmation,omitempty"`
+	ConfirmationQuestion string    `json:"confirmation_question,omitempty"`
+	SupersedesID         string    `json:"supersedes_id,omitempty"`
+	CreatedBy            string    `json:"created_by"`
+	CreatedAt            time.Time `json:"created_at"`
+}
+
+func ValidateRelationshipAssessment(assessment RelationshipAssessment) error {
+	if strings.TrimSpace(assessment.ID) == "" || strings.TrimSpace(assessment.InstanceID) == "" || strings.TrimSpace(assessment.PersonID) == "" {
+		return fmt.Errorf("relationship assessment id, instance id and person id are required")
+	}
+	if strings.TrimSpace(assessment.Summary) == "" {
+		return fmt.Errorf("relationship assessment %q summary is required", assessment.ID)
+	}
+	if len(assessment.SourceEventIDs) == 0 {
+		return fmt.Errorf("relationship assessment %q must cite source evidence", assessment.ID)
+	}
+	switch assessment.Certainty {
+	case RelationshipConfirmed, RelationshipSpeculative, RelationshipContested:
+	default:
+		return fmt.Errorf("relationship assessment %q certainty %q is invalid", assessment.ID, assessment.Certainty)
+	}
+	if assessment.Tier != "" {
+		switch assessment.Tier {
+		case TierStranger, TierAcquaintance, TierFriend, TierIntimate, TierBlocked, TierArchived:
+		default:
+			return fmt.Errorf("relationship assessment %q tier %q is invalid", assessment.ID, assessment.Tier)
+		}
+	}
+	if assessment.CreatedAt.IsZero() {
+		return fmt.Errorf("relationship assessment %q created time is required", assessment.ID)
 	}
 	return nil
 }
