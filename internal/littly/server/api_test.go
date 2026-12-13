@@ -559,3 +559,53 @@ func TestAPIExposesSelfWorkspaceActivitiesAndACPDetail(t *testing.T) {
 		t.Fatalf("private self leaked through public self endpoint: %+v", self)
 	}
 }
+
+func TestAPIChannelPollHonorsConversationAndChannelFilters(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	model.QueueText("第一句")
+	model.QueueText("第二句")
+	local := NewLocalChannel(kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC)))
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, local, kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	server := httptest.NewServer(NewAPI(runtime, model, "secret").Handler())
+	defer server.Close()
+	postChat := func(key, conversation, content string) {
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/v3/chat", bytes.NewReader([]byte(`{"request_key":"`+key+`","conversation_id":"`+conversation+`","channel":"web","actor_id":"owner","peer_id":"owner","content":"`+content+`"}`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer secret")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("chat status=%d", resp.StatusCode)
+		}
+	}
+	postChat("poll-a", "dm-owner", "你好")
+	postChat("poll-b", "group-1", "大家好")
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/v3/channel/poll?channel=web&conversation_id=dm-owner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var decoded struct {
+		Messages []brain.OutboundMessage `json:"messages"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Messages) != 1 || decoded.Messages[0].ConversationID != "dm-owner" {
+		t.Fatalf("poll leaked another conversation: %+v", decoded.Messages)
+	}
+}

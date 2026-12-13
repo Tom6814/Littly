@@ -974,6 +974,21 @@ func (a *API) handleChannelPoll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	messages, next := channel.MessagesSince(since)
+	channelFilter := strings.TrimSpace(r.URL.Query().Get("channel"))
+	conversationFilter := strings.TrimSpace(r.URL.Query().Get("conversation_id"))
+	if channelFilter != "" || conversationFilter != "" {
+		filtered := make([]brain.OutboundMessage, 0, len(messages))
+		for _, message := range messages {
+			if channelFilter != "" && message.Channel != channelFilter {
+				continue
+			}
+			if conversationFilter != "" && message.ConversationID != conversationFilter {
+				continue
+			}
+			filtered = append(filtered, message)
+		}
+		messages = filtered
+	}
 	if messages == nil {
 		messages = []brain.OutboundMessage{}
 	}
