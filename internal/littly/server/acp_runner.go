@@ -42,7 +42,7 @@ func runACPPlannerStep(ctx context.Context, events store.EventStore, coordinator
 	response, err := model.Chat(ctx, brain.ChatRequest{
 		Route: "acp_workspace_step",
 		Messages: []brain.Message{
-			{Role: brain.RoleSystem, Content: "你正在专心做一件自己选择的事。每次只决定下一步：读一处材料、写下一段内容，或做一次检查。只输出一个 JSON：{\"kind\":\"read|write|check\",\"path\":\"相对路径\",\"text\":\"要写下的内容\",\"command\":\"要做的检查\",\"why\":\"这一步为什么有帮助\",\"finished\":false}。你只是选择下一步，不能假装已经做过；只有约定成果真的完整时，finished 才能是 true。"},
+			{Role: brain.RoleSystem, Content: "你正在专心做一件自己选择的事。每次只决定下一步：读本地材料、看看公开网页、写下一段内容，或做一次检查。只输出一个 JSON：{\"kind\":\"read|look|write|check\",\"path\":\"相对路径\",\"url\":\"公开网页地址\",\"text\":\"要写下的内容\",\"command\":\"要做的检查\",\"why\":\"这一步为什么有帮助\",\"finished\":false}。你只是选择下一步，不能假装已经做过；只有约定成果真的完整时，finished 才能是 true。"},
 			{Role: brain.RoleUser, Content: acpPlannerPrompt(contract, workspaceSnapshot(workspaceRoot, contract.OutputArtifact))},
 		},
 		Metadata: map[string]string{"phase": "acp_step", "correlation_id": corrID},
@@ -96,6 +96,7 @@ type plannerActionJSON struct {
 	Kind     string `json:"kind"`
 	Target   string `json:"target"`
 	Path     string `json:"path"`
+	URL      string `json:"url"`
 	Content  string `json:"content"`
 	Text     string `json:"text"`
 	Command  string `json:"command"`
@@ -132,6 +133,8 @@ func normalizePlannerAction(decoded plannerActionJSON) plannerActionJSON {
 	switch strings.TrimSpace(decoded.Kind) {
 	case "read":
 		decoded.Kind = "read_file"
+	case "look":
+		decoded.Kind = "fetch_url"
 	case "write":
 		decoded.Kind = "write_file"
 	case "check":
@@ -139,6 +142,9 @@ func normalizePlannerAction(decoded plannerActionJSON) plannerActionJSON {
 	}
 	if decoded.Target == "" {
 		decoded.Target = decoded.Path
+	}
+	if decoded.Kind == "fetch_url" && decoded.Target == "" {
+		decoded.Target = decoded.URL
 	}
 	if decoded.Content == "" {
 		decoded.Content = decoded.Text
@@ -162,6 +168,10 @@ func validatePlannerAction(decoded plannerActionJSON, contract store.WorkContrac
 		action.Parameters["done"] = "true"
 	}
 	switch kind {
+	case "fetch_url":
+		if !strings.HasPrefix(action.Target, "https://") && !strings.HasPrefix(action.Target, "http://") {
+			return acp.Action{}, fmt.Errorf("fetch_url target must be a public http/https url")
+		}
 	case "read_file":
 		if action.Target == "" {
 			return acp.Action{}, fmt.Errorf("read_file target is required")

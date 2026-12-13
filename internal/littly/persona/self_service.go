@@ -50,9 +50,9 @@ func (s *SelfService) Current(ctx context.Context) (SelfState, error) {
 	return state, nil
 }
 
-// ApplyGrowthProposal activates one shadow proposal as a new public/private
-// self revision. Activation is deliberately explicit; the Growth runner itself
-// never calls this method.
+// ApplyGrowthProposal activates one validated proposal as a new public/private
+// self revision. It may be called by the Growth runner itself after mechanical
+// validation; self-growth is not an owner approval queue.
 func (s *SelfService) ApplyGrowthProposal(ctx context.Context, proposalID string) (SelfState, error) {
 	proposal, found, err := s.store.GrowthProposal(ctx, proposalID)
 	if err != nil {

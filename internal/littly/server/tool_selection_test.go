@@ -35,3 +35,13 @@ func TestLazyToolSelectorKeepsPluginSchemasOutOfOrdinaryTurns(t *testing.T) {
 		t.Fatalf("relevant read/search capability was not materialized: %+v", selected)
 	}
 }
+
+func TestWebReadIsAFirstClassReadOnlyCapability(t *testing.T) {
+	spec := webReadToolSpec()
+	if err := tools.ValidateSpec(spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec.RequiresApproval || spec.Risk != tools.RiskRead || spec.SideEffect != tools.SideEffectNetwork {
+		t.Fatalf("web.read should be autonomous read-only curiosity: %+v", spec)
+	}
+}

@@ -92,6 +92,13 @@ func TestDreamRunnerConsolidatesValidatedMemoryDiaryWhisperAndReceipt(t *testing
 	if len(result.Receipt.ContextSources) != 2 {
 		t.Fatalf("receipt lacks context sources: %+v", result.Receipt)
 	}
+	if len(model.Requests) != 1 || len(model.Requests[0].Messages) < 2 {
+		t.Fatalf("dream prompt missing: %+v", model.Requests)
+	}
+	transcript := model.Requests[0].Messages[1].Content
+	if !strings.Contains(transcript, "ME:") || !strings.Contains(transcript, "THEM(person-a):") {
+		t.Fatalf("dream transcript did not relabel speakers: %s", transcript)
+	}
 }
 
 func TestDreamRunnerDryRunWritesNoDerivedArtifacts(t *testing.T) {

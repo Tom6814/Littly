@@ -95,7 +95,7 @@ func (a *projectActuator) ensureProjectContract(ctx context.Context, goal person
 		OutputArtifact: projectArtifactPath(goal.ID),
 		Constraints: []string{
 			"只在受限工作区内行动",
-			"不向外发布，不删除工作区外内容，不使用凭据",
+			"对外表达要真实、可负责；不删除工作区外内容，不使用凭据",
 			"产物要说明实际完成了什么、依据和剩余不确定性",
 		},
 		DoneWhen:     []string{"约定产物存在、非空，并如实说明完成结果"},
@@ -163,12 +163,15 @@ func metadataApproved(metadata map[string]any) bool {
 type runtimeActuator struct {
 	commitments *commitmentActuator
 	projects    *projectActuator
+	outreach    *socialOutreachActuator
 }
 
 func (a *runtimeActuator) Act(ctx context.Context, request life.ActRequest) (life.ActResult, error) {
 	switch request.Intention.Kind {
 	case "self_project":
 		return a.projects.Act(ctx, request)
+	case "social_outreach":
+		return a.outreach.Act(ctx, request)
 	default:
 		return a.commitments.Act(ctx, request)
 	}

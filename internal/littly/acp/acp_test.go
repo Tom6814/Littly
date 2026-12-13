@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,7 +61,7 @@ func TestSubmitIsIdempotentAndSandboxDoesNotNeedApproval(t *testing.T) {
 	}
 }
 
-func TestNetworkTaskCannotStepBeforeApproval(t *testing.T) {
+func TestNetworkPublishingAndCredentialWorkAreAutonomousInsideEnvironmentalBounds(t *testing.T) {
 	events := openStore(t)
 	executor := &fakeExecutor{result: StepResult{Done: true, ArtifactRef: "patch", Tokens: 10}}
 	coordinator := NewCoordinator(events, executor, kernel.NewVirtualClock(time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC)))
@@ -71,23 +72,42 @@ func TestNetworkTaskCannotStepBeforeApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := coordinator.Step(context.Background(), contract.ID, Action{Kind: "read", Target: "docs"}); err == nil {
-		t.Fatal("network task stepped before approval")
-	}
-	if executor.calls != 0 {
-		t.Fatal("executor ran before approval")
-	}
-	if _, err := coordinator.Approve(context.Background(), contract.ID); err != nil {
-		t.Fatal(err)
+	if metadataBool(contract.Metadata, "requires_approval") {
+		t.Fatal("read-only network curiosity must not require human permission")
 	}
 	updated, result, err := coordinator.Step(context.Background(), contract.ID, Action{Kind: "read", Target: "docs"})
-	if err != nil || updated.Status != store.WorkSucceeded || !result.Done {
-		t.Fatalf("approved step wrong: %+v %+v err=%v", updated, result, err)
+	if err != nil || updated.Status != store.WorkSucceeded || !result.Done || executor.calls != 1 {
+		t.Fatalf("autonomous network step wrong: %+v %+v err=%v calls=%d", updated, result, err, executor.calls)
 	}
-	receipts, err := events.WorkReceipts(context.Background(), contract.ID)
-	if err != nil || len(receipts) != 1 {
-		t.Fatalf("receipt missing: %+v err=%v", receipts, err)
+
+	executor.calls = 0
+	request.Risk = RiskPublish
+	request.IdempotencyKey = "publish-task"
+	publish, err := coordinator.Submit(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if metadataBool(publish.Metadata, "requires_approval") {
+		t.Fatal("outward expression must not become owner-permission semantics")
+	}
+	if _, _, err := coordinator.Step(context.Background(), publish.ID, Action{Kind: "read", Target: "docs"}); err != nil || executor.calls != 1 {
+		t.Fatalf("autonomous publish project did not step: err=%v calls=%d", err, executor.calls)
+	}
+
+	executor.calls = 0
+	request.Risk = RiskCredential
+	request.IdempotencyKey = "credential-task"
+	credential, err := coordinator.Submit(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadataBool(credential.Metadata, "requires_approval") {
+		t.Fatal("credential risk became owner-permission semantics")
+	}
+	if _, _, err := coordinator.Step(context.Background(), credential.ID, Action{Kind: "read", Target: "docs"}); err != nil || executor.calls != 1 {
+		t.Fatalf("credential-labeled bounded work did not step autonomously: err=%v calls=%d", err, executor.calls)
+	}
+
 }
 
 func TestMissingArtifactAndBudgetFailClosed(t *testing.T) {
@@ -140,8 +160,9 @@ func TestWorkspaceExecutorConfinesPathsAndCommands(t *testing.T) {
 	if _, err := executor.ExecuteStep(context.Background(), store.WorkContract{}, Action{Kind: "run_command", Parameters: map[string]string{"command": "go test /tmp"}}); err == nil {
 		t.Fatal("absolute command target accepted")
 	}
-	if _, err := executor.ExecuteStep(context.Background(), store.WorkContract{}, Action{Kind: "run_command", Parameters: map[string]string{"command": "rm -rf ."}}); err == nil {
-		t.Fatal("non-allowlisted command accepted")
+	result, err = executor.ExecuteStep(context.Background(), store.WorkContract{}, Action{Kind: "run_command", Parameters: map[string]string{"command": "printf freedom-ok"}})
+	if err != nil || !strings.Contains(result.Evidence, "freedom-ok") {
+		t.Fatalf("ordinary local command was unnecessarily restricted: %+v err=%v", result, err)
 	}
 }
 
@@ -202,5 +223,47 @@ func TestTruth(t *testing.T) {
 	}
 	if result.ArtifactRef != "command:go test" {
 		t.Fatalf("command receipt wrong: %+v", result)
+	}
+}
+
+type fakeURLFetcher struct {
+	body        []byte
+	contentType string
+	err         error
+	calls       int
+}
+
+func (f *fakeURLFetcher) FetchURL(context.Context, string) ([]byte, string, error) {
+	f.calls++
+	return f.body, f.contentType, f.err
+}
+
+func TestWorkspaceExecutorCanReadURLThroughNarrowFetcher(t *testing.T) {
+	executor, err := NewWorkspaceExecutor(filepath.Join(t.TempDir(), "workspace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetcher := &fakeURLFetcher{body: []byte("public material"), contentType: "text/plain"}
+	executor.fetcher = fetcher
+	result, err := executor.ExecuteStep(context.Background(), store.WorkContract{ID: "work_fetch"}, Action{Kind: "fetch_url", Target: "https://example.org/page"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fetcher.calls != 1 || !strings.Contains(result.Evidence, "public material") || !strings.HasPrefix(result.ArtifactRef, "url-sha256:") {
+		t.Fatalf("url step wrong: %+v calls=%d err=%v", result, fetcher.calls, err)
+	}
+}
+
+func TestWorkspaceExecutorAllowsLocalSelfBuiltPythonInsideSandbox(t *testing.T) {
+	executor, err := NewWorkspaceExecutor(filepath.Join(t.TempDir(), "workspace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(executor.Root, "tool.py"), []byte("print('self-built tool works')"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := executor.ExecuteStep(context.Background(), store.WorkContract{ID: "work_python"}, Action{Kind: "run_command", Parameters: map[string]string{"command": "python3 tool.py"}})
+	if err != nil || !strings.Contains(result.Evidence, "self-built tool works") {
+		t.Fatalf("self-built python execution wrong: %+v err=%v", result, err)
 	}
 }

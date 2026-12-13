@@ -18,7 +18,7 @@ var initiativeMarkers = []string{"我想", "我要", "我打算", "我希望", "
 
 var initiativeActionMarkers = []string{
 	"整理", "写", "做", "研究", "学习", "读", "查", "创作", "制作", "维护",
-	"改进", "完成", "继续", "开始", "探索", "计划", "复盘", "练习",
+	"改进", "完成", "继续", "开始", "探索", "计划", "复盘", "练习", "联系", "问候", "分享", "告诉", "聊聊",
 }
 
 var otherServiceMarkers = []string{"帮你", "提醒你", "为你", "给你"}
@@ -80,6 +80,11 @@ func NormalizeSelfInitiativeText(text string) string {
 		return ""
 	}
 	return trimInitiative(text)
+}
+
+func IsSocialOutreachText(text string) bool {
+	socialMarkers := []string{"联系", "问候", "分享", "告诉", "聊聊", "发消息", "主动开口", "找他", "找她", "找他们"}
+	return containsAny(text, socialMarkers)
 }
 
 func SelfInitiativeGoalID(sourceEventID, text string) string {

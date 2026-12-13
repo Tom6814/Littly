@@ -11,7 +11,7 @@ import (
 	"syscall"
 )
 
-// namespaceCommandRunner runs the tiny allowlisted command set in a private
+// namespaceCommandRunner runs local commands in a private
 // user/mount/network namespace. The workspace is the only writable persistent
 // filesystem; host home, service secrets and network access are not present.
 type namespaceCommandRunner struct {
@@ -92,5 +92,8 @@ done
 printf 'root:x:0:0:root:/workspace:/bin/sh\nnobody:x:65534:65534:nobody:/workspace:/bin/sh\n' > "$root/etc/passwd"
 printf 'root:x:0:\nnogroup:x:65534:\n' > "$root/etc/group"
 mount -t tmpfs -o size=256m tmpfs "$root/tmp"
+# The namespace removes host/network authority; these limits keep a runaway
+# experiment from consuming the whole machine while still allowing real builds.
+ulimit -t 120 -u 128 -n 256 -v 1048576 2>/dev/null || true
 exec chroot "$root" /usr/bin/env -i -C /workspace PATH=/opt/go/bin:/usr/bin GOROOT=/opt/go GOTELEMETRY=off HOME=/workspace TMPDIR=/tmp GOCACHE=/tmp/go-cache "$@"
 `

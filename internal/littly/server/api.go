@@ -71,6 +71,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v3/goals", a.withAuth(a.handleGoals))
 	mux.HandleFunc("GET /v3/activities", a.withAuth(a.handleActivities))
 	mux.HandleFunc("GET /v3/self", a.withAuth(a.handleSelf))
+	mux.HandleFunc("GET /v3/channels", a.withAuth(a.handleChannels))
+	mux.HandleFunc("GET /v3/budget", a.withAuth(a.handleBudget))
 	mux.HandleFunc("POST /v3/goals/status", a.withAuth(a.handleGoalStatus))
 	mux.HandleFunc("POST /v3/workspace", a.withAuth(a.handlePutWorkspace))
 	mux.HandleFunc("GET /v3/workspace", a.withAuth(a.handleWorkspaceItems))
@@ -654,6 +656,20 @@ func (a *API) handleACPDetail(w http.ResponseWriter, r *http.Request) {
 		receipts = []store.ChangeReceipt{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"task": contract, "receipts": receipts, "activities": related})
+}
+
+func (a *API) handleChannels(w http.ResponseWriter, r *http.Request) {
+	channel := strings.TrimSpace(r.URL.Query().Get("channel"))
+	writeJSON(w, http.StatusOK, brain.CapabilitiesFor(a.runtime.Channel, channel))
+}
+
+func (a *API) handleBudget(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"background_tokens_today":       a.runtime.Budget.Spent(),
+		"daily_limit":                   a.runtime.Budget.DailyLimit,
+		"pressure":                      a.runtime.Budget.Pressure(),
+		"proactive_interruptions_today": a.runtime.Attention.Count(),
+	})
 }
 
 type knowledgeAPIRequest struct {

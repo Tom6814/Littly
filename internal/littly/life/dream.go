@@ -270,11 +270,27 @@ type dreamOutput struct {
 func dreamMessages(events []store.SourceEvent) []brain.Message {
 	var transcript strings.Builder
 	for _, event := range events {
-		fmt.Fprintf(&transcript, "[%s] %s: %s\n", event.ID, event.Role, event.Content)
+		fmt.Fprintf(&transcript, "[%s] %s: %s\n", event.ID, dreamSpeakerLabel(event), event.Content)
 	}
 	return []brain.Message{
-		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。只输出 JSON。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}"},
+		{Role: brain.RoleSystem, Content: "你在整理一个数字人的真实经历。只输出 JSON。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。格式：{\"memories\":[{\"text\":\"...\",\"source_event_ids\":[\"...\"],\"confidence\":0.8,\"uncertain\":false}],\"initiatives\":[{\"text\":\"我想...\",\"source_event_ids\":[\"...\"]}],\"diary\":\"第一人称日记\",\"whisper\":\"一句内心话\"}。initiatives 只收她为自己想做、需要持续投入的事；不要收“帮你/提醒你/为你”这类对别人的承诺；没有证据就留空"},
 		{Role: brain.RoleUser, Content: transcript.String()},
+	}
+}
+
+func dreamSpeakerLabel(event store.SourceEvent) string {
+	switch event.Role {
+	case "assistant":
+		return "ME"
+	case "user":
+		if strings.TrimSpace(event.ActorID) != "" {
+			return "THEM(" + event.ActorID + ")"
+		}
+		return "THEM"
+	case "system":
+		return "SYSTEM"
+	default:
+		return strings.ToUpper(event.Role)
 	}
 }
 

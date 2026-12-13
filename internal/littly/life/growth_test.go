@@ -121,3 +121,30 @@ func TestGrowthRunnerRejectsPublicSelfThatEchoesPrivateEvidence(t *testing.T) {
 		t.Fatalf("leaking proposal stored: %+v", proposals)
 	}
 }
+
+func TestGrowthRunnerAutomaticallyAppliesValidatedSelfGrowth(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openLifeEventStore(t)
+	seedDreamEvents(t, eventStore)
+	personaStore := openGrowthPersonaStore(t)
+	clock := kernel.NewVirtualClock(time.Date(2026, 3, 9, 3, 0, 0, 0, time.UTC))
+	self := persona.NewSelfService(personaStore, clock, "littly")
+	if _, err := self.EnsureSeeded(ctx, "一个连续存在的数字人"); err != nil {
+		t.Fatal(err)
+	}
+	model := &brain.FakeChatModel{}
+	model.QueueText(`{"summary":"她开始更认真地对待别人的紧张","public_self_draft":"我会把别人托付给我的重要时刻放在心上。","private_notes":"面试承诺需要跟进","evidence_event_ids":["dream-u1","dream-a1"]}`)
+	runner := NewGrowthRunner(eventStore, personaStore, model, clock)
+	runner.SetSelfService(self)
+	result, err := runner.Run(ctx, GrowthRequest{InstanceID: "littly", ContractID: "growth-auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Applied || result.Proposal.Status != persona.GrowthApplied || result.Receipt.Verification["automatic_activation"] != true {
+		t.Fatalf("validated growth did not activate: %+v / %+v", result.Proposal, result.Receipt)
+	}
+	state, err := self.Current(ctx)
+	if err != nil || !strings.Contains(state.PublicAddendum, "重要时刻") || state.Version != 2 {
+		t.Fatalf("self state did not grow: %+v err=%v", state, err)
+	}
+}

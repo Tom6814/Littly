@@ -88,3 +88,20 @@ func (c RoutedChannel) Send(ctx context.Context, msg brain.OutboundMessage) (bra
 	}
 	return brain.DeliveryReceipt{State: brain.ChannelDeliveryFailed, Error: "no channel adapter"}, fmt.Errorf("no channel adapter")
 }
+
+func (c *WebhookChannel) Capabilities(channel string) brain.ChannelCapabilities {
+	// A generic signed callback can carry text, but it cannot honestly claim
+	// platform-native receipts, presence, edits or rich media.
+	return brain.ChannelCapabilities{Text: true}
+}
+
+func (c RoutedChannel) Capabilities(channel string) brain.ChannelCapabilities {
+	name := strings.ToLower(strings.TrimSpace(channel))
+	if c.External != nil && name != "" && name != "web" && name != "cli" && name != "local" {
+		return brain.CapabilitiesFor(c.External, channel)
+	}
+	if c.Local != nil {
+		return brain.CapabilitiesFor(c.Local, channel)
+	}
+	return brain.ChannelCapabilities{}
+}

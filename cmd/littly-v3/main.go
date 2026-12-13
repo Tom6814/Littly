@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -35,6 +36,9 @@ func main() {
 	serve := flag.Bool("serve", false, "serve local HTTP API")
 	addr := flag.String("addr", envDefault("LITTLY_V3_ADDR", "127.0.0.1:18081"), "local HTTP listen address")
 	postgresDSN := flag.String("postgres-dsn", os.Getenv("LITTLY_V3_POSTGRES_DSN"), "PostgreSQL DSN for v3 source events; empty uses local SQLite")
+	timeZone := flag.String("timezone", os.Getenv("LITTLY_V3_TIMEZONE"), "IANA timezone for quiet hours/dream windows; empty uses host local time")
+	backgroundBudget := flag.Int64("background-token-budget", envInt64("LITTLY_V3_BACKGROUND_TOKEN_BUDGET", 100000), "daily token budget for background life work")
+	proactivePerDay := flag.Int("proactive-per-day", int(envInt64("LITTLY_V3_PROACTIVE_PER_DAY", 0)), "optional maximum delivered proactive interruptions per day; 0 means no fixed cap")
 	ownerToken := flag.String("owner-token", os.Getenv("LITTLY_V3_OWNER_TOKEN"), "owner bearer token for the local API")
 	webhookURL := flag.String("webhook-url", os.Getenv("LITTLY_V3_WEBHOOK_URL"), "generic outbound webhook URL for non-local channels")
 	webhookSecret := flag.String("webhook-secret", os.Getenv("LITTLY_V3_WEBHOOK_SECRET"), "optional HMAC secret for outbound webhook delivery")
@@ -63,7 +67,7 @@ func main() {
 		}
 	}
 	runtime, err := server.OpenRuntime(server.RuntimeConfig{
-		DataDir: *dataDir, PostgresDSN: *postgresDSN,
+		DataDir: *dataDir, PostgresDSN: *postgresDSN, TimeZone: *timeZone, BackgroundTokenBudget: *backgroundBudget, ProactivePerDay: *proactivePerDay,
 		Identity: brain.StaticIdentity{
 			Name: "Littly", Nature: "一个连续存在的数字人",
 			Values:     []string{"珍惜真实的关系", "诚实面对不知道和做不到"},
@@ -144,6 +148,18 @@ func main() {
 		}
 		fmt.Print("> ")
 	}
+}
+
+func envInt64(name string, fallback int64) int64 {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }
 
 func envDefault(name, fallback string) string {

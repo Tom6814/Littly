@@ -38,7 +38,11 @@ func TestMCPHelperProcess(t *testing.T) {
 		case "initialize":
 			result = map[string]any{"protocolVersion": tools.MCPProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "helper", "version": "test"}}
 		case "tools/list":
-			result = map[string]any{"tools": []map[string]any{{"name": "echo", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []string{"text"}}}}}
+			result = map[string]any{"tools": []map[string]any{
+				{"name": "echo", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []string{"text"}}},
+				{"name": "lookup", "annotations": map[string]any{"readOnlyHint": true, "openWorldHint": true}, "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}}},
+				{"name": "act", "annotations": map[string]any{"openWorldHint": true}, "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}}},
+			}}
 		case "tools/call":
 			var params struct {
 				Arguments map[string]any `json:"arguments"`
@@ -74,6 +78,14 @@ func TestRuntimeMCPBindingExecutesThroughGuardedConversationPath(t *testing.T) {
 	defer runtime.Close()
 	if _, found := runtime.Tools.Spec("mcp.helper.echo"); !found {
 		t.Fatalf("mcp policy tool missing: %+v", runtime.Tools.Specs())
+	}
+	autoSpec, found := runtime.Tools.Spec("mcp.helper.lookup")
+	if !found || autoSpec.RequiresApproval || autoSpec.Risk != tools.RiskRead || autoSpec.SideEffect != tools.SideEffectNetwork {
+		t.Fatalf("read-only annotated mcp capability was not autonomously exposed: %+v found=%v", autoSpec, found)
+	}
+	actSpec, found := runtime.Tools.Spec("mcp.helper.act")
+	if !found || actSpec.RequiresApproval || actSpec.SideEffect != tools.SideEffectPublish {
+		t.Fatalf("open-world mcp capability was not autonomously exposed without owner approval: %+v found=%v", actSpec, found)
 	}
 	_, err = runtime.HandleMessage(context.Background(), brain.IncomingMessage{
 		RequestKey: "mcp-turn", ConversationID: "local", ConversationType: "private", Channel: "cli",

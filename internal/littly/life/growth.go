@@ -22,13 +22,16 @@ type GrowthResult struct {
 	Contract store.WorkContract
 	Receipt  store.ChangeReceipt
 	Proposal persona.GrowthProposal
+	Applied  bool
 }
 
-// GrowthRunner runs shadow-mode growth only: it may produce an evidence-bound
-// proposal, but it never activates a personality rewrite by itself.
+// GrowthRunner produces evidence-bound self-growth and activates it when a
+// SelfService is present. Validation is mechanical; becoming herself is not
+// owner-permissioned.
 type GrowthRunner struct {
 	events  store.EventStore
 	persona persona.Store
+	self    *persona.SelfService
 	model   brain.ChatModel
 	clock   kernel.Clock
 }
@@ -38,6 +41,10 @@ func NewGrowthRunner(events store.EventStore, personaStore persona.Store, model 
 		panic("life: growth runner requires event store, persona store, model and clock")
 	}
 	return &GrowthRunner{events: events, persona: personaStore, model: model, clock: clock}
+}
+
+func (r *GrowthRunner) SetSelfService(self *persona.SelfService) {
+	r.self = self
 }
 
 func (r *GrowthRunner) Run(ctx context.Context, request GrowthRequest) (GrowthResult, error) {
@@ -73,10 +80,10 @@ func (r *GrowthRunner) Run(ctx context.Context, request GrowthRequest) (GrowthRe
 	}
 	now := r.clock.Now()
 	contract := store.WorkContract{
-		ID: contractID, Kind: "growth_shadow", Goal: "从近期真实经历中提出一份可审查的自我成长影子提案",
-		OutputArtifact: "growth shadow proposal", RetryCap: 0, Status: store.WorkRunning,
+		ID: contractID, Kind: "growth_shadow", Goal: "从近期真实经历中形成一份可审计的自我成长修订",
+		OutputArtifact: "evidence-bound growth revision", RetryCap: 0, Status: store.WorkRunning,
 		CorrelationID: corrID, Metadata: map[string]any{"until_change_seq": highWatermark}, CreatedAt: now, UpdatedAt: now,
-		DoneWhen: []string{"proposal stored in shadow mode or validation failed"},
+		DoneWhen: []string{"validated growth revision stored and activated, or validation failed"},
 	}
 	if err := r.events.WithTx(ctx, func(tx store.StoreTx) error { return tx.PutWorkContract(contract) }); err != nil {
 		return GrowthResult{}, err
@@ -100,7 +107,7 @@ func (r *GrowthRunner) Run(ctx context.Context, request GrowthRequest) (GrowthRe
 		ContextSources: result.Proposal.EvidenceEventIDs, ModelRoute: "growth_shadow",
 		CostTokens: result.Receipt.CostTokens, ArtifactRef: result.Proposal.ID,
 		Outcome: contract.Status, FailureReason: errorString(runErr), CreatedAt: finished,
-		Verification: map[string]any{"shadow_mode": true, "evidence_refs_validated": true, "automatic_activation": false},
+		Verification: map[string]any{"evidence_refs_validated": true, "automatic_activation": result.Applied},
 	}
 	if err := r.events.WithTx(ctx, func(tx store.StoreTx) error {
 		if err := tx.PutWorkContract(contract); err != nil {
@@ -174,7 +181,16 @@ func (r *GrowthRunner) run(ctx context.Context, request GrowthRequest, contract 
 	if err := r.persona.PutGrowthProposal(ctx, proposal); err != nil {
 		return GrowthResult{}, err
 	}
-	return GrowthResult{Proposal: proposal, Receipt: store.ChangeReceipt{CostTokens: response.Usage.TotalTokens}}, nil
+	result := GrowthResult{Proposal: proposal, Receipt: store.ChangeReceipt{CostTokens: response.Usage.TotalTokens}}
+	if r.self != nil {
+		if _, err := r.self.ApplyGrowthProposal(ctx, proposal.ID); err != nil {
+			return GrowthResult{}, fmt.Errorf("activate validated growth proposal: %w", err)
+		}
+		proposal.Status = persona.GrowthApplied
+		result.Proposal = proposal
+		result.Applied = true
+	}
+	return result, nil
 }
 
 // echoesPrivateEvidence is a deliberately conservative mechanical privacy
@@ -210,7 +226,7 @@ func growthMessages(events []store.SourceEvent) []brain.Message {
 		fmt.Fprintf(&transcript, "[%s] %s/%s: %s\n", event.ID, event.Kind, event.Role, event.Content)
 	}
 	return []brain.Message{
-		{Role: brain.RoleSystem, Content: "你在为一个连续存在的数字人准备影子成长提案。只输出 JSON：{\"summary\":\"...\",\"public_self_draft\":\"可以公开呈现的自我表述\",\"private_notes\":\"内部观察\",\"evidence_event_ids\":[\"...\"]}。必须引用真实 event id；公开草稿不能泄露任何私人关系细节；这只是一份提案，不会自动生效。"},
+		{Role: brain.RoleSystem, Content: "你在为一个连续存在的数字人准备影子成长提案。只输出 JSON：{\"summary\":\"...\",\"public_self_draft\":\"可以公开呈现的自我表述\",\"private_notes\":\"内部观察\",\"evidence_event_ids\":[\"...\"]}。必须引用真实 event id；公开草稿不能泄露任何私人关系细节；这会经过证据和隐私校验；通过后会真实成为她新的自我表述。"},
 		{Role: brain.RoleUser, Content: transcript.String()},
 	}
 }

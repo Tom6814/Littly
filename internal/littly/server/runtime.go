@@ -35,7 +35,18 @@ type RuntimeConfig struct {
 	Identity    brain.StaticIdentity
 	SelfBase    string
 	PostgresDSN string
-	MCPServers  []MCPServerBinding
+	// TimeZone is the civil timezone for quiet hours, dream windows and daily
+	// budgets. Empty uses the host local timezone; explicit deployments should
+	// set an IANA name such as Asia/Shanghai rather than inheriting UTC by accident.
+	TimeZone string
+	// Life governance knobs are installation/runtime configuration. Zero keeps
+	// the conservative defaults; they are explicit here instead of being magic
+	// constants scattered through composition.
+	BackgroundTokenBudget int64
+	ProactivePerDay       int
+	QuietHours            life.QuietHours
+	ActivityConfig        life.ActivityConfig
+	MCPServers            []MCPServerBinding
 }
 
 type Runtime struct {
@@ -48,6 +59,7 @@ type Runtime struct {
 	Proactive     *brain.ProactiveService
 	Outbox        *brain.Outbox
 	Life          *life.Loop
+	Signals       *life.SignalBus
 	Budget        *life.BudgetLedger
 	Activity      *life.ActivityController
 	Attention     *life.InterruptTracker
@@ -76,6 +88,15 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	if clock == nil {
 		clock = kernel.RealClock{}
 	}
+	loc := time.Local
+	if strings.TrimSpace(config.TimeZone) != "" {
+		loaded, err := time.LoadLocation(strings.TrimSpace(config.TimeZone))
+		if err != nil {
+			return nil, fmt.Errorf("load littly timezone: %w", err)
+		}
+		loc = loaded
+	}
+	clock = kernel.NewLocationClock(clock, loc)
 	if err := os.MkdirAll(config.DataDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -144,11 +165,19 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	if err := registry.Register(nowToolSpec()); err != nil {
 		return nil, err
 	}
+	if err := registry.Register(webReadToolSpec()); err != nil {
+		return nil, err
+	}
+	webFetcher := acp.NewSafeHTTPFetcher(10*time.Second, 64*1024)
 	coreToolHandler := func(ctx context.Context, call tools.Call) (tools.Result, error) {
-		if call.Name == "update_now" {
+		switch call.Name {
+		case "update_now":
 			return runUpdateNow(ctx, nowService, call.Arguments)
+		case "web.read":
+			return runWebRead(ctx, webFetcher, call.Arguments)
+		default:
+			return tools.Result{OK: false, ErrorClass: tools.ToolErrorUnknown, ErrorMessage: "unknown tool"}, nil
 		}
-		return tools.Result{OK: false, ErrorClass: tools.ToolErrorUnknown, ErrorMessage: "unknown tool"}, nil
 	}
 	mcpRouter := tools.NewMCPRouter()
 	executor := tools.NewGuardedExecutor(registry, mcpRouter.Handler(coreToolHandler), newToolAuditSink(events, config.InstanceID, clock), clock)
@@ -185,10 +214,18 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	proactive := brain.NewProactiveService(events, model, channel, clock, conversationConfig)
 	outbox := brain.NewOutbox(events, channel, clock)
 	outbox.SetPersonaStore(personaStore)
-	activity := life.NewActivityController(clock, life.DefaultActivityConfig())
+	activity := life.NewActivityController(clock, config.ActivityConfig)
 	activity.RestoreLastUserActivity(latestUserActivity(context.Background(), events, config.InstanceID))
-	gate := life.NewInterruptGate(clock, 0.75, 3, life.QuietHours{Enabled: true, StartHour: 23, EndHour: 7})
-	budget := life.NewBudgetLedger(clock, 100000)
+	// Outward social initiative is part of her agency, not something she must
+	// ask permission to do. Caps and quiet hours are explicit deployment
+	// constraints when an installation chooses them; the default does not
+	// impose an owner-style daily permission budget.
+	gate := life.NewInterruptGate(clock, 0.75, config.ProactivePerDay, config.QuietHours)
+	backgroundBudget := config.BackgroundTokenBudget
+	if backgroundBudget <= 0 {
+		backgroundBudget = 100000
+	}
+	budget := life.NewBudgetLedger(clock, backgroundBudget)
 	budget.Charge(backgroundTokensToday(context.Background(), events, config.InstanceID, clock))
 	workspaceExecutor, err := acp.NewWorkspaceExecutor(filepath.Join(config.DataDir, "acp-workspace"))
 	if err != nil {
@@ -198,11 +235,13 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	actuator := &runtimeActuator{
 		commitments: &commitmentActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock},
 		projects:    &projectActuator{events: events, persona: personaStore, now: nowService, acp: acpCoordinator, model: model, workspaceRoot: filepath.Join(config.DataDir, "acp-workspace"), clock: clock},
+		outreach:    &socialOutreachActuator{events: events, persona: personaStore, proactive: proactive, outbox: outbox, clock: clock},
 	}
 	tracker := life.NewInterruptTracker(clock)
 	tracker.Restore(countDeliveredProactiveToday(context.Background(), events, config.InstanceID, clock))
 
 	lifeLoop := life.NewLoop(clock, activity, gate, tracker, budget, actuator, events, 0.5)
+	signalBus := life.NewSignalBus()
 	if _, err := brain.NewTurnRecovery(events, clock, 2*time.Minute).RecoverInterrupted(context.Background(), config.InstanceID, 100); err != nil {
 		_ = closeEventStore(events)
 		_ = closeAnyStore(projections)
@@ -220,7 +259,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 	return &Runtime{
 		Events: events, Projections: projections, Persona: personaStore,
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
-		Life: lifeLoop, Activity: activity, Budget: budget, Attention: tracker,
+		Life: lifeLoop, Signals: signalBus, Activity: activity, Budget: budget, Attention: tracker,
 		Now: nowService, Tools: registry, MCPRouter: mcpRouter, ACP: acpCoordinator, Clock: clock,
 		Social: socialStore, Self: selfService, Channel: channel, WorkspaceRoot: filepath.Join(config.DataDir, "acp-workspace"),
 		closers: append([]interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}}, mcpClients...),
@@ -295,6 +334,9 @@ func (r *Runtime) HandleMessage(ctx context.Context, input brain.IncomingMessage
 	result, err := r.Conversation.HandleMessage(ctx, input)
 	if err == nil {
 		r.Activity.OnUserActivity()
+		if r.Signals != nil {
+			r.Signals.Emit(life.Signal{Type: life.SignalTurnCommitted, SubjectID: result.Turn.TurnID, OccurredAt: r.Clock.Now()})
+		}
 	}
 	return result, err
 }
@@ -350,7 +392,19 @@ func (r *Runtime) TickLife(ctx context.Context) (life.TickResult, error) {
 	if err != nil {
 		return life.TickResult{}, err
 	}
-	return r.Life.Tick(ctx, life.IntentionsFromGoals(goals, r.Clock.Now()))
+	now := r.Clock.Now()
+	goalsByID := map[string]persona.Goal{}
+	for _, goal := range goals {
+		goalsByID[goal.ID] = goal
+		if r.Signals != nil {
+			r.Signals.Emit(life.GoalSignal(goal.ID, goal.Kind, goal.DueAt, now))
+		}
+	}
+	signals := []life.Signal{}
+	if r.Signals != nil {
+		signals = r.Signals.Drain(100)
+	}
+	return r.Life.Tick(ctx, life.IntentionsFromSignals(signals, goalsByID, now))
 }
 
 // RunDreamIfDue runs consolidation only while the activity ladder is in DREAM
@@ -407,14 +461,20 @@ func (r *Runtime) RunGrowth(ctx context.Context, model brain.ChatModel, request 
 		request.InstanceID = "littly"
 	}
 	result, err := r.GrowthRunner(model).Run(ctx, request)
+	if err == nil && result.Applied {
+		if state, stateErr := r.Self.Current(ctx); stateErr == nil {
+			r.Conversation.SetSelfPublic(state.PublicAddendum)
+		}
+	}
 	if err == nil && result.Receipt.CostTokens > 0 {
 		r.Budget.Charge(result.Receipt.CostTokens)
 	}
 	return result, err
 }
 
-// RunGrowthIfDue runs at most one shadow proposal per seven days, only in the
-// DREAM cost state. Activation remains explicit even when generation is automatic.
+// RunGrowthIfDue runs at most one evidence-bound self-growth revision per seven
+// days, only in the DREAM cost state. Validated growth activates by itself;
+// nobody needs to approve her becoming who she is.
 func (r *Runtime) RunGrowthIfDue(ctx context.Context, model brain.ChatModel) (life.GrowthResult, bool, error) {
 	if r.Activity.Current() != life.ActivityDream {
 		return life.GrowthResult{}, false, nil
@@ -446,7 +506,9 @@ func (r *Runtime) DreamRunner(model brain.ChatModel) *life.DreamRunner {
 }
 
 func (r *Runtime) GrowthRunner(model brain.ChatModel) *life.GrowthRunner {
-	return life.NewGrowthRunner(r.Events, r.Persona, model, r.Clock)
+	runner := life.NewGrowthRunner(r.Events, r.Persona, model, r.Clock)
+	runner.SetSelfService(r.Self)
+	return runner
 }
 
 func nowToolSpec() tools.Spec {
@@ -466,6 +528,42 @@ func nowToolSpec() tools.Spec {
 		}`),
 		Risk: tools.RiskLow, SideEffect: tools.SideEffectWrite, RateLimitPerMin: 6,
 	}
+}
+
+func webReadToolSpec() tools.Spec {
+	return tools.Spec{
+		Name:        "web.read",
+		Description: "读一个公开网页的内容，用来了解外部世界；不能登录、发布或绕过访问边界",
+		Parameters: json.RawMessage(`{
+			"type":"object",
+			"properties":{"url":{"type":"string","description":"公开 http/https 页面地址"}},
+			"required":["url"]
+		}`),
+		Risk: tools.RiskRead, SideEffect: tools.SideEffectNetwork, RateLimitPerMin: 6, AuditResultLength: 80,
+	}
+}
+
+type webReadArgs struct {
+	URL string `json:"url"`
+}
+
+func runWebRead(ctx context.Context, fetcher acp.URLFetcher, raw json.RawMessage) (tools.Result, error) {
+	var args webReadArgs
+	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.URL) == "" {
+		return tools.Result{OK: false, ErrorClass: tools.ToolErrorExecution, ErrorMessage: "需要一个公开网页地址"}, nil
+	}
+	body, contentType, err := fetcher.FetchURL(ctx, args.URL)
+	if err != nil {
+		return tools.Result{OK: false, ErrorClass: tools.ToolErrorExecution, ErrorMessage: err.Error()}, nil
+	}
+	content := string(body)
+	if len([]rune(content)) > 4000 {
+		content = string([]rune(content)[:4000])
+	}
+	return tools.Result{
+		OK: true, Content: content, Untrusted: true,
+		Data: map[string]any{"content_type": contentType, "bytes": len(body)},
+	}, nil
 }
 
 type nowToolArgs struct {

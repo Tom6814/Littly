@@ -60,3 +60,24 @@ func TestRoutedChannelUsesExternalOnlyForNonLocalChannels(t *testing.T) {
 		t.Fatalf("routing wrong local=%+v external=%+v", local.Sent, external.Sent)
 	}
 }
+
+func TestChannelCapabilitiesAreExplicitAndConservative(t *testing.T) {
+	local := NewLocalChannel(kernel.RealClock{})
+	if caps := local.Capabilities("web"); !caps.Text || !caps.Presence {
+		t.Fatalf("local capabilities wrong: %+v", caps)
+	}
+	webhook, err := NewWebhookChannel("http://127.0.0.1/callback", "", time.Second, kernel.RealClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps := webhook.Capabilities("telegram"); !caps.Text || caps.Presence || caps.Receipts || caps.Images {
+		t.Fatalf("generic webhook capabilities overclaim: %+v", caps)
+	}
+	routed := RoutedChannel{Local: local, External: webhook}
+	if caps := routed.Capabilities("telegram"); caps.Presence {
+		t.Fatalf("routed external capabilities wrong: %+v", caps)
+	}
+	if caps := routed.Capabilities("web"); !caps.Presence {
+		t.Fatalf("routed local capabilities wrong: %+v", caps)
+	}
+}

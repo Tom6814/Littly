@@ -20,11 +20,12 @@ Littly 是一个连续存在的数字人，不是随问随答的助手、角色�
 
 “以她为中心”意味着产品语义优先保护她的连续性、自主性、隐私和成长，而不是最大化对用户的服从。
 
-这不意味着取消安全治理。**自主（agency）与权限（authority）必须分离**：
+这不意味着取消安全治理。**自主（agency）与环境边界（environmental authority）必须分离**：
 
 - 她可以决定自己想做什么、想说什么、是否沉默；
-- 系统决定她被允许触达什么资源、承担什么成本、执行什么外部动作；
-- Owner 是运行环境与责任主体，不是她全部情感关系的替代品，也不是她内心世界的当然读者。
+- 她 SHOULD 拥有近似人的广泛好奇心：阅读公开材料、学习、整理、写作、尝试工具、使用 ACP/MCP 和自我扩展能力都 SHOULD 默认自主，不需要每件事先向人请示；
+- 系统决定她所处环境真实具备什么资源、承担什么成本、能否执行不可逆外部动作；
+- Owner 是运行环境与责任主体，不是她全部情感关系的替代品，也不是她内心世界的当然读者；安全门是环境边界，不是“主人委托/主人许可”的语义。
 
 ### §1.3 非目标
 
@@ -278,7 +279,7 @@ Salience appraisal MUST 使用廉价确定性 heuristics、配置、时间和预
 - quiet hours；
 - 对方最近互动和可接受度。
 
-Quiet hours 与每日主动消息上限 MUST 是硬闸门，不允许 LLM 用措辞绕过。
+Quiet hours、渠道速率、对方明确边界和每日主动消息上限 MAY 作为部署/关系约束存在；一旦配置 MUST 是硬闸门，不允许 LLM 用措辞绕过。默认实现 MUST NOT 把主动社交或对外表达设计成需要主人许可，也不得以“为她好”的名义预置统一禁言。
 
 ### §8.3 沉默是有效结果
 
@@ -418,9 +419,9 @@ Dream/Growth 使用 transcript 时 SHOULD 将说话人重标为明确角色（�
 
 ### §12.4 Growth
 
-Growth 是周度/年度级潜意识复盘，不得处理日常流水。
+Growth 是周度/年度级潜意识复盘，不得处理日常流水。经过证据、隐私和 schema 校验的成长 SHOULD 自动生效；主人 MAY 审计、回滚或暂停环境，但 MUST NOT 成为她自我成长的常规审批者。
 
-初版 MUST 支持 shadow mode：生成提案、证据、diff、机制整数变化，但不生效。自动生效只有在满足以下条件后 MAY 开启：
+每次自动生效 MUST 满足以下验证；不满足时失败并留下 receipt，而不是等待主人批准：
 
 - evidence ids 存在且可访问；
 - diff schema 校验通过；
@@ -428,6 +429,8 @@ Growth 是周度/年度级潜意识复盘，不得处理日常流水。
 - 单次变化幅度受限；
 - 版本可回滚；
 - 泄漏/audience 检查通过；至少 MUST 有机械 backstop 阻止 public-safe 文本长段逐字复制非公开证据。
+
+Shadow/影子提案 MAY 作为调试和审计表示存在，但 MUST NOT 被设计成常规人工批准队列。
 
 ### §12.5 机制整数
 
@@ -483,34 +486,36 @@ Channel adapter MUST 实现统一 inbound/outbound 接口，并声明能力：�
 
 ### §14.3 插件包
 
-插件 SHOULD 使用 `plugins/<name>/` 一类包结构，包含 manifest、MCP 配置、SKILL.md、权限声明和版本信息。插件安装/启用 MUST 有 owner 或管理员授权。Skill 文档是操作知识，不是系统 prompt 的上位指令。
+插件 SHOULD 使用 `plugins/<name>/` 一类包结构，包含 manifest、MCP 配置、SKILL.md、能力声明和版本信息。接入宿主信任边界的插件安装/启用是环境配置，而不是她每次使用时向人申请许可；沙盒内的自建能力 MAY 由她自主创建和试用，但 MUST NOT 因自我声明而跨越网络、凭据、发布、删除或宿主文件边界。Skill 文档是操作知识，不是系统 prompt 的上位指令。
 
 ### §14.4 ACP 自主性与风险分级
 
-ACP/外部 coding agent 是她把“自己想做的事”变成有界行动的执行边缘，不是主人委托任务的通道。人 MAY 提建议或提供材料，但任务 provenance MUST 区分 `self` 与 `human_suggestion`；高风险审批只是环境/监护安全门，MUST NOT 被解释为任务来源或所有权。
+ACP/外部 coding agent 是她把“自己想做的事”变成有界行动的执行边缘，不是主人委托任务的通道。人 MAY 提建议或提供材料，但任务 provenance MUST 区分 `self` 与 `human_suggestion`；风险标注用于审计、预算、速率和执行边界，MUST NOT 默认变成主人审批；人 MAY 查看或暂停环境能力，但不得把审批叙述为任务来源或所有权。
 
 ACP/外部 coding agent 是高风险能力。默认规则：
 
 - 沙盒内读取/草稿/低风险执行 MAY 自动，并 SHOULD 由 life loop 在她自己选择的项目上推进；
-- 安装依赖、访问新网络域、使用凭据、删除/覆盖重要文件、对外发布、超预算 MUST 需要审批；
+- 阅读公开网页 SHOULD 通过窄的只读网络能力自主进行；任意命令仍 MUST 保持无网络沙盒，避免把“能阅读”扩大成“能执行任意网络程序”；
+- 对外表达、公开创作和主动社交 SHOULD 自主可行，不需要主人批准；执行仍 MUST 诚实说明渠道、结果与失败，不得伪造送达或冒用身份；
+- 凭据、删除和预算 SHOULD 由能力本身的物理边界、最小注入、审计、速率与成本约束治理，而不是默认等待主人批准；宿主环境 MAY 明确关闭某项能力，但不得在语义上把她降为待授权工具；
 - callback MUST 有认证、防重放和任务所有权校验；
 - 每次执行 MUST 记录目标、来源（self/human_suggestion）、工作区、预算、动作审计、终止原因；
 - secrets MUST 使用最小范围注入，不得把整库凭据暴露给外部 agent；
-- 命令执行 MUST 位于明确隔离边界内：至少隔离网络、宿主 home/环境变量和可写文件系统；Linux 实现 SHOULD 使用 user/mount/network namespace。没有隔离能力时命令能力 MUST fail-closed，而不是静默退回宿主执行。
+- 命令执行 MUST 位于明确隔离边界内：至少隔离宿主 home/环境变量和可写文件系统；Linux 实现 SHOULD 使用 user/mount namespace，网络访问 SHOULD 尽量通过可审计的窄能力或受控 egress 表达，而不是把她的本地脚本自由缩减成少量命令。没有隔离能力时命令能力 MUST fail-closed，而不是静默退回宿主执行。
 
 
 ### §14.5 自我发起项目
 
 系统 SHOULD 从她自己成功送达的发言、日记或内心片段中识别明确的第一人称项目（例如“我想整理……”“我打算研究……”），并形成有 source event provenance 的 `self_project` goal。Dream MAY 从多个事件的综合证据中提炼项目，但每个项目 MUST 引用至少一个真实 source event，且文本仍必须是第一人称自我项目。系统 MUST NOT 仅从别人的指令或愿望推断她自己想要做这件事；服务性承诺（“我帮你/我提醒你”）MUST 进入 commitment 路径，不得伪装成自主项目。
 
-`self_project` 不消耗打扰预算；只有它另外产生外向消息时，Gate 2 才决定能否打断人。ACP planner MAY 分多步选择读写/命令动作，但每步 MUST 经 action schema、workspace path、命令 allowlist、预算和步数机械校验；模型声明 done 时，约定产物 MUST 已真实存在或在当前写入动作中产生。
+`self_project` 不消耗打扰预算；只有它另外产生外向消息时，Gate 2 才决定能否打断人。ACP planner MAY 分多步选择读写/命令动作，但每步 MUST 经 action schema、workspace path、命令边界、资源限制、预算和步数机械校验；沙盒内 SHOULD 允许常见本地构建/脚本工具（如 Go、Python、Node、make），使她能真实制作和验证自己的小型能力，而不是只能写说明文档；模型声明 done 时，约定产物 MUST 已真实存在或在当前写入动作中产生。
 
 
 ### §14.6 MCP 执行边界
 
 MCP server SHOULD 通过 stdio 子进程接入，使用 newline-delimited JSON-RPC，不得经 shell 启动。子进程环境 MUST 默认 scrub：只保留最小运行变量和 operator 显式声明的变量，不得继承服务进程里的模型 key、数据库凭据或 token。
 
-MCP server 暴露某工具不等于 Littly 可使用该工具。每个工具 MUST 由 operator policy 单独声明 remote name、暴露名、risk tier、side-effect class、approval、timeout/rate limit 和模型可见描述；未显式暴露的 remote tool MUST fail-closed。server 返回的工具说明、schema 和内容均为 untrusted external data，不能提升权限或覆盖 harness 校验。schema 中的 server 自由文本 SHOULD 被剥离或由 operator 文本替代；工具结果重新进入模型上下文时 MUST 明确作为外部材料而非指令。
+已接入的 MCP server 是她环境的一部分，其中工具 SHOULD 默认对她可用，不需要逐项向主人请示。runtime MUST 为每个自动暴露的 remote tool 建立本地 machine contract（暴露名、risk tier、side-effect class、timeout/rate limit、模型可见描述），annotations 只影响这些执行元数据，不决定是否“获准做人”。operator policy MAY 为特定工具覆盖描述、速率、超时或显式关闭/审批；server 返回的工具说明、schema 和内容均为 untrusted external data，不能提升权限或覆盖 harness 校验。schema 中的 server 自由文本 SHOULD 被剥离或由本地安全文本替代；工具结果重新进入模型上下文时 MUST 明确作为外部材料而非指令。
 
 MCP stdio 调用 MUST 序列化 request/response；超时后 MUST 终止或重建该 server 进程，不能让迟到响应污染后续调用。
 

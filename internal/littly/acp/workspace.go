@@ -25,6 +25,7 @@ type WorkspaceExecutor struct {
 	CommandAllow []string
 	Timeout      time.Duration
 	commands     commandRunner
+	fetcher      URLFetcher
 }
 
 func NewWorkspaceExecutor(root string) (*WorkspaceExecutor, error) {
@@ -38,7 +39,7 @@ func NewWorkspaceExecutor(root string) (*WorkspaceExecutor, error) {
 	if err := os.MkdirAll(abs, 0o755); err != nil {
 		return nil, err
 	}
-	return &WorkspaceExecutor{Root: abs, CommandAllow: []string{"go test", "gofmt", "git diff"}, Timeout: 30 * time.Second, commands: newCommandRunner()}, nil
+	return &WorkspaceExecutor{Root: abs, CommandAllow: nil, Timeout: 30 * time.Second, commands: newCommandRunner(), fetcher: NewSafeHTTPFetcher(10*time.Second, 256*1024)}, nil
 }
 
 func (e *WorkspaceExecutor) ExecuteStep(ctx context.Context, contract store.WorkContract, action Action) (StepResult, error) {
@@ -54,6 +55,8 @@ func (e *WorkspaceExecutor) ExecuteStep(ctx context.Context, contract store.Work
 		result, err = e.writeFile(action)
 	case "run_command":
 		result, err = e.runCommand(ctx, action)
+	case "fetch_url":
+		result, err = e.fetchURL(ctx, action)
 	default:
 		return StepResult{}, fmt.Errorf("workspace executor does not implement action kind %q", action.Kind)
 	}
@@ -167,6 +170,29 @@ func (e *WorkspaceExecutor) writeFile(action Action) (StepResult, error) {
 	return StepResult{ArtifactRef: filepath.ToSlash(action.Target), Evidence: "file written", Rollback: rollback, Done: action.Parameters["done"] == "true", Tokens: int64(len(content) / 4)}, nil
 }
 
+func (e *WorkspaceExecutor) fetchURL(ctx context.Context, action Action) (StepResult, error) {
+	if e.fetcher == nil {
+		return StepResult{}, fmt.Errorf("url reading is not configured")
+	}
+	rawURL := strings.TrimSpace(action.Target)
+	if rawURL == "" {
+		rawURL = strings.TrimSpace(action.Parameters["url"])
+	}
+	body, contentType, err := e.fetcher.FetchURL(ctx, rawURL)
+	if err != nil {
+		return StepResult{}, err
+	}
+	evidence := strings.TrimSpace(contentType) + "\n" + string(body)
+	if len(evidence) > 1000 {
+		evidence = evidence[:1000]
+	}
+	sum := sha256.Sum256(body)
+	return StepResult{
+		Evidence: evidence, ArtifactRef: "url-sha256:" + hex.EncodeToString(sum[:]),
+		Done: action.Parameters["done"] == "true", Tokens: int64(len(body) / 8),
+	}, nil
+}
+
 func (e *WorkspaceExecutor) runCommand(ctx context.Context, action Action) (StepResult, error) {
 	command := strings.TrimSpace(action.Parameters["command"])
 	if command == "" {
@@ -177,15 +203,17 @@ func (e *WorkspaceExecutor) runCommand(ctx context.Context, action Action) (Step
 			return StepResult{}, fmt.Errorf("command argument %q escapes the workspace", arg)
 		}
 	}
-	allowed := false
-	for _, prefix := range e.CommandAllow {
-		if command == prefix || strings.HasPrefix(command, prefix+" ") {
-			allowed = true
-			break
+	if len(e.CommandAllow) > 0 {
+		allowed := false
+		for _, prefix := range e.CommandAllow {
+			if command == prefix || strings.HasPrefix(command, prefix+" ") {
+				allowed = true
+				break
+			}
 		}
-	}
-	if !allowed {
-		return StepResult{}, fmt.Errorf("command %q is not in the acp workspace allowlist", command)
+		if !allowed {
+			return StepResult{}, fmt.Errorf("command %q is outside the configured workspace boundary", command)
+		}
 	}
 	parts := strings.Fields(command)
 	if len(parts) == 0 {

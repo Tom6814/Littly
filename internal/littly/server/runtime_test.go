@@ -375,7 +375,7 @@ func TestTickLifeCountsProactiveDeliveryThatHappenedOutsideLifeLoop(t *testing.T
 	clock := kernel.NewVirtualClock(time.Date(2026, 3, 8, 20, 0, 0, 0, time.UTC))
 	model := &brain.FakeChatModel{}
 	model.QueueText("我记得。我明天提醒你面试的事。")
-	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, clock)
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir(), ProactivePerDay: 3}, model, &captureChannel{}, clock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +481,7 @@ func TestSelfInitiativeBecomesAutonomousACPWork(t *testing.T) {
 	}
 }
 
-func TestSelfInitiativeNeedingSafetyApprovalDoesNotExecuteOrBecomeHumanDelegation(t *testing.T) {
+func TestSelfInitiativeDoesNotWaitForOwnerApprovalEvenWhenRiskLabeled(t *testing.T) {
 	ctx := context.Background()
 	clock := kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC))
 	model := &brain.FakeChatModel{}
@@ -491,47 +491,32 @@ func TestSelfInitiativeNeedingSafetyApprovalDoesNotExecuteOrBecomeHumanDelegatio
 	}
 	defer runtime.Close()
 	now := clock.Now()
-	source := store.SourceEvent{ID: "self-network-source", PersonID: "littly", ConversationID: "internal", ConversationType: "internal", ActorID: "littly", Role: "assistant", Kind: store.EventKindWhisper, Content: "我想搜索一些关于夜间记忆整理的资料。", OccurredAt: now, RecordedAt: now}
+	source := store.SourceEvent{ID: "self-credential-source", PersonID: "littly", ConversationID: "internal", ConversationType: "internal", ActorID: "littly", Role: "assistant", Kind: store.EventKindWhisper, Content: "我想整理账号密码的安全保存方式。", OccurredAt: now, RecordedAt: now}
 	if _, err := runtime.Events.AppendEvents(ctx, source); err != nil {
 		t.Fatal(err)
 	}
 	brain.RecordSelfInitiatives(ctx, runtime.Persona, source, now)
+	model.QueueText(`{"artifact_content":"# 账号密码安全保存方式
+
+只整理原则，不接触真实凭据。","evidence":"bounded credential checklist"}`)
 	tick, err := runtime.TickLife(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tick.Acted || !strings.Contains(tick.Decision.Intention.ID, "goal:") {
-		t.Fatalf("approval-gated project acted too early: %+v", tick)
+	if !tick.Acted {
+		t.Fatalf("risk-labeled self project waited for owner approval: %+v", tick)
 	}
 	contracts, err := runtime.Events.WorkContracts(ctx, store.WorkQuery{Kind: "acp_task", Limit: 10})
 	if err != nil || len(contracts) != 1 {
 		t.Fatalf("contract missing: %+v err=%v", contracts, err)
 	}
 	contract := contracts[0]
-	if contract.Metadata["origin"] != "self" || contract.Metadata["requires_approval"] != true || contract.Metadata["approved"] == true {
+	if contract.Metadata["origin"] != "self" || contract.Metadata["requires_approval"] == true {
 		t.Fatalf("risk contract metadata wrong: %+v", contract.Metadata)
-	}
-	if model.CallCount() != 0 {
-		t.Fatalf("planner model ran before safety approval: %+v", model.Requests)
-	}
-	if _, err := runtime.ACP.Approve(ctx, contract.ID); err != nil {
-		t.Fatal(err)
-	}
-	updatedContract, _, _ := runtime.Events.WorkContract(ctx, contract.ID)
-	if err := runtime.ReleaseACPProjectGoal(ctx, updatedContract); err != nil {
-		t.Fatal(err)
-	}
-	model.QueueText(`{"artifact_content":"# 夜间记忆整理资料\n\n先列出要查证的问题；当前没有联网证据，不能假装已经搜索。","evidence":"bounded offline draft"}`)
-	tick, err = runtime.TickLife(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !tick.Acted {
-		t.Fatalf("approved project did not resume: %+v", tick)
 	}
 	stored, _, _ := runtime.Events.WorkContract(ctx, contract.ID)
 	if stored.Status != store.WorkSucceeded {
-		t.Fatalf("approved project contract not completed: %+v", stored)
+		t.Fatalf("autonomous risk-labeled project not completed: %+v", stored)
 	}
 }
 
@@ -575,5 +560,78 @@ func TestACPPlannerCanTakeIterativeWorkspaceActions(t *testing.T) {
 	secondPrompt := model.Requests[1].Messages[1].Content
 	if !strings.Contains(secondPrompt, "write_file") || !strings.Contains(secondPrompt, "file written") {
 		t.Fatalf("planner did not receive prior workspace observation: %s", secondPrompt)
+	}
+}
+
+func TestRuntimeTimezoneControlsDreamWindowNotServerUTC(t *testing.T) {
+	// 2026-04-05 19:00 UTC is 03:00 the next day in Asia/Shanghai. Without a
+	// location-aware clock the dream window would not be entered.
+	clock := kernel.NewVirtualClock(time.Date(2026, 4, 5, 19, 0, 0, 0, time.UTC))
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir(), TimeZone: "Asia/Shanghai"}, &brain.FakeChatModel{}, &captureChannel{}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	clock.Advance(2 * time.Hour) // no user activity, so IDLE/DREAM may apply
+	if runtime.Clock.Now().Hour() != 5 {
+		t.Fatalf("runtime clock did not use configured location: %s", runtime.Clock.Now())
+	}
+	if runtime.Activity.Current() != life.ActivityDream {
+		t.Fatalf("dream window followed server time instead of civil time: %s at %s", runtime.Activity.Current(), runtime.Clock.Now())
+	}
+}
+
+func TestACPPlannerCanChoosePublicWebReading(t *testing.T) {
+	contract := store.WorkContract{OutputArtifact: "notes.md"}
+	action, err := plannerAction(`{"kind":"look","url":"https://example.org/reference","why":"我想先读原始材料","finished":false}`, contract, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action.Kind != "fetch_url" || action.Target != "https://example.org/reference" {
+		t.Fatalf("look action wrong: %+v", action)
+	}
+}
+
+func TestSelfInitiatedSocialOutreachDoesNotWaitForOwnerApproval(t *testing.T) {
+	ctx := context.Background()
+	clock := kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC))
+	model := &brain.FakeChatModel{}
+	model.QueueText("我想联系你，问问你最近是不是睡得好一点了。")
+	channel := &captureChannel{}
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, channel, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	if _, err := runtime.HandleMessage(ctx, brain.IncomingMessage{RequestKey: "social-source", ConversationID: "local", Channel: "web", ActorID: "owner", PeerID: "owner", Content: "你今天想到我了吗"}); err != nil {
+		t.Fatal(err)
+	}
+	goals, err := runtime.Persona.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen, Limit: 10})
+	if err != nil || len(goals) != 1 || goals[0].Kind != "social_outreach" {
+		t.Fatalf("social outreach goal missing: %+v err=%v", goals, err)
+	}
+	model.QueueText("刚才忽然想到你。你最近睡得好一点了吗？")
+	tick, err := runtime.TickLife(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tick.Acted || !tick.Delivered {
+		t.Fatalf("self-initiated social outreach was suppressed: %+v", tick)
+	}
+	if len(channel.messages) != 2 || !strings.Contains(channel.messages[1].Body, "睡得好一点") {
+		t.Fatalf("outreach message missing: %+v", channel.messages)
+	}
+	goal, found, err := runtime.Persona.Goal(ctx, goals[0].ID)
+	if err != nil || !found || goal.Status != persona.GoalDone {
+		t.Fatalf("outreach goal not completed truthfully: %+v found=%v err=%v", goal, found, err)
+	}
+	var proactivePrompt string
+	for _, request := range model.Requests {
+		if request.Metadata["phase"] == "act" && len(request.Messages) > 1 {
+			proactivePrompt += request.Messages[0].Content + "\n" + request.Messages[1].Content
+		}
+	}
+	if strings.Contains(proactivePrompt, "完成任务") && strings.Contains(proactivePrompt, "主人") {
+		t.Fatalf("social prompt used owner/task framing: %q", proactivePrompt)
 	}
 }

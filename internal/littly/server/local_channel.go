@@ -44,3 +44,7 @@ func (c *LocalChannel) MessagesSince(index int) ([]brain.OutboundMessage, int) {
 	out := append([]brain.OutboundMessage(nil), c.messages[index:]...)
 	return out, len(c.messages)
 }
+
+func (c *LocalChannel) Capabilities(channel string) brain.ChannelCapabilities {
+	return brain.ChannelCapabilities{Text: true, Reply: true, Presence: true}
+}

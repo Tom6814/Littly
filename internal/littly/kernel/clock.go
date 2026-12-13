@@ -46,3 +46,23 @@ func (c *VirtualClock) Advance(d time.Duration) time.Time {
 	c.now = c.now.Add(d)
 	return c.now
 }
+
+// LocationClock preserves the absolute instant while presenting scheduling
+// time in the person's configured civil timezone. Quiet hours, budget days and
+// dream windows are social time, not server-machine time.
+type LocationClock struct {
+	base Clock
+	loc  *time.Location
+}
+
+func NewLocationClock(base Clock, loc *time.Location) Clock {
+	if base == nil {
+		base = RealClock{}
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	return LocationClock{base: base, loc: loc}
+}
+
+func (c LocationClock) Now() time.Time { return c.base.Now().In(c.loc) }

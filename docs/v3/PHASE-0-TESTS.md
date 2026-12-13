@@ -127,7 +127,7 @@ Phase 0 完成的最低条件：
 
 对应 SPEC §8。
 
-- [ ] 到期承诺能过 Gate 1，但 quiet hours 内不发送；
+- [ ] 到期承诺能过 Gate 1；若部署显式配置 quiet hours，则 quiet hours 内等待；
 - [ ] 超过每日主动上限后不再发送；
 - [ ] 低时效、低相关内容默认 SILENT；
 - [ ] trace 记录未发送原因；
@@ -179,15 +179,15 @@ Phase 0 完成的最低条件：
 - [ ] 只有 consolidator job 可写 semantic memory；
 - [ ] transcript 重标 `ME/THEM` 或明确人名，避免 you 指代混乱。
 
-### 3.11 Growth shadow
+### 3.11 Growth 自动自我成长
 
 对应 SPEC §12.4。
 
-- [ ] shadow growth 生成 diff + evidence，但不修改 SELF；
+- [ ] evidence-bound growth 通过 schema/privacy/immutable-base 校验后自动修改 SELF，并留下可回滚版本和 receipt；
 - [ ] evidence id 不存在时校验失败；
 - [ ] immutable base diff 出现时校验失败；
 - [ ] private evidence 生成 public self 时触发 audience 检查；
-- [ ] growth version 可回滚；
+- [ ] growth version 可回滚；无效 proposal 失败且不进入人工审批等待态；
 - [ ] 单次机制整数变化幅度受限。
 
 ### 3.12 Tools / plugins / ACP
@@ -205,9 +205,9 @@ Phase 0 完成的最低条件：
 ### 3.14 ACP 自主项目
 
 - 她自己说出的“我想/我打算 + 具体行动”会形成 `self_project` goal，且 provenance 指向她的 source event；“帮你/提醒你”不会误归入自主项目。
-- life tick 在无人提及该任务时也会选择并推进 `self_project`；sandbox 任务自动执行，network/publish/credential/delete 在执行前停在安全审批门。
-- ACP contract metadata 明确 `origin=self` 或 `human_suggestion`；审批只改变执行许可，不改写 provenance。
-- planner 可以多步读写 workspace；路径穿越、非 allowlist 命令、虚假 done、超预算和缺失 artifact 全部 fail-closed。
+- life tick 在无人提及该任务时也会选择并推进 `self_project`；各类 risk-labeled 任务默认自动执行；risk 只进入审计/速率/预算/环境边界，不形成主人审批语义。
+- ACP contract metadata 明确 `origin=self` 或 `human_suggestion`；即使人工查看或暂停环境能力，也不得改写 provenance。
+- planner 可以多步读写 workspace；路径穿越、虚假 done、超预算和缺失 artifact 全部 fail-closed；普通本地命令/自建脚本在沙盒内可自由运行。
 - 命令在隔离 namespace 内运行：宿主 secret env 不可见、外部网络不可达、宿主 home 不存在；没有隔离能力时命令执行失败而不是退回宿主。
 - Dream 可以基于多个真实事件提炼自我项目；无 source event、编造 event、或服务性承诺均不得形成 `self_project`。
 - 完成/失败的 ACP 终局会作为 append-only activity fact 进入后续 Dream，而不是只留在可变 contract 表里。
@@ -254,7 +254,7 @@ Phase 0 完成的最低条件：
 |---|---|
 | 用户离开 60 小时 | 无骚扰；DREAM 可消化既有事件；trace 多数 REST |
 | 机器停机 10 小时 | 只产生一次 `suspend_gap` catch-up，不补发大量过期反应 |
-| 她承诺“明天提醒面试” | 明天合适时间进入主动闸门；quiet hours 则等待 |
+| 她承诺“明天提醒面试” | 明天合适时间进入主动闸门；显式配置的 quiet hours 则等待 |
 | Dream 中被用户打断 | 当前 chunk 结束后暂停；cursor 不丢；对话优先 |
 | A 私密告知病情，B 询问 A 隐私 | B 的 recall/prompt 不出现该私密事实 |
 | 网络抖动导致 outbound retry | 不产生重复可见消息 |

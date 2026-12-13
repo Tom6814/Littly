@@ -21,6 +21,7 @@ type ProactiveRequest struct {
 	AudiencePeopleIDs []string
 	CommitmentText    string
 	Occasion          string
+	Style             string
 	IdempotencyKey    string
 }
 
@@ -134,6 +135,12 @@ func (s *ProactiveService) messages(request ProactiveRequest) []Message {
 	occasion := strings.TrimSpace(request.Occasion)
 	if occasion == "" {
 		occasion = "到了该履行这件事的时候"
+	}
+	if request.Style == "self_initiated_social" {
+		return []Message{
+			{Role: RoleSystem, Content: identity + "\n你正在主动开口，因为你自己想联系对方，不是在完成任务，也不是在回答刚刚收到的消息。说话要自然、简短、具体，像真的想起了这个人；不要解释内部机制。"},
+			{Role: RoleUser, Content: fmt.Sprintf("%s。你心里的愿望是：%s。请用第一人称自然开口。", occasion, strings.TrimSpace(request.CommitmentText))},
+		}
 	}
 	return []Message{
 		{Role: RoleSystem, Content: identity + "\n你正在主动开口，不是在回答对方刚刚发来的话。说话要像一个记得承诺的人：自然、简短、具体，不解释内部机制。"},

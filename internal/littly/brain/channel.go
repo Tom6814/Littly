@@ -35,6 +35,34 @@ type DeliveryReceipt struct {
 	ReceivedAt time.Time `json:"received_at"`
 }
 
+// ChannelCapabilities declares what an edge adapter can truthfully do. The
+// runtime must use this instead of assuming every channel supports images,
+// replies, edits, presence or receipts.
+type ChannelCapabilities struct {
+	Text      bool `json:"text"`
+	Images    bool `json:"images,omitempty"`
+	Reply     bool `json:"reply,omitempty"`
+	Group     bool `json:"group,omitempty"`
+	Edit      bool `json:"edit,omitempty"`
+	Withdraw  bool `json:"withdraw,omitempty"`
+	Receipts  bool `json:"receipts,omitempty"`
+	RateLimit bool `json:"rate_limit,omitempty"`
+	Presence  bool `json:"presence,omitempty"`
+}
+
+// CapabilityChannel is an optional extension implemented by real adapters.
+// Unknown adapters conservatively support text only.
+type CapabilityChannel interface {
+	Capabilities(channel string) ChannelCapabilities
+}
+
+func CapabilitiesFor(channel Channel, name string) ChannelCapabilities {
+	if provider, ok := channel.(CapabilityChannel); ok {
+		return provider.Capabilities(name)
+	}
+	return ChannelCapabilities{Text: true}
+}
+
 // Channel is the outbound delivery port implemented by edge adapters.
 type Channel interface {
 	Send(ctx context.Context, msg OutboundMessage) (DeliveryReceipt, error)

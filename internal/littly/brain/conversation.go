@@ -478,9 +478,13 @@ func RecordSelfInitiatives(ctx context.Context, personaStore persona.Store, sour
 		if _, found, err := personaStore.Goal(ctx, id); err != nil || found {
 			continue
 		}
+		kind := "self_project"
+		if persona.IsSocialOutreachText(candidate.Text) && strings.TrimSpace(sourceEvent.PeerID) != "" {
+			kind = "social_outreach"
+		}
 		goal := persona.Goal{
 			ID: id, InstanceID: sourceEvent.PersonID,
-			Text: candidate.Text, Kind: "self_project", Status: persona.GoalOpen,
+			Text: candidate.Text, Kind: kind, Status: persona.GoalOpen,
 			SourceEventID: sourceEvent.ID, CreatedAt: now, UpdatedAt: now,
 		}
 		_ = personaStore.PutGoal(ctx, goal)

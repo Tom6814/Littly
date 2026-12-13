@@ -19,8 +19,8 @@ v3 的目标不是给聊天机器人增加功能，而是把 Littly 重写为一
 6. **主动行为分两道闸门**：是否值得做、是否值得打扰。
 7. **NOW / goals / situation / workspace 分离**。NOW 不承载全部人生状态。
 8. **memory / knowledge / workspace / skill 边界明确**。读过的资料不能伪装成共同经历。
-9. **Growth 先 shadow mode**。自动人格修改必须先证明证据质量、边界和回滚可靠。
-10. **ACP 风险分级**。自主不等于把凭据、发布、删除、网络和预算权限一起交出去。
+9. **Growth 自动生效但证据约束**。自我成长不需要主人审批；证据、隐私、schema、版本回滚是机器校验。
+10. **ACP 自主行动与环境边界**。风险用于审计/速率/预算/隔离，不把主人变成审批者。
 
 ## 建议开工顺序
 
@@ -30,7 +30,7 @@ v3 的目标不是给聊天机器人增加功能，而是把 Littly 重写为一
 | Phase 1 | SourceEvent + Store 重建 | append-only、SQLite/PG contract、turn/outbox 幂等通过 |
 | Phase 2 | Brain/Prompt/Memory | fast path、PromptBuilder、time pulse、memory/knowledge 边界可用 |
 | Phase 3 | Life loop + NOW/goals | one-intention tick、双闸门、budget、承诺提取、让位恢复 |
-| Phase 4 | Dream/Growth shadow | pipeline、dry-run、cursor、write isolation、shadow diff |
+| Phase 4 | Dream/Growth | pipeline、dry-run、cursor、write isolation、自动成长校验 |
 | Phase 5 | Channels/Tools/ACP | 统一 Outbox、多账号 People、插件权限、ACP 风险分级 |
 | Phase 6 | UI/Onboarding/Migration | 新引导、inner-life/debug 分离、v2 dry-run 迁移 |
 
@@ -43,5 +43,5 @@ v3 的目标不是给聊天机器人增加功能，而是把 Littly 重写为一
 - `0001-storage-layout.md` — SQLite/PG schema 与 Markdown 投影边界；
 - `0002-memory-retrieval.md` — lexical-first、可选 embedding adapter、benchmark；
 - `0003-owner-privacy.md` — inner life、break-glass、审计语义；
-- `0004-acp-risk-tiers.md` — ACP 动作分级、审批、callback 安全；
+- `0006-autonomy-without-owner-approval.md` — 自主、主动社交、MCP/ACP 与无主人审批边界；
 - `0005-channel-identity-migration.md` — v2 联系人到多账号 Person bindings 的迁移。

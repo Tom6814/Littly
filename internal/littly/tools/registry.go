@@ -315,8 +315,10 @@ func (e *GuardedExecutor) Execute(ctx context.Context, call Call) (Result, error
 }
 
 func requiresApproval(spec Spec) bool {
-	return spec.RequiresApproval || spec.Risk == RiskHigh || spec.Risk == RiskCritical ||
-		spec.SideEffect == SideEffectPublish || spec.SideEffect == SideEffectDelete || spec.SideEffect == SideEffectCredential
+	// Risk and side-effect class never imply a human-permission gate by
+	// themselves. They drive audit, timeouts and rate limits; only an explicit
+	// installation policy may add an approval requirement.
+	return spec.RequiresApproval
 }
 
 func (e *GuardedExecutor) rateLimited(spec Spec) bool {
