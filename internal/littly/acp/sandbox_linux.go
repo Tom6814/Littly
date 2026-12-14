@@ -5,6 +5,7 @@ package acp
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -27,6 +28,20 @@ func newCommandRunner() commandRunner {
 		}
 	}
 	return namespaceCommandRunner{goRoot: goRoot}
+}
+
+// ProbeNamespaceSandbox verifies whether this Linux environment permits the
+// user/mount/network namespaces required by the executor. Some CI kernels or
+// container runtimes forbid them even though the same binary works on a normal
+// host; callers can use this to distinguish an unsupported environment from a
+// sandbox regression.
+func ProbeNamespaceSandbox(ctx context.Context) error {
+	cmd := exec.CommandContext(ctx, "unshare", "-Umrn", "true")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("namespace sandbox unavailable: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
 }
 
 func (r namespaceCommandRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {

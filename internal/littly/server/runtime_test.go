@@ -82,6 +82,9 @@ func TestUpdateNowToolChangesOnlyStructuredNowState(t *testing.T) {
 }
 
 func TestSelfBuiltCapabilityBecomesAvailableInsideSandbox(t *testing.T) {
+	if err := acp.ProbeNamespaceSandbox(context.Background()); err != nil {
+		t.Skipf("namespace sandbox unsupported in this environment: %v", err)
+	}
 	ctx := context.Background()
 	dir := t.TempDir()
 	capabilityDir := filepath.Join(dir, "acp-workspace", "capabilities", "self.echo")
