@@ -84,6 +84,14 @@ func (s *PostgresStore) migrate() error {
 			created_at BIGINT NOT NULL,
 			updated_at BIGINT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS v3_identity_profiles (
+			instance_id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			nickname TEXT NOT NULL,
+			birth_date TEXT NOT NULL,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS v3_workspace_items (
 			id TEXT PRIMARY KEY,
 			instance_id TEXT NOT NULL,
@@ -447,6 +455,33 @@ func (s *PostgresStore) PutIdentitySeedIfAbsent(ctx context.Context, seed Identi
 	}
 	affected, err := result.RowsAffected()
 	return affected == 1, err
+}
+
+func (s *PostgresStore) IdentityProfile(ctx context.Context, instanceID string) (IdentityProfile, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT name, nickname, birth_date, created_at, updated_at FROM v3_identity_profiles WHERE instance_id = ?`, instanceID)
+	var profile IdentityProfile
+	var created, updated int64
+	if err := row.Scan(&profile.Name, &profile.Nickname, &profile.BirthDate, &created, &updated); err == sql.ErrNoRows {
+		return IdentityProfile{}, false, nil
+	} else if err != nil {
+		return IdentityProfile{}, false, err
+	}
+	profile.InstanceID = instanceID
+	profile.CreatedAt = nanoTime(created)
+	profile.UpdatedAt = nanoTime(updated)
+	return profile, true, nil
+}
+
+func (s *PostgresStore) PutIdentityProfile(ctx context.Context, profile IdentityProfile) error {
+	if err := ValidateIdentityProfile(profile); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_identity_profiles(instance_id, name, nickname, birth_date, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(instance_id) DO UPDATE SET name=excluded.name, nickname=excluded.nickname,
+		birth_date=excluded.birth_date, updated_at=excluded.updated_at`,
+		profile.InstanceID, profile.Name, profile.Nickname, profile.BirthDate, unixNano(profile.CreatedAt), unixNano(profile.UpdatedAt))
+	return err
 }
 
 func (s *PostgresStore) PutWorkspaceItem(ctx context.Context, item WorkspaceItem) error {

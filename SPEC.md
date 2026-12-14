@@ -464,6 +464,8 @@ SELF MUST 分为 immutable base、public-safe addendum、private/internal self�
 
 Initial Identity Seed 与 SELF 是不同对象：seed 是首次初始化时由用户原始描述整理、经用户确认的结构化初始身份设想；SELF 是她随真实生活逐渐形成的自我理解。seed MAY 作为 semi-static 参考注入对话，但注入文本 MUST 明确它只是理解自己的起点，不是逐条执行的行为命令，也不是已经发生的共同经历或 Memory。seed MUST NOT 覆盖 immutable base、public/private SELF 或 Growth revision；Growth SHOULD 使她能够在真实经历中形成、修正或超越 seed。未经用户确认的 inferred item MUST NOT 持久化进入 seed。已确认 seed MUST insert-only、幂等、带数据版本，并在 SQLite/PostgreSQL persona store 中一致恢复；已有实例重新进入 setup MUST NOT 重新初始化或静默覆盖人格。
 
+Identity Profile、Identity Seed 与 SELF 也是不同对象：Identity Profile 是少量明确、稳定的结构化事实（至少 Name；Nickname/BirthDate 可选），不是人格设想、经历或心理结构。Name MUST 有兼容默认值（默认 MAY 为 `Littly`）且可由用户修改；BirthDate 若存在 MUST 是完整且真实存在的 `YYYY-MM-DD` 日历日期，MUST NOT 由 AI 猜测、用不完整日期冒充精确日期、保存成 timestamp 或固化年龄。年龄等派生事实 MUST 由系统按当前日期计算。Profile 更新 MUST NOT 覆盖或损伤已确认的 Identity Seed、SELF、Memory 或 Growth 历史；seed/compiler MUST NOT 反向覆盖用户明确填写的结构化姓名/生日。SQLite/PostgreSQL 与进程重启 MUST 保持同一 Profile，并在 reactive/proactive prompt 中以稳定身份信息表达。
+
 ### §12.2 Dream
 
 Dream 是每日/夜间的记忆消化 pipeline，不是巨型单体 prompt。每个 job MUST 声明：

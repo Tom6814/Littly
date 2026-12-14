@@ -121,6 +121,15 @@ func TestPostgresPersonaStorePersistsNowGoalsSelfAndWorkspace(t *testing.T) {
 		t.Fatalf("postgres identity seed roundtrip wrong: %+v found=%v err=%v", loadedSeed, found, err)
 	}
 
+	profile := NormalizeIdentityProfile(IdentityProfile{Name: "小璃", Nickname: "璃璃", BirthDate: "2001-02-03"}, "pg_"+suffix, now)
+	if err := store.PutIdentityProfile(ctx, profile); err != nil {
+		t.Fatalf("postgres identity profile put: %v", err)
+	}
+	loadedProfile, found, err := store.IdentityProfile(ctx, "pg_"+suffix)
+	if err != nil || !found || loadedProfile.Name != "小璃" || loadedProfile.Nickname != "璃璃" || loadedProfile.BirthDate != "2001-02-03" {
+		t.Fatalf("postgres identity profile roundtrip wrong: %+v found=%v err=%v", loadedProfile, found, err)
+	}
+
 	item := WorkspaceItem{ID: "pg_ws_" + suffix, InstanceID: "pg_" + suffix, Kind: WorkspaceNote, Title: "读书", Body: "今晚继续", SourceEventIDs: []string{"ev"}, CreatedAt: now, UpdatedAt: now}
 	if err := store.PutWorkspaceItem(ctx, item); err != nil {
 		t.Fatalf("put workspace: %v", err)

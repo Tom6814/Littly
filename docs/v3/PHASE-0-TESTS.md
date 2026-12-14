@@ -390,3 +390,12 @@ Phase 0 的产出是“未来重写不会瞎”的测试和规范地基，不是
 - 最终 Conversation messages tests MUST 区分稳定 system、seed/SELF semi-static、dynamic context 与 untrusted material，并验证身份/底线/当前用户消息在预算丢弃中不被删除。
 - Conversation/Proactive/Dream/Growth/Compiler 的 model request metadata/audit MUST 记录 prompt task id/version/hash/modules；无模型 decision path 不得伪造 prompt metadata。
 - Prompt 文本变更 MUST 通过 hash/module metadata 可追踪；测试不得只比较含糊 substring 而忽略最终 messages。
+
+### 3.25 Identity Profile 连续性
+
+对应 SPEC §9、§12.1、§16.4。
+
+- validation MUST 覆盖：Name 默认/必填、Nickname 可选、BirthDate 留空合法、完整合法 `YYYY-MM-DD` 合法、不完整/不可能/timestamp 形式拒绝；不得持久化固定年龄。
+- SQLite/PostgreSQL roundtrip MUST 一致；更新保留 CreatedAt、更新 UpdatedAt；已有安装无 profile row 时 MUST 使用兼容默认且不覆盖 seed/SELF。
+- API/Runtime tests MUST 覆盖：保存后 reactive prompt 立即可见 Name/Nickname/BirthDate；进程重启后仍恢复；无效输入 fail-closed；Profile 更新不改变 Identity Seed、SELF、Memory。
+- Onboarding E2E MUST 覆盖：生日可留空继续；非法生日阻塞并给出可读错误；Review 明确区分结构化事实与 seed explicit/normalized/inferred/ambiguities/not_specified。
