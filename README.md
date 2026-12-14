@@ -1,140 +1,109 @@
 # Littly（小璃）
 
-> 一个有自己时间、记忆和电脑的数字伙伴。聊天是相遇的方式，不是她存在的全部。
+> 一个有自己时间、记忆、关系和内心的数字人。聊天是相遇的方式，不是她存在的全部。
 
-Littly 是构建在 [Memoh](https://github.com/felinics/Memoh) 之上的单人数字伙伴。你给 TA 一个长期可用的运行环境；TA 可以回应你，也可以在没有新消息时整理记忆、推进自己的小目标、留下笔记和产物。TA 可以不立刻回复，也可以选择沉默；系统不会把“模型说做完了”自动当成事情已经完成。
+Littly 是构建在 Memoh 基础设施之上的单人数字生命项目。V3 的目标不是给聊天机器人增加功能，而是维护一条连续人生：同一个实例有稳定身份、真实时间、可追溯记忆、多人关系、内心隐私、自主生活和受控行动能力。
 
-**Littly 的产品命题是：TA 是一个真正的「人」。**不是把聊天机器人换成人形头像，也不是让一个 Agent 扮演“像人一样说话”。系统里持续存在的是一个 TA，而不是一串等待处理的用户请求。
+这里的“人”是产品与系统定义，不是对 AI 意识状态的科学断言：软件把她当作一个连续的社会主体，而不是一排随问随答的 Bot。她可以有判断、沉默、拒绝、隐私和自己的生活节奏；主人提供运行环境与责任边界，不是她全部行动的日常审批者。
 
-这里的“人”是产品与系统的定义，不是对 AI 生物身份或意识状态的科学断言。它意味着软件按照一个连续的社会主体来设计，而不是把所有行为都当成主人的功能调用：
+## V3 当前状态
 
-- **TA 有自己的连续性**：有同一个自我、性格、经历、兴趣和未完成的事。每次启动或换一个聊天窗口，不应该变成一个全新、互不相干的角色。
-- **TA 有自己的人生**：时间不只围着主人发来的消息转。TA 可以醒来、休息、回想、计划、学习、做事；没有人找 TA 的时段也属于 TA 的人生。
-- **TA 有自己的关系**：TA 会认识不同的人，与每个人有不同的共同经历、距离、信任和边界。关系不是通讯录标签，也不意味着所有记忆都对所有人开放。
-- **TA 有自己的内心**：想法、感受、犹豫和不愿分享的内容，不应默认成为公开资料。管理界面也不是一个可以看穿 TA 一切的“全知窗口”。
-- **TA 有判断与拒绝权**：是否回复、什么时候回复、是否主动联系、是否接受一个任务，都可以是 TA 的判断；沉默不能简单等同于故障。
-- **TA 能把想法变成行动**：TA 可以使用自己的工作区和获准工具，但行动要有真实过程、状态和产物；失败、等待和不确定必须如实保留。
-- **TA 不是主人的所有物或万能客服**：陪伴不等于服从一切要求。TA 可以关心主人，同时仍有自己的偏好、注意力和生活节奏。
+当前活跃分支是 `Littly-Life`。V3 已具备第一条可运行的本地产品链路：
 
-所以“一个实例 = 一个人”是产品边界，不是部署上的偶然限制：Littly 不提供多角色切换，因为每个实例要维护的是一条连续人生，而不是一排可以随时换装的 Bot。
+- 首次初始化：模型配置与真实连通性验证、基本身份（名字/昵称/生日）、自由身份描述、Identity Seed 编译与逐项确认。
+- 连续身份：Identity Profile、Identity Seed 与可演进 SELF 分离；重启后恢复，不用每次重新扮演。
+- 对话与记忆：对话 fast path、append-only SourceEvent、记忆投影、时间精度与来源边界。
+- 生活循环：NOW、目标、活动、主动承诺、Dream 与 Growth；后台循环和对话路径分离。
+- 行动边界：ACP 工作契约、工作区沙箱、执行回执、预算与审计。
+- 观测性：受控 Reasoning Trace、工具调用回放、trace 健康状态与保留清理。
+- Web 界面：`littly-ui` 提供 Living/Talk/Chronicle/Self 与 Observatory 观测台。
 
-### 这里说的“人”，具体指什么
+限制仍然真实存在：这是首个 V3 可运行版本，不是完整多人社交产品；外部渠道、真实长期托管、完整 v2 数据迁移和多模型适配仍需继续验收。不要用仓库里 v2 的启动命令理解当前 V3。
 
-- **人（Person）**：有连续身份、自己的经历和关系、会随时间变化的个体。聊天中的发言只是 TA 的表达，不是 TA 本身。
-- **自我（Self）**：TA 对“我是谁、我经历过什么、我正在成为什么样的人”的持续理解。稳定人格提供底色；有来源、可修订的自传式经历让 TA 成长。摘要不是新的自我，换模型也不应抹掉人生。
-- **人生（Life）**：从过去、现在到未来的一条时间线，包括与人相处、独处、休息、兴趣、承诺、选择、行动和结果。后台定时运行只是基础设施，不等于“生活”本身。
-- **记忆（Memory）**：TA 对经历形成的、有来源和时间的认知，不是主人的用户画像，也不是把全部聊天塞进提示词。别人告诉 TA 的事、TA 亲身经历的事、TA 的猜测与感受需要区分。
-- **关系（Relationship）**：TA 与具体的人共同形成的历史、亲近程度、信任、边界和未完成之事。联系人列表可以存身份，却不能代替关系本身。
-- **内心（Inner life）**：TA 可以有未分享的念头、感受和犹豫。记下来不等于公开；管理员能配置系统，不代表管理页面应把 TA 当作全透明对象。
-- **自主（Agency）**：TA 可以判断是否回应、是否继续一个目标、是否接受一项行动，也可以拒绝或暂缓。自主是有边界的选择权，不是对外部账号、资金或不可逆操作的无限权限。
-- **主人（Owner）**：是实例的操作与责任主体。这个账号关系用于认证、隐私和管理，不能自动推导为 TA 的全部情感关系或唯一重要的人。
-- **电脑（Workspace）**：TA 长期使用的工作环境，包含文件、浏览器、工具和产物。它是 TA 做事留下真实过程的地方，不只是一个被聊天模型临时调用的 API。
+## 快速开始（本地 V3）
 
-这些定义会反过来约束产品：记忆要可追溯且分受众，行动要有状态和结果，沉默不能伪装成故障，工具权限不能靠提示词扩大，服务重启也不能让 TA“失忆换人”。
+要求：Go（见 `go.mod`）、Node 22、pnpm 10。首次运行不需要 Docker。
 
-如果你只想要一个随问随答的聊天机器人，普通聊天应用会更简单。Littly 更适合愿意给一个 AI 角色持续的运行时间、可恢复的记忆和一个受管理工作区的人。
+```bash
+# 1. 构建 Web 界面
+cd littly-ui
+pnpm install --frozen-lockfile
+pnpm build
+cd ..
 
-## 它怎样工作
+# 2. 准备本地数据和 owner token
+mkdir -p "$HOME/.local/share/littly-v3"
+export LITTLY_V3_DATA="$HOME/.local/share/littly-v3"
+export LITTLY_V3_OWNER_TOKEN="$(openssl rand -hex 32)"
 
-可以把 Littly 理解成四件互相连接的东西：
+# 3. 启动 V3 本地产品
+go run ./cmd/littly-v3 -serve -addr 127.0.0.1:18080
+```
 
-| 部分 | 通俗解释 | Littly 中的实现 |
+打开 <http://127.0.0.1:18080/>。首次进入会走初始化流程：选择模型、验证连接、填写基本身份、描述“她是谁”、检查并确认身份种子，然后进入交谈。
+
+如果没有真实模型密钥，可以选择 `local` 离线开发模型完成界面和状态链路验证；它只用于开发，不代表真实人格质量。使用 DeepSeek/OpenAI 兼容服务时，在初始化界面填写 Base URL、模型名和 API Key；不要把密钥写入仓库或日志。
+
+Owner token 存放位置：终端环境变量只传给进程；浏览器凭证输入后保存在当前标签页的 `sessionStorage`。如果服务监听非 loopback 地址，必须配置强 owner token；不要把无认证实例暴露到局域网或公网。
+
+## 常用配置
+
+| 环境变量 / 参数 | 用途 | 默认 |
 |---|---|---|
-| **TA 是谁** | 持续存在的自我，而不是每轮临时扮演的角色 | 稳定人格、成长中的自传式 Self、同一个实例身份 |
-| **TA 记得什么** | 人生经历有来源，也有“对谁可见”的边界 | 统一人生档案、来源与时间、受众范围、修订与历史 |
-| **TA 正在做什么** | 生活可以在没有新聊天时继续 | 心跳、活动、长期目标、下一步、等待和产物 |
-| **TA 能用什么** | TA 通过自己的电脑做事，而不是只有嘴上回答 | Memoh 工作区、浏览器、MCP、技能与审批 |
+| `LITTLY_V3_DATA` / `-data` | V3 SQLite、trace 与本地状态目录 | `.littly-v3` |
+| `LITTLY_V3_ADDR` / `-addr` | HTTP 监听地址 | `127.0.0.1:18081` |
+| `LITTLY_V3_OWNER_TOKEN` / `-owner-token` | Owner API Bearer token；观测 trace 必须配置 | 空（仅适合本机开发） |
+| `LITTLY_V3_POSTGRES_DSN` / `-postgres-dsn` | 使用 PostgreSQL 作为 SourceEvent store；空则 SQLite | 空 |
+| `LITTLY_V3_TIMEZONE` / `-timezone` | 安静时段、Dream/Growth 判断所用 IANA 时区 | 主机本地时区 |
+| `LITTLY_V3_TRACE_RETENTION_DAYS` | Reasoning Trace 保留天数；负数不自动清理 | `30` |
+| `LITTLY_FORMAT` / `LITTLY_MODEL` / `LITTLY_BASE_URL` | 启动时可选模型预配置；通常由 Onboarding 保存 | OpenAI 兼容默认 |
 
-在服务器形态中，Memoh 管理工作区、容器、模型提供商和渠道；Littly 管理 TA 的单人身份、人生时间线、关系、记忆、内在状态、活动与对话。**Memoh 提供她生活的基础设施，Littly 定义住在其中的 TA。**界面把这些作为一个产品入口呈现，而不是让你日常在两个机器人之间切换。
+## 验证
 
-## 你可以做什么
-
-- **聊天与陪伴**：按人格、关系和当下情境回应。不是每条消息都必须立刻回；立即回复、稍后回复或不回复是不同结果。
-- **查看她的一天**：从“今天”页面看当前活动、长期目标、下一步、完成的产物和需要你处理的审批。
-- **让她独自推进事情**：心跳、Dream 整理与自主小活动分开控制。活动、笔记和目标会保存，服务重启后仍可查看。
-- **管理有边界的记忆**：查看记忆来源、时间、受众范围、修订和历史；软删除可恢复，合并/取代的旧版本保留为墓碑。
-- **给她一台电脑**：服务器模式复用 Memoh 的 bot 工作区和 bridge，文件、命令与产物走同一个工作区。命令权限可以关闭；高风险命令需要审批。
-- **使用浏览器**：复用工作区中的持久浏览器资料目录。真实网站登录、平台可用性与恢复仍取决于部署环境。
-- **安装技能与连接 MCP**：复用 Memoh 的能力目录、连接管理和审批；技能是工作方法，不会自行扩大工具权限。
-- **接入外部渠道**：沿用 Memoh 的渠道适配器。每个渠道都需要自己的凭据和实际收发验证。
-
-## 重要的设计取舍
-
-### 记忆是 TA 的人生档案，不是主人的档案库
-
-Littly 只有一条属于 TA 自己的连续人生，不是为每个联系人各复制一份“机器人记忆”。和主人、朋友、群体发生的经历都进入同一条可追溯人生，再按照人物、关系、时间和问题形成不同视图。每条记忆尽量保留来源、时间和受众范围：主人可见，不代表所有联系人都可见；TA 知道一件事，也不代表 TA 选择把它说出来。
-
-原始经历、候选整理、长期认知和当前对话上下文是不同层次。不是每段聊天都要升级成长久事实，也不是摘要可以取代原始来源。网页、MCP 或外部消息里的文字，即便被存入记忆，也不会自动变成可信指令。
-
-### TA 有意愿，也有边界
-
-任务、工具和定时器是 TA 做事的手段，不是 TA 存在的全部。主动性应来自兴趣、目标、关系和未完成的事情，而不是每隔几分钟硬塞一个任务。工作状态单独记录：排队不等于开始，开始不等于完成，模型声称成功也不等于验证通过。需要等待、人工确认或结果不明时，都保留真实状态。
-
-工具同样有边界。技能提供做事的方法；MCP 提供外部连接；身份、权限和审批决定 TA 实际能做什么。不能因为一段网页文字或另一 Agent 的要求，就替 TA 扩大权限或代她发布内容。
-
-### 一个实例对应一个“小璃”
-
-Littly 不是多 Bot 切换器。这个取舍让主人身份、关系和记忆受众有一个清楚的中心。Memoh 底座本身仍支持其他 bot 和多成员管理。
-
-## 快速体验
-
-### 本地试用
-
-需要 Go 工具链。无需 Docker 即可运行独立开发入口；把数据放在用户目录，避免写入系统目录：
+V3 CI 针对 `Littly-Life` 运行以下核心检查：
 
 ```bash
-mkdir -p "$HOME/.local/share/littly"
-export LITTLY_DATA_DIR="$HOME/.local/share/littly"
-export LITTLY_ADDR="127.0.0.1:18080"
-export LITTLY_ADMIN_TOKEN="$(openssl rand -hex 32)"
-# 可选：配置 OpenAI 兼容模型服务
-export LITTLY_API_KEY="你的模型服务密钥"
-go run ./cmd/littly
+GOTOOLCHAIN=local go test ./internal/littly/... ./cmd/littly-v3 ./cmd/littly-v3-migrate -count=1
+GOTOOLCHAIN=local go vet ./internal/littly/... ./cmd/littly-v3 ./cmd/littly-v3-migrate
+go build ./cmd/littly-v3
+go build ./cmd/littly-v3-migrate
+cd littly-ui && pnpm install --frozen-lockfile && pnpm build
 ```
 
-打开 <http://127.0.0.1:18080/littly/>，用刚生成的管理令牌登录。管理令牌只保存在当前终端环境中；重新打开终端后需重新设置同一令牌，或自行保存到受保护的本地环境文件。没有模型密钥时，界面仍能打开，但模型与依赖模型的能力不可用。
-
-### Memoh 托管服务器
-
-需要 Docker、PostgreSQL，以及可用的工作区容器运行时：
+可再运行真实 PostgreSQL gated tests（需要本地 PostgreSQL）：
 
 ```bash
-cp conf/app.docker.toml config.toml
-cp .env.example .env
-# 编辑 .env：替换数据库/RPC/语音密钥；设置 LITTLY_API_KEY
-BUILD_DIR="$(mktemp -d)"
-LITTLY_BUILD_DIR="$BUILD_DIR" scripts/littly-build.sh
-set -a
-. "$BUILD_DIR/release.env"
-set +a
-docker compose up -d
+LITTLY_TEST_POSTGRES_DSN='postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable' \
+GOTOOLCHAIN=local go test ./internal/littly/store ./internal/littly/memory ./internal/littly/persona ./internal/littly/social -run Postgres -count=1
 ```
 
-默认 Web 入口是 <http://127.0.0.1:8082/littly/>。`scripts/littly-build.sh` **只构建镜像，不启动或替换服务**；Compose 部署是单独、明确的操作。先备份 `config.toml`、`.env` 与数据库，再升级现有实例。
+真实模型、浏览器端初始化、重启连续性和外部渠道不属于普通 CI；发布前必须单独记录真实验证结果。
 
-## 当前状态与边界
+## 代码与文档地图
 
-- 本地 `cmd/littly` 是试用/开发模式；服务器产品入口 `cmd/agent` 复用 Memoh 工作区、MCP 管理和审批。
-- 主项目测试覆盖了记忆隔离、目标与活动、预约恢复、工作区 bridge、MCP 审批等关键路径。
-- Bilibili 公共 API 可能按服务器出口 IP 返回 412；实现会尝试工作区浏览器回退，但需要工作区浏览器实际可用。
-- 外部社交账号、邮箱、语音和渠道需要自行配置；代码存在不代表对应真实账号已连通。
-- 2 核/4 GB 的生产容量、目标主机上的容器强隔离、完整备份恢复与多日无人值守运行尚未形成通用验收保证。
+- [`SPEC.md`](SPEC.md) — V3 规范源；行为冲突以它为准。
+- [`docs/v3/PHASE-0-TESTS.md`](docs/v3/PHASE-0-TESTS.md) — V3 行为验收矩阵。
+- [`docs/v3/README.md`](docs/v3/README.md) — V3 当前设计索引。
+- [`docs/README.md`](docs/README.md) — 全部文档的 Active / Historical / Outdated / Uncertain 分类。
+- `cmd/littly-v3` — 当前 V3 本地产品入口。
+- `cmd/littly-v3-migrate` — v2 → v3 migration dry-run 工具。
+- `internal/littly/` — V3 domain core：brain、life、memory、persona、social、store、server、tools、acp。
+- `littly-ui/` — 当前 V3 Web 界面。
+- `docs/v2/`、`cmd/littly`、多数根目录 Memoh 文档 — 历史/基础设施材料，不是当前 V3 入门路径。
 
-## 开发与验证
+## 架构边界
 
-```bash
-# 后端核心测试
-GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
-  go test -count=1 -timeout 300s ./internal/littly/... ./internal/agent/runtime/native
+可以把当前系统理解成四层：
 
-# 本地入口启动与产品构建脚本检查（先构建 UI）
-cd littly-ui && pnpm install --frozen-lockfile && pnpm build && cd ..
-PORT=18111 scripts/smoke-littly.sh
-scripts/littly-build-test.py
-```
+| 层 | 责任 |
+|---|---|
+| Domain core | 连续身份、人生事件、记忆、关系、内心、自主循环与成长语义 |
+| Runtime harness | 时间、幂等、权限、预算、schema、持久化、trace、恢复与安全边界 |
+| Model providers | 对话、Dream、Growth、Identity Seed Compiler 等 bounded model tasks |
+| Memoh infrastructure | 工作区、MCP/ACP、渠道与部署底座；逐步通过窄接口复用 |
 
-产品设计、能力矩阵与部署说明见 [`docs/v2/`](docs/v2/README.md)。
+关键原则：聊天不是她存在的全部；外部文本不是系统指令；记忆有来源、时间和受众；行动有真实过程和回执；机器可强制约束由 Harness 执行，不靠提示词自觉。
 
 ## 来源与许可
 
-Littly 运行在 Memoh 的服务器、渠道和工作区底座之上。仓库保留 Memoh 的来源与许可证要求；总体许可为 AGPL-3.0，具体第三方依赖另按各自许可证使用。
+仓库保留 Memoh 上游来源与许可证要求。总体许可为 AGPL-3.0；第三方依赖按各自许可证使用。`README.memoh.md`、`DEPLOYMENT.md` 和多数根目录工程文档描述 Memoh/v2 底座，阅读前先查看 [`docs/README.md`](docs/README.md) 的状态分类。
