@@ -34,6 +34,8 @@ type Store interface {
 	SelfRevisions(ctx context.Context, instanceID string, limit int) ([]SelfState, error)
 	IdentitySeed(ctx context.Context, instanceID string) (IdentitySeed, bool, error)
 	PutIdentitySeedIfAbsent(ctx context.Context, seed IdentitySeed) (bool, error)
+	IdentityProfile(ctx context.Context, instanceID string) (IdentityProfile, bool, error)
+	PutIdentityProfile(ctx context.Context, profile IdentityProfile) error
 	PutWorkspaceItem(ctx context.Context, item WorkspaceItem) error
 	WorkspaceItems(ctx context.Context, query WorkspaceQuery) ([]WorkspaceItem, error)
 }
@@ -129,6 +131,14 @@ func (s *SQLiteStore) migrate() error {
 			seed_json TEXT NOT NULL,
 			seed_hash TEXT NOT NULL,
 			version INTEGER NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS v3_identity_profiles (
+			instance_id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			nickname TEXT NOT NULL,
+			birth_date TEXT NOT NULL,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		)`,
@@ -498,6 +508,33 @@ func (s *SQLiteStore) PutIdentitySeedIfAbsent(ctx context.Context, seed Identity
 	}
 	affected, err := result.RowsAffected()
 	return affected == 1, err
+}
+
+func (s *SQLiteStore) IdentityProfile(ctx context.Context, instanceID string) (IdentityProfile, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT name, nickname, birth_date, created_at, updated_at FROM v3_identity_profiles WHERE instance_id = ?`, instanceID)
+	var profile IdentityProfile
+	var created, updated int64
+	if err := row.Scan(&profile.Name, &profile.Nickname, &profile.BirthDate, &created, &updated); err == sql.ErrNoRows {
+		return IdentityProfile{}, false, nil
+	} else if err != nil {
+		return IdentityProfile{}, false, err
+	}
+	profile.InstanceID = instanceID
+	profile.CreatedAt = nanoTime(created)
+	profile.UpdatedAt = nanoTime(updated)
+	return profile, true, nil
+}
+
+func (s *SQLiteStore) PutIdentityProfile(ctx context.Context, profile IdentityProfile) error {
+	if err := ValidateIdentityProfile(profile); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO v3_identity_profiles(instance_id, name, nickname, birth_date, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(instance_id) DO UPDATE SET name=excluded.name, nickname=excluded.nickname,
+		birth_date=excluded.birth_date, updated_at=excluded.updated_at`,
+		profile.InstanceID, profile.Name, profile.Nickname, profile.BirthDate, unixNano(profile.CreatedAt), unixNano(profile.UpdatedAt))
+	return err
 }
 
 func (s *SQLiteStore) PutWorkspaceItem(ctx context.Context, item WorkspaceItem) error {

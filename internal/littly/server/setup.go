@@ -15,6 +15,7 @@ import (
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/config"
 	"github.com/felinics/memoh/internal/littly/llm"
+	"github.com/felinics/memoh/internal/littly/persona"
 	"github.com/felinics/memoh/internal/littly/social"
 	"github.com/felinics/memoh/internal/littly/store"
 )
@@ -843,6 +844,19 @@ func (m *SetupManager) ensureConsoleOwnerBinding(ctx context.Context) error {
 	})
 }
 
+func (m *SetupManager) ensureDefaultIdentityProfile(ctx context.Context) error {
+	if m == nil || m.runtime == nil || m.runtime.Persona == nil {
+		return nil
+	}
+	instanceID := m.runtime.ConversationInstanceID()
+	if _, found, err := m.runtime.Persona.IdentityProfile(ctx, instanceID); err != nil {
+		return err
+	} else if found {
+		return nil
+	}
+	return m.runtime.Persona.PutIdentityProfile(ctx, persona.DefaultIdentityProfile(instanceID, m.runtime.Clock.Now()))
+}
+
 func (m *SetupManager) Complete(ctx context.Context) (SetupStatusResponse, error) {
 	status := m.Status()
 	if !status.CanComplete {
@@ -851,6 +865,10 @@ func (m *SetupManager) Complete(ctx context.Context) (SetupStatusResponse, error
 	m.mu.Lock()
 	firstRun := !m.stored.Initialized
 	if firstRun {
+		if err := m.ensureDefaultIdentityProfile(ctx); err != nil {
+			m.mu.Unlock()
+			return status, err
+		}
 		if err := m.ensureDefaultIdentitySeed(ctx); err != nil {
 			m.mu.Unlock()
 			return status, err

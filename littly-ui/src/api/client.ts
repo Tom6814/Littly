@@ -154,6 +154,13 @@ export const api = {
     }),
   getIdentitySeed: () => request<import('./types').IdentitySeedResponse>('/v3/setup/identity-seed'),
 
+  getIdentityProfile: () => request<import('./types').IdentityProfile>('/v3/setup/identity-profile'),
+  saveIdentityProfile: (payload: { name: string; nickname?: string; birth_date?: string }) =>
+    request<import('./types').IdentityProfile>('/v3/setup/identity-profile', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
   now: () => request<NowState>('/v3/now'),
   status: () => request<RuntimeStatus>('/v3/status'),
   budget: () => request<BudgetSnapshot>('/v3/budget'),

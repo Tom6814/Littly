@@ -110,6 +110,15 @@ func TestSetupOnboardingLifecycleAndKeySecurity(t *testing.T) {
 		t.Fatalf("expected hot-swapped model to answer, got %v", err)
 	}
 
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/setup/identity-seed/parse", bytes.NewBufferString(`{"description":"安静、好奇，不要像客服。"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("local model identity seed parse failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "quiet") && !strings.Contains(rec.Body.String(), "安静") {
+		t.Fatalf("local model identity seed parse lacks source meaning: %s", rec.Body.String())
+	}
+
 	seedResp, err := mgr.IdentitySeed(t.Context())
 	if err != nil || !seedResp.Found {
 		t.Fatalf("skipping identity input should still persist default seed: %+v err=%v", seedResp, err)

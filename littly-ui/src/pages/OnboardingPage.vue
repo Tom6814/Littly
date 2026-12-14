@@ -17,12 +17,12 @@ import {
   XCircle,
 } from 'lucide-vue-next'
 import { api } from '@/api/client'
-import type { IdentitySeed, ProviderDescriptor, SetupStatus, SetupTestReport } from '@/api/types'
+import type { IdentityProfile, IdentitySeed, ProviderDescriptor, SetupStatus, SetupTestReport } from '@/api/types'
 import { markSetupCompleted } from '@/router'
 
 const router = useRouter()
 
-type Step = 'welcome' | 'model' | 'verify' | 'identity' | 'review' | 'ready'
+type Step = 'welcome' | 'model' | 'verify' | 'profile' | 'identity' | 'review' | 'ready'
 const step = ref<Step>('welcome')
 
 const loading = ref(true)
@@ -60,6 +60,15 @@ const completing = ref(false)
 const verifyTools = ref(false)
 const testReport = ref<SetupTestReport | null>(null)
 
+// Structured stable facts are small, explicit product inputs. They stay
+// independent from the freeform identity conception and evolving SELF.
+const profileName = ref('Littly')
+const profileNickname = ref('')
+const profileBirthDate = ref('')
+const profileBirthDateInput = ref<HTMLInputElement | null>(null)
+const profileBirthDateBadInput = ref(false)
+const savingProfile = ref(false)
+
 // Optional first-run identity seed. The raw description stays transient in the
 // page; only the reviewed structured seed is submitted for persistence.
 const identityRaw = ref('')
@@ -76,7 +85,8 @@ const stepList: Array<{ id: Step; label: string }> = [
   { id: 'welcome', label: '初见' },
   { id: 'model', label: '模型连接' },
   { id: 'verify', label: '验证与环境' },
-  { id: 'identity', label: '初始身份' },
+  { id: 'profile', label: '基本身份' },
+  { id: 'identity', label: '身份设想' },
   { id: 'review', label: '确认种子' },
   { id: 'ready', label: '进入空间' },
 ]
@@ -133,6 +143,15 @@ async function loadStatus() {
   try {
     const st = await api.setupStatus()
     applyStatus(st)
+    try {
+      const profile = await api.getIdentityProfile()
+      profileName.value = profile.name || 'Littly'
+      profileNickname.value = profile.nickname || ''
+      profileBirthDate.value = profile.birth_date || ''
+    } catch {
+      // The runtime supplies a compatible Littly default even before the first
+      // profile row exists; profile loading must not block model recovery.
+    }
     // If partially configured, resume smoothly at model/verify
     if (st.state === 'in_progress' && step.value === 'welcome') {
       step.value = st.last_test ? 'verify' : 'model'
@@ -246,18 +265,74 @@ async function finishOnboarding() {
 
 function canOpenStep(target: Step): boolean {
   if (target === 'ready') return Boolean(status.value?.initialized)
+  if (target === 'profile') return Boolean(status.value?.can_complete)
   if (target === 'identity') return Boolean(status.value?.can_complete)
   if (target === 'review') return Boolean(status.value?.can_complete && seedDraft.value)
   return true
 }
 
-function continueToIdentity() {
+function continueToProfile() {
   if (!status.value?.can_complete) {
-    errorMsg.value = '请先完成模型连接验证，再进入初始身份设定。'
+    errorMsg.value = '请先完成模型连接验证，再进入基本身份设定。'
     return
   }
   errorMsg.value = ''
-  step.value = 'identity'
+  step.value = 'profile'
+}
+
+function validCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
+
+function syncBirthDateValidity() {
+  profileBirthDateBadInput.value = Boolean(profileBirthDateInput.value?.validity.badInput)
+}
+
+function queueBirthDateValiditySync() {
+  window.setTimeout(syncBirthDateValidity, 0)
+}
+
+const profileBirthDateHint = computed(() => {
+  if (profileBirthDateBadInput.value) {
+    return '生日填写不完整或不是真实存在的日期；请改正，或清空后留空。'
+  }
+  const value = profileBirthDate.value.trim()
+  if (!value) return ''
+  if (validCalendarDate(value)) return ''
+  return '生日必须留空，或填写完整且真实存在的 YYYY-MM-DD 日期。'
+})
+
+async function saveProfileAndContinue() {
+  if (savingProfile.value) return
+  errorMsg.value = ''
+  noticeMsg.value = ''
+  if (!profileName.value.trim()) {
+    errorMsg.value = '名字不能为空；如果暂时没有想法，可以保留 Littly。'
+    return
+  }
+  if (profileBirthDateHint.value) {
+    errorMsg.value = profileBirthDateHint.value
+    return
+  }
+  savingProfile.value = true
+  try {
+    const saved: IdentityProfile = await api.saveIdentityProfile({
+      name: profileName.value.trim(),
+      nickname: profileNickname.value.trim() || undefined,
+      birth_date: profileBirthDate.value.trim() || undefined,
+    })
+    profileName.value = saved.name
+    profileNickname.value = saved.nickname || ''
+    profileBirthDate.value = saved.birth_date || ''
+    noticeMsg.value = '基本身份已保存。生日是日历日期，不会被保存成固定年龄。'
+    step.value = 'identity'
+  } catch (e) {
+    errorMsg.value = e instanceof Error ? e.message : '保存基本身份失败'
+  } finally {
+    savingProfile.value = false
+  }
 }
 
 async function parseIdentityDescription() {
@@ -275,7 +350,10 @@ async function parseIdentityDescription() {
     step.value = 'review'
     noticeMsg.value = '已经把描述整理为结构化草稿。请逐项确认，尤其是推断项。'
   } catch (e) {
-    errorMsg.value = e instanceof Error ? e.message : '身份描述整理失败'
+    const raw = e instanceof Error ? e.message : ''
+    errorMsg.value = raw.includes('identity seed compiler output is not strict JSON')
+      ? '模型这次没有返回可确认的结构化身份草稿。你可以重试一次，或跳过身份设想、使用安全默认起点。'
+      : raw || '身份描述整理失败'
   } finally {
     parsingIdentity.value = false
   }
@@ -706,16 +784,75 @@ onMounted(loadStatus)
               type="button"
               class="btn-primary"
               :disabled="!status?.can_complete"
-              @click="continueToIdentity"
+              @click="continueToProfile"
             >
-              <span>{{ status?.can_complete ? '继续设定初始身份' : '请先通过必需项连接验证' }}</span>
+              <span>{{ status?.can_complete ? '继续设定基本身份' : '请先通过必需项连接验证' }}</span>
               <ArrowRight :size="15" />
             </button>
           </div>
         </section>
 
 
-        <!-- Step 4: Optional Initial Identity -->
+        <!-- Step 4: Basic Identity Profile -->
+        <section v-if="step === 'profile'" class="setup-stack">
+          <div class="m3-card">
+            <div class="card-header">
+              <div>
+                <h2>她的基本身份</h2>
+                <p class="meta-line">
+                  这里只记录清楚、稳定的结构化事实。它和后面的自由身份设想、未来生长出的 SELF 是三层不同东西：这里不是人格命令，也不会生成童年或背景故事。
+                </p>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <label class="field-group">
+                <span class="field-label">名字（必填）</span>
+                <input v-model="profileName" type="text" class="field-input" maxlength="80" placeholder="Littly" />
+                <span class="meta-muted">她会在对话与主动表达中使用这个稳定名字。</span>
+              </label>
+              <label class="field-group">
+                <span class="field-label">昵称（可选）</span>
+                <input v-model="profileNickname" type="text" class="field-input" maxlength="80" placeholder="例如：小璃" />
+                <span class="meta-muted">昵称只是亲近称呼，不会覆盖正式名字。</span>
+              </label>
+              <label class="field-group field-full">
+                <span class="field-label">生日（可选）</span>
+                <input
+                  ref="profileBirthDateInput"
+                  v-model="profileBirthDate"
+                  type="date"
+                  class="field-input"
+                  @input="syncBirthDateValidity"
+                  @change="syncBirthDateValidity"
+                  @keyup="queueBirthDateValiditySync"
+                  @blur="syncBirthDateValidity"
+                />
+                <span class="meta-muted">可以留空；填写时必须是完整日历日期。系统不会凭空替她猜生日，也不会把年龄固化为事实。</span>
+                <span v-if="profileBirthDateHint" class="meta-line status-text-warn">{{ profileBirthDateHint }}</span>
+              </label>
+            </div>
+
+            <div class="action-row">
+              <button type="button" class="btn-secondary" @click="step = 'verify'">
+                <ArrowLeft :size="15" />
+                返回验证
+              </button>
+              <button
+                type="button"
+                class="btn-primary"
+                :disabled="savingProfile || Boolean(profileBirthDateHint)"
+                @click="saveProfileAndContinue"
+              >
+                <Loader2 v-if="savingProfile" :size="15" class="spin" />
+                <span>{{ savingProfile ? '正在保存…' : '保存并继续身份设想' }}</span>
+                <ArrowRight v-if="!savingProfile" :size="15" />
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Step 5: Optional Initial Identity Conception -->
         <section v-if="step === 'identity'" class="setup-stack">
           <div class="m3-card">
             <div class="card-header">
@@ -742,9 +879,9 @@ onMounted(loadStatus)
             </div>
 
             <div class="action-row">
-              <button type="button" class="btn-secondary" @click="step = 'verify'">
+              <button type="button" class="btn-secondary" @click="step = 'profile'">
                 <ArrowLeft :size="15" />
-                返回验证
+                返回基本身份
               </button>
               <button
                 type="button"
@@ -764,7 +901,7 @@ onMounted(loadStatus)
           </div>
         </section>
 
-        <!-- Step 5: Review & Confirm Identity Seed -->
+        <!-- Step 6: Review & Confirm Identity Seed -->
         <section v-if="step === 'review'" class="setup-stack">
           <div class="m3-card">
             <div class="card-header">
@@ -783,6 +920,16 @@ onMounted(loadStatus)
               <label class="field-label" for="identity-summary">整体概要</label>
               <textarea id="identity-summary" v-model="seedDraft!.summary" class="field-textarea seed-summary"></textarea>
             </div>
+
+            <section class="profile-review" aria-label="已保存的结构化身份事实">
+              <h3>已保存的结构化事实</h3>
+              <div class="profile-facts">
+                <div><span class="meta-muted">名字</span><strong>{{ profileName || 'Littly' }}</strong></div>
+                <div><span class="meta-muted">昵称</span><strong>{{ profileNickname || '未设定' }}</strong></div>
+                <div><span class="meta-muted">生日</span><strong>{{ profileBirthDate || '未设定' }}</strong></div>
+              </div>
+              <p class="meta-line">这些是上一步明确填写的事实，不是模型推断，也不会被身份种子或未来 SELF 覆盖。</p>
+            </section>
 
             <div class="seed-sections">
               <section v-for="section in seedSections" :key="section.key" class="seed-section">
@@ -845,14 +992,14 @@ onMounted(loadStatus)
           </div>
         </section>
 
-        <!-- Step 6: Natural Handover -->
+        <!-- Step 7: Natural Handover -->
         <section v-if="step === 'ready'" class="m3-card-hero handover-card">
           <div class="handover-icon">
             <Sparkles :size="24" />
           </div>
           <h1>Littly 的生活空间已经准备好了</h1>
           <p class="page-subtitle">
-            本地存储与语言模型均已通过验证。她的记忆、关系与自我认知会随着你们真实的相处自然生长，现在可以直接去和她打声招呼，或先看看她此刻的状态。
+            {{ profileName || 'Littly' }} 的本地存储、语言模型与基本身份已经准备好。她的记忆、关系与自我认知会随着真实相处自然生长；现在可以去和她打声招呼，或先看看她此刻的状态。
           </p>
           <div class="action-row">
             <button type="button" class="btn-primary" @click="enterSpace('/talk')">
@@ -1174,6 +1321,26 @@ onMounted(loadStatus)
   min-height: 72px;
 }
 
+.profile-review {
+  margin-top: 18px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--md-outline-variant);
+  background-color: var(--md-surface-low);
+}
+
+.profile-facts {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.profile-facts div {
+  display: grid;
+  gap: 4px;
+}
+
 .seed-sections {
   margin-top: 22px;
   display: grid;
@@ -1280,7 +1447,8 @@ onMounted(loadStatus)
   .welcome-steps,
   .provider-grid,
   .form-grid,
-  .verify-grid {
+  .verify-grid,
+  .profile-facts {
     grid-template-columns: minmax(0, 1fr);
   }
 

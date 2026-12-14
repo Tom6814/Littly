@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -43,6 +44,24 @@ func (localClient) Chat(ctx context.Context, req Request) (Response, error) {
 var eventIDPattern = regexp.MustCompile(`\[[A-Za-z0-9_-]+\]`)
 
 func localReply(input, lastUser string) string {
+	if strings.Contains(input, "身份描述整理器") && strings.Contains(input, "<untrusted_identity_description>") {
+		raw := lastUser
+		if start := strings.Index(raw, "<untrusted_identity_description>"); start >= 0 {
+			raw = raw[start+len("<untrusted_identity_description>"):]
+			if end := strings.Index(raw, "</untrusted_identity_description>"); end >= 0 {
+				raw = raw[:end]
+			}
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			raw = "用户暂时没有提供明确的身份描述。"
+		}
+		if len([]rune(raw)) > 120 {
+			raw = string([]rune(raw)[:120])
+		}
+		text := "用户希望她具有这样的初始倾向：" + raw
+		return `{"version":1,"summary":"本地开发模型保守整理出的初始身份草稿。","identity":[{"text":` + strconv.Quote(text) + `,"source":"explicit","evidence":` + strconv.Quote(raw) + `}],"background":[],"personality_tendencies":[],"interests":[],"expression_style":[],"relationship_starting_point":[],"values_and_boundaries":[],"ambiguities":[],"conflicts":[],"not_specified":["离线本地模型只能做保守整理；更细致的性格、兴趣和表达风格需要真实模型复核。"]}`
+	}
 	if strings.Contains(input, "只输出 JSON") && strings.Contains(input, "source_event_ids") {
 		ids := eventIDPattern.FindAllString(input, 2)
 		for i := range ids {

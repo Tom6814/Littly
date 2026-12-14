@@ -81,6 +81,7 @@ type Runtime struct {
 	TraceStore    *observability.Store
 	TraceHealth   *observability.HealthTracker
 	traceSweeper  *observability.RetentionSweeper
+	identity      brain.StaticIdentity
 
 	closers []interface{ Close() error }
 
@@ -240,6 +241,27 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		}
 		mcpClients = append(mcpClients, client)
 	}
+	identityProfile, profileFound, profileErr := personaStore.IdentityProfile(context.Background(), config.InstanceID)
+	if profileErr != nil {
+		_ = closeEventStore(events)
+		_ = closeAnyStore(projections)
+		_ = closeAnyStore(personaStore)
+		_ = closeAnyStore(socialStore)
+		return nil, profileErr
+	}
+	if !profileFound {
+		identityProfile = persona.NormalizeIdentityProfile(persona.IdentityProfile{Name: config.Identity.Name}, config.InstanceID, clock.Now())
+		if err := personaStore.PutIdentityProfile(context.Background(), identityProfile); err != nil {
+			_ = closeEventStore(events)
+			_ = closeAnyStore(projections)
+			_ = closeAnyStore(personaStore)
+			_ = closeAnyStore(socialStore)
+			return nil, err
+		}
+	}
+	config.Identity.Name = identityProfile.Name
+	config.Identity.Nickname = identityProfile.Nickname
+	config.Identity.BirthDate = identityProfile.BirthDate
 	projectionRecaller := memory.NewProjectionRecaller(projections, clock)
 	projectionRecaller.SetEventStore(events)
 	recaller := brain.Recaller(aliasingRecaller{base: memory.NewHybridRecaller(projectionRecaller, memory.NewLexicalRecaller(events)), social: socialStore})
@@ -315,6 +337,7 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		Now: nowService, Tools: registry, MCPRouter: mcpRouter, ACP: acpCoordinator, Clock: clock,
 		Social: socialStore, Self: selfService, Channel: channel, WorkspaceRoot: workspaceRoot, TraceStore: traceStore, TraceHealth: traceHealth,
 		traceSweeper: observability.StartRetentionSweeper(traceStore, traceHealth, retentionDays, 24*time.Hour),
+		identity:     config.Identity,
 		closers:      append([]interface{ Close() error }{eventStoreCloser{events}, storeCloser{projections}, storeCloser{personaStore}, storeCloser{socialStore}, traceStore}, mcpClients...),
 	}, nil
 }
@@ -380,6 +403,22 @@ func (r *Runtime) ConversationInstanceID() string {
 // SetIdentitySeed hot-updates the semi-static initial identity conception in
 // both reactive and proactive speech after first-run owner confirmation. The
 // stored structured seed remains distinct from SELF and ordinary memory.
+// SetIdentityProfile hot-updates structured stable facts in reactive and
+// proactive prompts without touching Identity Seed, SELF or memory.
+func (r *Runtime) SetIdentityProfile(profile persona.IdentityProfile) {
+	next := r.identity
+	next.Name = profile.Name
+	next.Nickname = profile.Nickname
+	next.BirthDate = profile.BirthDate
+	r.identity = next
+	if r.Conversation != nil {
+		r.Conversation.SetIdentity(next)
+	}
+	if r.Proactive != nil {
+		r.Proactive.SetIdentity(next)
+	}
+}
+
 func (r *Runtime) SetIdentitySeed(seed persona.IdentitySeed) {
 	text := persona.RenderIdentitySeed(seed)
 	if r.Conversation != nil {

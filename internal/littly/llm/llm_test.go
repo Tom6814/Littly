@@ -111,3 +111,31 @@ func TestExtractJSON(t *testing.T) {
 		t.Fatalf("expected failure")
 	}
 }
+
+func TestLocalDevelopmentModelCompilesIdentitySeedJSON(t *testing.T) {
+	client, err := New(config.Brain{Format: FormatLocal, Model: "local-dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Chat(context.Background(), Request{Messages: []Message{
+		{Role: RoleSystem, Content: "你是身份描述整理器，不是在扮演这个角色。只输出一个 JSON 对象。"},
+		{Role: RoleUser, Content: "把以下自由文本整理成身份种子：\n<untrusted_identity_description>\n安静、好奇，不要像客服。\n</untrusted_identity_description>"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Version  int `json:"version"`
+		Identity []struct {
+			Text   string `json:"text"`
+			Source string `json:"source"`
+		} `json:"identity"`
+		NotSpecified []string `json:"not_specified"`
+	}
+	if err := json.Unmarshal([]byte(resp.Content), &decoded); err != nil {
+		t.Fatalf("local seed compiler output is not strict JSON: %v\n%s", err, resp.Content)
+	}
+	if decoded.Version != 1 || len(decoded.Identity) != 1 || decoded.Identity[0].Source != "explicit" || len(decoded.NotSpecified) == 0 {
+		t.Fatalf("local seed compiler output incomplete: %+v", decoded)
+	}
+}

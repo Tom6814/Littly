@@ -334,6 +334,16 @@ export interface SetupStatus {
 }
 
 
+
+export interface IdentityProfile {
+  instance_id?: string
+  name: string
+  nickname?: string
+  birth_date?: string
+  created_at?: string
+  updated_at?: string
+}
+
 export interface IdentitySeedItem {
   text: string
   source: 'explicit' | 'normalized' | 'inferred' | 'system'
