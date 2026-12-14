@@ -142,7 +142,15 @@ func TestExecutorFailureLeavesReceipt(t *testing.T) {
 	}
 }
 
+func requireNamespaceSandbox(t *testing.T) {
+	t.Helper()
+	if err := ProbeNamespaceSandbox(context.Background()); err != nil {
+		t.Skipf("namespace sandbox unsupported in this environment: %v", err)
+	}
+}
+
 func TestWorkspaceExecutorConfinesPathsAndCommands(t *testing.T) {
+	requireNamespaceSandbox(t)
 	executor, err := NewWorkspaceExecutor(filepath.Join(t.TempDir(), "workspace"))
 	if err != nil {
 		t.Fatal(err)
@@ -184,6 +192,7 @@ func TestWorkspaceExecutorRefusesFalseDoneAndScratchesProcessEnvironment(t *test
 }
 
 func TestWorkspaceExecutorRunsGoTestInsideNamespacedWorkspace(t *testing.T) {
+	requireNamespaceSandbox(t)
 	t.Setenv("LITTLY_ACP_TEST_SECRET", "must-not-leak")
 	if testing.Short() {
 		t.Skip("namespace sandbox test")
@@ -255,6 +264,7 @@ func TestWorkspaceExecutorCanReadURLThroughNarrowFetcher(t *testing.T) {
 }
 
 func TestWorkspaceExecutorAllowsLocalSelfBuiltPythonInsideSandbox(t *testing.T) {
+	requireNamespaceSandbox(t)
 	executor, err := NewWorkspaceExecutor(filepath.Join(t.TempDir(), "workspace"))
 	if err != nil {
 		t.Fatal(err)
