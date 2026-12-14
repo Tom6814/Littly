@@ -58,6 +58,10 @@ func (s *ProactiveService) SetIdentitySeed(seed string) {
 	s.config.IdentitySeed = seed
 }
 
+func (s *ProactiveService) SetIdentity(identity StaticIdentity) {
+	s.config.Identity = identity
+}
+
 func (s *ProactiveService) Generate(ctx context.Context, request ProactiveRequest) (ProactiveResult, error) {
 	if request.InstanceID == "" {
 		request.InstanceID = s.config.InstanceID
@@ -78,9 +82,14 @@ func (s *ProactiveService) Generate(ctx context.Context, request ProactiveReques
 		return result, nil
 	}
 	ctx, corrID := kernel.EnsureCorrelationID(ctx)
+	messages, composed := s.messages(request)
 	response, err := s.model.Chat(ctx, ChatRequest{
-		Route: "proactive", Messages: s.messages(request),
-		Metadata: map[string]string{"phase": "act", "correlation_id": corrID},
+		Route: "proactive", Messages: messages,
+		Metadata: map[string]string{
+			"phase": "act", "correlation_id": corrID,
+			"prompt_task_id": string(composed.TaskID), "prompt_version": composed.Version,
+			"prompt_hash": composed.Hash, "prompt_modules": strings.Join(PromptModuleIDs(composed.Modules), ","),
+		},
 	})
 	if err != nil {
 		return ProactiveResult{}, err
@@ -136,25 +145,29 @@ func (s *ProactiveService) Generate(ctx context.Context, request ProactiveReques
 	return ProactiveResult{Turn: turn, AssistantEvent: assistant, Tokens: response.Usage.TotalTokens}, nil
 }
 
-func (s *ProactiveService) messages(request ProactiveRequest) []Message {
-	identity := renderIdentity(s.config.Identity)
-	if seed := strings.TrimSpace(s.config.IdentitySeed); seed != "" {
-		identity += "\n这是你最初形成身份时的设想和基础信息；它是理解自己的参考，不是必须逐条执行的命令。\n" + seed
-	}
+func (s *ProactiveService) messages(request ProactiveRequest) ([]Message, ComposedPrompt) {
 	occasion := strings.TrimSpace(request.Occasion)
 	if occasion == "" {
 		occasion = "到了该履行这件事的时候"
 	}
+	task := PromptTaskProactiveCommitment
 	if request.Style == "self_initiated_social" {
-		return []Message{
-			{Role: RoleSystem, Content: identity + "\n你正在主动开口，因为你自己想联系对方，不是在完成任务，也不是在回答刚刚收到的消息。说话要自然、简短、具体，像真的想起了这个人；不要解释内部机制。"},
-			{Role: RoleUser, Content: fmt.Sprintf("%s。你心里的愿望是：%s。请用第一人称自然开口。", occasion, strings.TrimSpace(request.CommitmentText))},
-		}
+		task = PromptTaskProactiveSelfSocial
 	}
-	return []Message{
-		{Role: RoleSystem, Content: identity + "\n你正在主动开口，不是在回答对方刚刚发来的话。说话要像一个记得承诺的人：自然、简短、具体，不解释内部机制。"},
-		{Role: RoleUser, Content: fmt.Sprintf("%s。你之前说过：%s。请用第一人称对对方开口。", occasion, strings.TrimSpace(request.CommitmentText))},
+	composed, err := NewPromptComposer().Compose(task, map[string]string{"IdentityLine": renderIdentity(s.config.Identity)})
+	if err != nil {
+		panic(fmt.Sprintf("compose proactive prompt: %v", err))
 	}
+	messages := []Message{{Role: RoleSystem, Content: composed.System}}
+	if seed := strings.TrimSpace(s.config.IdentitySeed); seed != "" {
+		messages = append(messages, Message{Role: RoleSystem, Content: "这是你最初形成身份时的设想和基础信息；它是理解自己的参考，不是必须逐条执行的命令。\n" + seed})
+	}
+	if request.Style == "self_initiated_social" {
+		messages = append(messages, Message{Role: RoleUser, Content: fmt.Sprintf("%s。你心里的愿望是：%s。请用第一人称自然开口。", occasion, strings.TrimSpace(request.CommitmentText))})
+		return messages, composed
+	}
+	messages = append(messages, Message{Role: RoleUser, Content: fmt.Sprintf("%s。你之前说过：%s。请用第一人称对对方开口。", occasion, strings.TrimSpace(request.CommitmentText))})
+	return messages, composed
 }
 
 func proactiveID(prefix, key string) string {
@@ -171,5 +184,12 @@ func renderIdentity(identity StaticIdentity) string {
 	if nature == "" {
 		nature = "一个连续存在的数字人"
 	}
-	return fmt.Sprintf("你是 %s，%s。", name, nature)
+	line := fmt.Sprintf("你是 %s，%s。", name, nature)
+	if nickname := strings.TrimSpace(identity.Nickname); nickname != "" {
+		line += fmt.Sprintf("在亲近称呼中，你也可以被称为 %s。", nickname)
+	}
+	if birthDate := strings.TrimSpace(identity.BirthDate); birthDate != "" {
+		line += fmt.Sprintf("你的生日是 %s；它是日历日期，不是固定年龄。", birthDate)
+	}
+	return line
 }

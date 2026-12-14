@@ -10,7 +10,7 @@
 | §5 人、关系、隐私与受众 | `internal/littly/memory/recall.go`, `internal/littly/memory/projection.go`, `internal/littly/social` |
 | §7 活动调度、意图与成本 | `internal/littly/life/activity.go`, `internal/littly/life/decision.go`, `internal/littly/life/budget.go`, `internal/littly/life/loop.go` |
 | §8 主动性的两道闸门 | `internal/littly/life/gates.go` |
-| §9 PromptBuilder、时间与缓存 | `internal/littly/brain/prompt.go`, `internal/littly/brain/time_pulse.go` |
+| §9 PromptBuilder、时间与缓存 | `internal/littly/brain/prompt.go`, `internal/littly/brain/prompt_composer.go`, `internal/littly/brain/promptassets/`, `internal/littly/brain/time_pulse.go` |
 | §10 记忆本体与检索 | `internal/littly/memory/projection.go`, `internal/littly/memory/hybrid.go` |
 | §11 Goals、承诺与 NOW | `internal/littly/persona/state.go`, `internal/littly/persona/commitments.go`, `internal/littly/life/goals.go`, `internal/littly/server/runtime.go` |
 | §12 SELF、Dream 与 Growth | `internal/littly/life/dream.go`, `internal/littly/life/growth.go`, `internal/littly/persona/store.go`, `internal/littly/persona/identity_seed.go` |

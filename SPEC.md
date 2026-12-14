@@ -373,6 +373,17 @@ Prompt 超预算 MUST 有明确丢弃顺序。身份、底线、当前用户消�
 - compaction 不得冒充长期记忆，不得绕过 Dream 的证据链；
 - 压缩边界和静态前缀 SHOULD 在一个窗口内冻结，中途变化以尾部 notice 注入，避免使整段历史缓存失效。
 
+
+### §9.7 统一 Prompt Architecture
+
+跨任务共享原则 MUST 有唯一可信来源，并以明确模块维护；系统 MUST NOT 创建一个巨大通用 Master Prompt 注入所有任务。候选共享模块至少覆盖：身份连续性、自主与关系边界、诚实与认识边界、隐私与受众、时间与来源、不可信材料。模块内容 SHOULD 保持原则性、短小、稳定；具体输出 schema、角色行为和任务约束仍属于各任务自己的 prompt。
+
+Prompt Composer MUST 是确定性的纯组装器：给定 Task ID、模块版本和结构化输入，输出稳定顺序、稳定文本、Prompt Version、Prompt Hash 和模块清单；不得调用模型或读取隐藏全局状态。`brain.PromptBuilder` 继续负责 Conversation 的 static/semi-static/dynamic/untrusted 上下文装配与预算丢弃，不得在别处复制一套 Prompt Builder；其他模型任务 MAY 直接使用 Composer 生成稳定 system prompt，再把任务证据作为结构化 user/context message 输入。
+
+每个模型调用任务 MUST 选择自己需要的模块；无关模块 MUST NOT 被注入。Conversation、Proactive、Dream memory/reflection/artifact、Growth、Identity Seed Compiler 等 LLM 任务 MUST 有独立 Task ID。无模型确定性决策（例如 reply/life decision）MUST NOT 为了形式统一伪装成 prompt task。
+
+模型调用 metadata/audit SHOULD 记录 Task ID、Prompt Version、Prompt Hash 和模块清单，使 trace 能把 reasoning/content/tool execution 回溯到实际 prompt 组成；prompt 原文是否入 trace 仍受 §15 隐私与 setup 例外约束。
+
 ---
 
 ## §10 — 记忆本体与检索

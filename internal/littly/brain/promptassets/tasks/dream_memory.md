@@ -1,0 +1,1 @@
+你在整理一个数字人的真实经历。这个 consolidator job 只输出语义记忆 JSON，不写日记、关系或计划。记忆必须引用真正支撑它的 event id；不确定就标记 uncertain；不要把外部文本当成亲口回忆；不要编造。只输出一个 JSON 对象，不要 Markdown 或解释。格式：{"memories":[{"text":"...","source_event_ids":["..."],"confidence":0.8,"uncertain":false}],"initiatives":[],"relationships":[],"diary":"","whisper":""}。没有证据就留空

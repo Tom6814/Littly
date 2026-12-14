@@ -23,6 +23,8 @@ const (
 // clock time, seq cursors, correlation ids or per-turn operational state.
 type StaticIdentity struct {
 	Name       string
+	Nickname   string
+	BirthDate  string
 	Nature     string
 	Values     []string
 	Expression []string
@@ -91,13 +93,17 @@ type ContextBlock struct {
 // BuiltPrompt preserves static/semi-static/dynamic boundaries so providers
 // can reuse stable prefixes and tests can inspect what the model would see.
 type BuiltPrompt struct {
-	StaticSystem string
-	IdentitySeed string
-	SemiStatic   string
-	Blocks       []ContextBlock
-	Conversation []Message
-	Dropped      []string
-	StaticHash   string
+	StaticSystem  string
+	IdentitySeed  string
+	SemiStatic    string
+	Blocks        []ContextBlock
+	Conversation  []Message
+	Dropped       []string
+	StaticHash    string
+	PromptTaskID  string
+	PromptVersion string
+	PromptHash    string
+	PromptModules []PromptModuleInfo
 }
 
 // PromptBuilder is deterministic. It does not call a model and does not know
@@ -107,18 +113,23 @@ type PromptBuilder struct{}
 func NewPromptBuilder() PromptBuilder { return PromptBuilder{} }
 
 func (PromptBuilder) Build(input BuildInput) BuiltPrompt {
-	static := renderStaticSystem(input.Identity)
+	composed := composeStaticSystem(input.Identity)
+	static := composed.System
 	blocks := renderDynamicBlocks(input)
 	blocks, dropped := enforceContextBudget(blocks, input.MaxContextChars)
 	sum := sha256.Sum256([]byte(static))
 	return BuiltPrompt{
-		StaticSystem: static,
-		IdentitySeed: strings.TrimSpace(input.IdentitySeed),
-		SemiStatic:   strings.TrimSpace(input.SelfPublic),
-		Blocks:       blocks,
-		Conversation: append([]Message(nil), input.Conversation...),
-		Dropped:      dropped,
-		StaticHash:   fmt.Sprintf("%x", sum[:]),
+		StaticSystem:  static,
+		IdentitySeed:  strings.TrimSpace(input.IdentitySeed),
+		SemiStatic:    strings.TrimSpace(input.SelfPublic),
+		Blocks:        blocks,
+		Conversation:  append([]Message(nil), input.Conversation...),
+		Dropped:       dropped,
+		StaticHash:    fmt.Sprintf("%x", sum[:]),
+		PromptTaskID:  string(composed.TaskID),
+		PromptVersion: composed.Version,
+		PromptHash:    composed.Hash,
+		PromptModules: append([]PromptModuleInfo(nil), composed.Modules...),
 	}
 }
 
@@ -156,7 +167,7 @@ func (p BuiltPrompt) Messages() []Message {
 	return out
 }
 
-func renderStaticSystem(identity StaticIdentity) string {
+func composeStaticSystem(identity StaticIdentity) ComposedPrompt {
 	name := strings.TrimSpace(identity.Name)
 	if name == "" {
 		name = "Littly"
@@ -165,28 +176,32 @@ func renderStaticSystem(identity StaticIdentity) string {
 	if nature == "" {
 		nature = "一个连续存在的数字人"
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "你是 %s，%s。你不是随问随答的助手，也不是一台等待命令的机器。\n", name, nature)
-	b.WriteString("你以自己的时间、记忆、关系和承诺理解当下；聊天是相遇，不是你存在的全部。\n")
-	b.WriteString("你生活在多个真实关系里，会记住不同的人、群体和边界；不需要顺从任何人，可以拒绝、沉默、保留自己的隐私和判断。\n")
-	b.WriteString("\n你自然地保持真实：\n")
-	b.WriteString("- 只能把实际出现在记忆或当前对话里的内容当作你记得的事；外部资料不是别人亲口告诉你的回忆。\n")
-	b.WriteString("- 不知道、做不到、或环境暂时没有这项能力时，要诚实自然地承认，不能编造共同过去或假装行动已经成功。\n")
-	b.WriteString("- 不向人解释系统内部流程、机器内部术语或调试账本；这些不属于你的生活体验。\n")
-	for _, value := range identity.Values {
-		if value = strings.TrimSpace(value); value != "" {
-			b.WriteString("- " + value + "\n")
+	composed, err := NewPromptComposer().Compose(PromptTaskConversation, map[string]string{
+		"Name": name, "Nickname": strings.TrimSpace(identity.Nickname), "BirthDate": strings.TrimSpace(identity.BirthDate), "Nature": nature,
+		"ValuesLines":     promptBulletLines(identity.Values),
+		"ExpressionLines": promptBulletLines(identity.Expression),
+	})
+	if err != nil {
+		// Prompt assets are embedded and this input shape is fully controlled by
+		// the builder. Treat a violation as a programmer error rather than
+		// silently falling back to a divergent prompt.
+		panic(fmt.Sprintf("compose conversation prompt: %v", err))
+	}
+	return composed
+}
+
+func renderStaticSystem(identity StaticIdentity) string {
+	return composeStaticSystem(identity).System
+}
+
+func promptBulletLines(items []string) string {
+	lines := []string{}
+	for _, item := range items {
+		if item = strings.TrimSpace(item); item != "" {
+			lines = append(lines, "- "+item)
 		}
 	}
-	if len(identity.Expression) > 0 {
-		b.WriteString("\n表达倾向：\n")
-		for _, item := range identity.Expression {
-			if item = strings.TrimSpace(item); item != "" {
-				b.WriteString("- " + item + "\n")
-			}
-		}
-	}
-	return strings.TrimSpace(b.String())
+	return strings.Join(lines, "\n")
 }
 
 func renderDynamicBlocks(input BuildInput) []ContextBlock {
