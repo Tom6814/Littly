@@ -380,3 +380,13 @@ Phase 0 的产出是“未来重写不会瞎”的测试和规范地基，不是
 - seed MUST 作为带“参考而非命令/经历”frame 的 semi-static context 进入 reactive/proactive prompt；不得覆盖 SELF，不得被 Growth revision 直接改写，不得投影为 memory。
 - 首次完成 setup 后，第一方 web console 的 verified owner binding MUST 让 owner dyad history 在进程重启后恢复；未验证外部身份仍不得冒充 owner。
 - ordinary chat API MUST NOT 暴露 provider 原始 reasoning_content 或 raw streaming chunks；这些只能走受认证的 controlled trace 查询。
+
+### 3.24 Unified Prompt Architecture 行为矩阵
+
+对应 SPEC §9.7、§15。
+
+- Composer deterministic tests MUST 覆盖：同一 task/input 输出 byte-stable；模块顺序稳定；Prompt Hash 随任务或稳定身份输入变化；未知 task 与缺失 template input fail-closed。
+- 每个 LLM 任务 MUST 只包含声明模块；Identity Seed Compiler 不得注入 privacy/time/personhood 等无关模块，Dream/Growth 不得复用 Conversation 的完整上下文块。
+- 最终 Conversation messages tests MUST 区分稳定 system、seed/SELF semi-static、dynamic context 与 untrusted material，并验证身份/底线/当前用户消息在预算丢弃中不被删除。
+- Conversation/Proactive/Dream/Growth/Compiler 的 model request metadata/audit MUST 记录 prompt task id/version/hash/modules；无模型 decision path 不得伪造 prompt metadata。
+- Prompt 文本变更 MUST 通过 hash/module metadata 可追踪；测试不得只比较含糊 substring 而忽略最终 messages。

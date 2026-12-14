@@ -202,6 +202,13 @@ func (s *ConversationService) SetIdentitySeed(seed string) {
 	s.config.IdentitySeed = seed
 }
 
+// SetIdentity updates the structured stable identity surface used by prompt
+// construction. Values/expression remain configuration; profile facts such as
+// name and birthday are descriptive identity, not SELF or memory.
+func (s *ConversationService) SetIdentity(identity StaticIdentity) {
+	s.config.Identity = identity
+}
+
 func (s *ConversationService) HandleMessage(ctx context.Context, input IncomingMessage) (ConversationResult, error) {
 	input = s.normalizeIncoming(input)
 	if input.PersonID == "" || input.ConversationID == "" || input.ActorID == "" || strings.TrimSpace(input.Content) == "" {
@@ -417,7 +424,10 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 			Metadata: map[string]string{
 				"phase": "act", "correlation_id": turn.CorrelationID, "turn_id": turn.TurnID,
 				"round": strconv.Itoa(round), "context_version": contextVersion,
-				"prompt_static_hash": built.StaticHash, "memory_refs": strings.Join(memoryRefs, ","),
+				"prompt_static_hash": built.StaticHash, "prompt_task_id": built.PromptTaskID,
+				"prompt_version": built.PromptVersion, "prompt_hash": built.PromptHash,
+				"prompt_modules": strings.Join(PromptModuleIDs(built.PromptModules), ","),
+				"memory_refs":    strings.Join(memoryRefs, ","),
 			},
 		})
 		if err != nil {
@@ -710,6 +720,8 @@ func (s *ConversationService) recordPromptAudit(ctx context.Context, request sto
 		Content: "一次对话上下文已装配",
 		Payload: map[string]any{
 			"trace": "prompt_build", "turn_id": turn.TurnID, "static_hash": built.StaticHash,
+			"prompt_task_id": built.PromptTaskID, "prompt_version": built.PromptVersion,
+			"prompt_hash": built.PromptHash, "prompt_modules": PromptModuleIDs(built.PromptModules),
 			"block_kinds": blockKinds, "dropped_blocks": append([]string(nil), built.Dropped...),
 			"message_count": messageCount, "selected_tools": toolNames,
 			"max_context_chars": s.config.MaxContextChars,
