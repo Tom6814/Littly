@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ChevronDown, ChevronUp, Feather, History, Sprout } from 'lucide-vue-next'
 import { api, ApiError } from '@/api/client'
-import type { GrowthProposal, SelfRevision, SelfState } from '@/api/types'
+import type { GrowthProposal, IdentityProfile, IdentitySeedResponse, IdentitySeedItem, SelfRevision, SelfState } from '@/api/types'
 import { parsePublicSelf } from '@/composables/useSelfParser'
 import { authVersion, openEvidence, tokenDialogOpen } from '@/composables/useSession'
 import { formatOutcomeLabel, formatPrecisionTime, isZeroTime } from '@/composables/useTimeFormat'
@@ -14,22 +14,38 @@ const errorMsg = ref('')
 const selfState = ref<SelfState | null>(null)
 const proposals = ref<GrowthProposal[]>([])
 const revisions = ref<SelfRevision[]>([])
+const identityProfile = ref<IdentityProfile | null>(null)
+const identitySeed = ref<IdentitySeedResponse | null>(null)
 const showBase = ref(false)
 const showHistory = ref(false)
+const showProfileEdit = ref(false)
+const savingProfile = ref(false)
+const profileNotice = ref('')
+const profileError = ref('')
+const profileForm = ref({ name: '', nickname: '', birth_date: '' })
 
 async function load() {
   loading.value = true
   needsAuth.value = false
   errorMsg.value = ''
   try {
-    const [sRes, gRes, hRes] = await Promise.all([
+    const [sRes, gRes, hRes, pRes, seedRes] = await Promise.all([
       api.self(),
       api.growthProposals(),
       api.selfHistory(),
+      api.getIdentityProfile(),
+      api.getIdentitySeed(),
     ])
     selfState.value = sRes
     proposals.value = gRes
     revisions.value = hRes
+    identityProfile.value = pRes
+    identitySeed.value = seedRes
+    profileForm.value = {
+      name: pRes.name || 'Littly',
+      nickname: pRes.nickname || '',
+      birth_date: pRes.birth_date || '',
+    }
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
       needsAuth.value = true
@@ -38,6 +54,66 @@ async function load() {
     }
   } finally {
     loading.value = false
+  }
+}
+
+
+const seedSections = computed(() => {
+  const seed = identitySeed.value?.seed
+  if (!seed) return [] as { key: string; label: string; items: IdentitySeedItem[] }[]
+  return [
+    { key: 'identity', label: '身份核心', items: seed.identity || [] },
+    { key: 'background', label: '初始背景', items: seed.background || [] },
+    { key: 'personality_tendencies', label: '性格倾向', items: seed.personality_tendencies || [] },
+    { key: 'interests', label: '兴趣方向', items: seed.interests || [] },
+    { key: 'expression_style', label: '表达方式', items: seed.expression_style || [] },
+    { key: 'relationship_starting_point', label: '关系起点', items: seed.relationship_starting_point || [] },
+    { key: 'values_and_boundaries', label: '价值与边界', items: seed.values_and_boundaries || [] },
+  ].filter((section) => section.items.length > 0)
+})
+
+function seedSourceLabel(source?: string): string {
+  if (source === 'explicit') return '明确表达'
+  if (source === 'normalized') return '语义整理'
+  if (source === 'inferred') return '推断'
+  if (source === 'system') return '系统默认'
+  return '未标注'
+}
+
+function validOptionalBirthDate(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed) return true
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed)
+  if (!match) return false
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+  return date.getUTCFullYear() === Number(match[1]) && date.getUTCMonth() === Number(match[2]) - 1 && date.getUTCDate() === Number(match[3])
+}
+
+async function saveProfile() {
+  profileNotice.value = ''
+  profileError.value = ''
+  if (!profileForm.value.name.trim()) {
+    profileError.value = '名字不能为空。'
+    return
+  }
+  if (!validOptionalBirthDate(profileForm.value.birth_date)) {
+    profileError.value = '生日必须留空，或填写完整且真实存在的 YYYY-MM-DD 日期。'
+    return
+  }
+  savingProfile.value = true
+  try {
+    const saved = await api.saveIdentityProfile({
+      name: profileForm.value.name.trim(),
+      nickname: profileForm.value.nickname.trim(),
+      birth_date: profileForm.value.birth_date.trim(),
+    })
+    identityProfile.value = saved
+    profileNotice.value = '基本身份已更新；后续对话会立即使用新的名字、昵称或生日。'
+    showProfileEdit.value = false
+  } catch (err) {
+    profileError.value = err instanceof Error ? err.message : '保存基本身份失败'
+  } finally {
+    savingProfile.value = false
   }
 }
 
@@ -101,6 +177,73 @@ watch(authVersion, load)
           <p v-if="showBase" class="base-box prose">{{ selfState.immutable_base }}</p>
         </div>
       </section>
+
+      <div class="identity-grid">
+        <section class="m3-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="card-icon"><Feather :size="17" /></span>
+              <h2>基本身份事实</h2>
+            </div>
+            <button type="button" class="btn-text" @click="showProfileEdit = !showProfileEdit">
+              {{ showProfileEdit ? '收起编辑' : '编辑' }}
+            </button>
+          </div>
+          <p class="meta-line">
+            {{ identityProfile?.name || 'Littly' }}
+            <span v-if="identityProfile?.nickname"> · 亲近称呼 {{ identityProfile.nickname }}</span>
+            <span v-if="identityProfile?.birth_date"> · 生日 {{ identityProfile.birth_date }}</span>
+            <span v-else> · 生日未设定</span>
+          </p>
+          <p class="empty-note">这些是初始化时明确保存的结构化事实；它们不会被 Identity Seed 或 Growth 静默覆盖。</p>
+          <div v-if="profileNotice" class="notice-inline">{{ profileNotice }}</div>
+          <div v-if="profileError" class="error-banner">{{ profileError }}</div>
+          <form v-if="showProfileEdit" class="profile-edit" @submit.prevent="saveProfile">
+            <label>
+              <span>名字</span>
+              <input v-model="profileForm.name" class="field-input" required />
+            </label>
+            <label>
+              <span>昵称（可留空）</span>
+              <input v-model="profileForm.nickname" class="field-input" />
+            </label>
+            <label>
+              <span>生日（可留空，YYYY-MM-DD）</span>
+              <input v-model="profileForm.birth_date" class="field-input" placeholder="2003-11-02" />
+            </label>
+            <button type="submit" class="btn-primary" :disabled="savingProfile">
+              {{ savingProfile ? '保存中…' : '保存基本身份' }}
+            </button>
+          </form>
+        </section>
+
+        <section class="m3-card-tonal">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="card-icon"><Sprout :size="17" /></span>
+              <h2>已确认的身份种子</h2>
+            </div>
+          </div>
+          <p v-if="!identitySeed?.found || !identitySeed.seed" class="empty-note">
+            当前实例使用安全默认身份起点，没有额外确认过的身份种子。
+          </p>
+          <template v-else>
+            <p class="prose">{{ identitySeed.seed.summary }}</p>
+            <div class="seed-groups">
+              <div v-for="section in seedSections" :key="section.key" class="seed-group">
+                <h3>{{ section.label }}</h3>
+                <ul>
+                  <li v-for="(item, index) in section.items" :key="section.key + index">
+                    <span class="seed-source">{{ seedSourceLabel(item.source) }}</span>
+                    <span>{{ item.text }}</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+            <p class="meta-line">这里是初始化时你已经确认过的起点，不是后续 Growth 自动改写出的自我。</p>
+          </template>
+        </section>
+      </div>
 
       <div class="self-grid">
         <section class="m3-card">
@@ -207,6 +350,64 @@ watch(authVersion, load)
   border: 1px solid var(--md-outline-variant);
 }
 
+.identity-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 20px;
+  align-items: start;
+  margin-bottom: 20px;
+}
+
+.profile-edit {
+  margin-top: 14px;
+  display: grid;
+  gap: 12px;
+}
+
+.profile-edit label {
+  display: grid;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--md-on-surface-variant);
+}
+
+.seed-groups {
+  display: grid;
+  gap: 12px;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.seed-group {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--md-surface-lowest);
+  border: 1px solid var(--md-outline-variant);
+}
+
+.seed-group ul {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.seed-source {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-size: var(--text-xs);
+}
+
+.notice-inline {
+  margin-top: 10px;
+  color: var(--status-ok);
+  font-size: var(--text-sm);
+}
+
 .self-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.9fr);
@@ -267,3 +468,11 @@ watch(authVersion, load)
   }
 }
 </style>
+
+@media (max-width: 900px) {
+  .identity-grid,
+  .self-sections,
+  .self-grid {
+    grid-template-columns: 1fr;
+  }
+}

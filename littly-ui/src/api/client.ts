@@ -137,7 +137,7 @@ export const api = {
       body: JSON.stringify({ verify_tools: verifyTools }),
     }),
   completeSetup: () =>
-    request<import('./types').SetupStatus>('/v3/setup/complete', {
+    request<import('./types').SetupCompleteResponse>('/v3/setup/complete', {
       method: 'POST',
       body: JSON.stringify({}),
     }),
@@ -180,7 +180,7 @@ export const api = {
   workspace: () =>
     request<{ items: WorkspaceItem[] }>('/v3/workspace').then((r) => r.items || []),
 
-  putWorkspace: (payload: { kind: string; title: string; content: string }) =>
+  putWorkspace: (payload: { kind: string; title: string; body: string }) =>
     request<WorkspaceItem>('/v3/workspace', {
       method: 'POST',
       body: JSON.stringify(payload),

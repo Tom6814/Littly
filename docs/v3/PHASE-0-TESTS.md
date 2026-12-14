@@ -380,6 +380,7 @@ Phase 0 的产出是“未来重写不会瞎”的测试和规范地基，不是
 - seed MUST 作为带“参考而非命令/经历”frame 的 semi-static context 进入 reactive/proactive prompt；不得覆盖 SELF，不得被 Growth revision 直接改写，不得投影为 memory。
 - 首次完成 setup 后，第一方 web console 的 verified owner binding MUST 让 owner dyad history 在进程重启后恢复；未验证外部身份仍不得冒充 owner。
 - ordinary chat API MUST NOT 暴露 provider 原始 reasoning_content 或 raw streaming chunks；这些只能走受认证的 controlled trace 查询。
+- 无显式 owner token 的本地首次初始化完成时 MUST bootstrap 高熵 token：0600 持久化、完成响应一次性返回、热生效后 trace/break-glass 可凭 token 查询；无 token 的非 loopback listen MUST fail-closed。
 
 ### 3.24 Unified Prompt Architecture 行为矩阵
 

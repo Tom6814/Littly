@@ -39,7 +39,7 @@ function handleClear() {
 
         <form class="dialog-body" @submit.prevent="handleSubmit">
           <p class="meta-line">
-            当本地 V3 运行时启用了 <code>LITTLY_V3_OWNER_TOKEN</code> 时，访问日常接口、观测台推理链与 Break-Glass 需要此 Bearer 令牌。令牌仅保存在当前标签页的 sessionStorage 中。
+            访问日常接口、观测台推理链与 Break-Glass 需要 Owner Bearer 令牌。请粘贴初始化完成时一次性显示的凭证；如果你显式使用 <code>LITTLY_V3_OWNER_TOKEN</code> 启动，也可以填写该值。令牌仅保存在当前标签页的 sessionStorage 中。
           </p>
           <label class="field-label" for="owner-token-input">Owner Bearer Token</label>
           <input

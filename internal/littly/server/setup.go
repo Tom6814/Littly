@@ -937,14 +937,33 @@ func (a *API) handleSetupTest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rep)
 }
 
+type setupCompleteResponse struct {
+	SetupStatusResponse
+	OwnerToken string `json:"owner_token,omitempty"`
+}
+
 func (a *API) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	if a.setup == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "setup manager not configured"})
 		return
 	}
+	bootstrapToken := ""
+	if a.ownerTokenValue() == "" && a.ownerTokenStore != nil {
+		token, err := a.ownerTokenStore.Ensure()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "owner token bootstrap failed")
+			return
+		}
+		bootstrapToken = token
+	}
 	status, err := a.setup.Complete(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if bootstrapToken != "" {
+		a.setOwnerToken(bootstrapToken)
+		writeJSON(w, http.StatusOK, setupCompleteResponse{SetupStatusResponse: status, OwnerToken: bootstrapToken})
 		return
 	}
 	writeJSON(w, http.StatusOK, status)

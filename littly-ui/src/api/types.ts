@@ -80,8 +80,8 @@ export interface WorkspaceItem {
   id: string
   kind?: string
   title: string
-  content: string
-  source_event_id?: string
+  body: string
+  source_event_ids?: string[]
   updated_at?: string
 }
 
@@ -334,6 +334,10 @@ export interface SetupStatus {
 }
 
 
+
+export interface SetupCompleteResponse extends SetupStatus {
+  owner_token?: string
+}
 
 export interface IdentityProfile {
   instance_id?: string

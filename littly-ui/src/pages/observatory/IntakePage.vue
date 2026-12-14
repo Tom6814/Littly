@@ -37,6 +37,7 @@ async function submitKnowledge() {
       text: knowForm.value.text.trim(),
     })
     knowForm.value.title = ''
+    knowForm.value.document_id = ''
     knowForm.value.span = ''
     knowForm.value.text = ''
     notice.value = '外部知识条目已写入投影存储，可在「记叙与人」中检索。'
@@ -56,13 +57,16 @@ async function submitWorkspace() {
     await api.putWorkspace({
       kind: wsForm.value.kind,
       title: wsForm.value.title.trim(),
-      content: wsForm.value.content.trim(),
+      body: wsForm.value.content.trim(),
     })
     wsForm.value.title = ''
     wsForm.value.content = ''
     notice.value = '案头工作面条目已保存。'
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '保存案头笔记失败'
+    const raw = err instanceof Error ? err.message : ''
+    error.value = raw.includes('workspace item title and body are required')
+      ? '案头标题和正文都必须填写；请补充后再保存。'
+      : raw || '保存案头笔记失败'
   } finally {
     savingWs.value = false
   }
@@ -115,7 +119,6 @@ async function submitWorkspace() {
             <select v-model="wsForm.kind" class="field-select">
               <option value="note">笔记 (note)</option>
               <option value="draft">草稿 (draft)</option>
-              <option value="reference">参考 (reference)</option>
             </select>
             <input v-model="wsForm.title" class="field-input" placeholder="必填：标题" required />
           </div>
