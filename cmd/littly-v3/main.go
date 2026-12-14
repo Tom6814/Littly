@@ -6,6 +6,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -21,6 +22,18 @@ import (
 	"github.com/felinics/memoh/internal/littly/llm"
 	"github.com/felinics/memoh/internal/littly/server"
 )
+
+func isLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil || host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
 
 type stdoutChannel struct{}
 
@@ -46,6 +59,21 @@ func main() {
 	webhookSecret := flag.String("webhook-secret", os.Getenv("LITTLY_V3_WEBHOOK_SECRET"), "optional HMAC secret for outbound webhook delivery")
 	growthModelName := flag.String("growth-model", os.Getenv("LITTLY_GROWTH_MODEL"), "optional separate model for long-horizon Growth; empty uses the main Brain")
 	flag.Parse()
+
+	tokenStore := server.NewOwnerTokenStore(*dataDir)
+	resolvedOwnerToken := strings.TrimSpace(*ownerToken)
+	if resolvedOwnerToken == "" {
+		if savedToken, err := tokenStore.Load(); err == nil {
+			resolvedOwnerToken = savedToken
+		}
+	}
+	if *serve && resolvedOwnerToken == "" {
+		if !isLoopbackListenAddr(*addr) {
+			fmt.Fprintf(os.Stderr, "refusing to serve an unauthenticated API on non-loopback address %s; set -owner-token or LITTLY_V3_OWNER_TOKEN\n", *addr)
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stderr, "notice: owner token is not configured; first-run completion will generate one in the protected data directory")
+	}
 
 	format := envDefault("LITTLY_FORMAT", "openai")
 	baseURL := os.Getenv("LITTLY_BASE_URL")
@@ -122,7 +150,7 @@ func main() {
 			Stream:          streamMode,
 			TimeoutSeconds:  90,
 		})
-		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, *ownerToken).WithGrowthModel(growthModel).WithWebhookSecret(*webhookSecret).WithSetupManager(setupMgr).Handler()}
+		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, resolvedOwnerToken).WithGrowthModel(growthModel).WithWebhookSecret(*webhookSecret).WithSetupManager(setupMgr).WithOwnerTokenStore(tokenStore).Handler()}
 		signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		go func() {

@@ -19,6 +19,7 @@ import {
 import { api } from '@/api/client'
 import type { IdentityProfile, IdentitySeed, ProviderDescriptor, SetupStatus, SetupTestReport } from '@/api/types'
 import { markSetupCompleted } from '@/router'
+import { saveOwnerToken } from '@/composables/useSession'
 
 const router = useRouter()
 
@@ -30,6 +31,7 @@ const backendUnavailable = ref(false)
 const status = ref<SetupStatus | null>(null)
 const errorMsg = ref('')
 const noticeMsg = ref('')
+const issuedOwnerToken = ref('')
 
 // Main model form state (non-sensitive fields only; API key is never stored in browser storage)
 const format = ref('openai')
@@ -254,6 +256,10 @@ async function finishOnboarding() {
   try {
     const st = await api.completeSetup()
     applyStatus(st)
+    if (st.owner_token) {
+      issuedOwnerToken.value = st.owner_token
+      saveOwnerToken(st.owner_token)
+    }
     markSetupCompleted()
     step.value = 'ready'
   } catch (e) {
@@ -1001,6 +1007,13 @@ onMounted(loadStatus)
           <p class="page-subtitle">
             {{ profileName || 'Littly' }} 的本地存储、语言模型与基本身份已经准备好。她的记忆、关系与自我认知会随着真实相处自然生长；现在可以去和她打声招呼，或先看看她此刻的状态。
           </p>
+          <div v-if="issuedOwnerToken" class="owner-token-card">
+            <h2>已为此实例生成 Owner 访问凭证</h2>
+            <p class="prose">
+              它已自动用于当前浏览器标签页，并保存在实例数据目录的受保护文件中。观测台的推理链与 Break-glass 审计都需要它；如果要在其他浏览器使用，请现在复制保存。
+            </p>
+            <code class="owner-token-value">{{ issuedOwnerToken }}</code>
+          </div>
           <div class="action-row">
             <button type="button" class="btn-primary" @click="enterSpace('/talk')">
               <span>开始第一次交谈</span>
@@ -1253,6 +1266,31 @@ onMounted(loadStatus)
   font-size: var(--text-sm);
   color: var(--md-on-surface);
   cursor: pointer;
+}
+
+.owner-token-card {
+  margin: 22px 0;
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--md-outline-variant);
+  background-color: var(--md-surface-lowest);
+  text-align: left;
+  display: grid;
+  gap: 8px;
+}
+
+.owner-token-card h2 {
+  font-size: var(--text-lg);
+}
+
+.owner-token-value {
+  display: block;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background-color: var(--md-surface-low);
+  overflow-wrap: anywhere;
+  user-select: all;
+  font-size: var(--text-sm);
 }
 
 .action-row {

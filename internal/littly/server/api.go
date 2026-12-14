@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/felinics/memoh/internal/littly/acp"
@@ -33,12 +34,14 @@ import (
 var localIndexHTML string
 
 type API struct {
-	runtime       *Runtime
-	model         brain.ChatModel
-	growthModel   brain.ChatModel
-	ownerToken    string
-	webhookSecret string
-	setup         *SetupManager
+	runtime         *Runtime
+	model           brain.ChatModel
+	growthModel     brain.ChatModel
+	tokenMu         sync.RWMutex
+	ownerToken      string
+	ownerTokenStore *OwnerTokenStore
+	webhookSecret   string
+	setup           *SetupManager
 }
 
 func littlyUIDistDir() string {
@@ -61,10 +64,16 @@ func spaFileHandler(root string) http.HandlerFunc {
 		if cleaned != "/" {
 			candidate := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(cleaned, "/")))
 			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+				if strings.HasPrefix(cleaned, "/assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
 				fileServer.ServeHTTP(w, r)
 				return
 			}
 		}
+		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFile(w, r, filepath.Join(root, "index.html"))
 	}
 }
@@ -91,6 +100,23 @@ func (a *API) WithWebhookSecret(secret string) *API {
 func (a *API) WithSetupManager(mgr *SetupManager) *API {
 	a.setup = mgr
 	return a
+}
+
+func (a *API) WithOwnerTokenStore(store *OwnerTokenStore) *API {
+	a.ownerTokenStore = store
+	return a
+}
+
+func (a *API) ownerTokenValue() string {
+	a.tokenMu.RLock()
+	defer a.tokenMu.RUnlock()
+	return a.ownerToken
+}
+
+func (a *API) setOwnerToken(token string) {
+	a.tokenMu.Lock()
+	a.ownerToken = strings.TrimSpace(token)
+	a.tokenMu.Unlock()
 }
 
 func (a *API) Handler() http.Handler {
@@ -165,7 +191,7 @@ func (a *API) Handler() http.Handler {
 
 func (a *API) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if a.ownerToken != "" && r.Header.Get("Authorization") != "Bearer "+a.ownerToken {
+		if token := a.ownerTokenValue(); token != "" && r.Header.Get("Authorization") != "Bearer "+token {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -177,7 +203,8 @@ func (a *API) withAuth(next http.HandlerFunc) http.HandlerFunc {
 // runtime state. Unlike the development convenience of an unauthenticated
 // ownerless local API, they always require an explicitly configured token.
 func (a *API) traceAccessAllowed(r *http.Request) bool {
-	return a.ownerToken != "" && r.Header.Get("Authorization") == "Bearer "+a.ownerToken
+	token := a.ownerTokenValue()
+	return token != "" && r.Header.Get("Authorization") == "Bearer "+token
 }
 
 func (a *API) withTraceAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -897,7 +924,7 @@ type breakGlassAPIRequest struct {
 // requires owner-token configuration, records the privileged access before
 // disclosure, and returns only a bounded window of inner material.
 func (a *API) handleBreakGlass(w http.ResponseWriter, r *http.Request) {
-	if a.ownerToken == "" {
+	if a.ownerTokenValue() == "" {
 		writeError(w, http.StatusForbidden, "break-glass requires an owner token")
 		return
 	}
@@ -1361,6 +1388,7 @@ type workspaceAPIRequest struct {
 	Kind           string   `json:"kind"`
 	Title          string   `json:"title"`
 	Body           string   `json:"body"`
+	Content        string   `json:"content,omitempty"`
 	SourceEventIDs []string `json:"source_event_ids"`
 }
 
@@ -1369,6 +1397,9 @@ func (a *API) handlePutWorkspace(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
+	}
+	if strings.TrimSpace(input.Body) == "" {
+		input.Body = input.Content
 	}
 	now := a.runtime.Clock.Now()
 	if input.ID == "" {

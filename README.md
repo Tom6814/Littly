@@ -31,9 +31,10 @@ pnpm install --frozen-lockfile
 pnpm build
 cd ..
 
-# 2. 准备本地数据和 owner token
+# 2. 准备本地数据目录；owner token 可在首次初始化时自动生成
 mkdir -p "$HOME/.local/share/littly-v3"
 export LITTLY_V3_DATA="$HOME/.local/share/littly-v3"
+# 可选但推荐：显式使用自己保存的 token
 export LITTLY_V3_OWNER_TOKEN="$(openssl rand -hex 32)"
 
 # 3. 启动 V3 本地产品
@@ -44,7 +45,7 @@ go run ./cmd/littly-v3 -serve -addr 127.0.0.1:18080
 
 如果没有真实模型密钥，可以选择 `local` 离线开发模型完成界面和状态链路验证；它只用于开发，不代表真实人格质量。使用 DeepSeek/OpenAI 兼容服务时，在初始化界面填写 Base URL、模型名和 API Key；不要把密钥写入仓库或日志。
 
-Owner token 存放位置：终端环境变量只传给进程；浏览器凭证输入后保存在当前标签页的 `sessionStorage`。如果服务监听非 loopback 地址，必须配置强 owner token；不要把无认证实例暴露到局域网或公网。
+Owner token 存放位置：终端环境变量只传给进程；浏览器凭证输入后保存在当前标签页的 `sessionStorage`。如果启动时没有显式配置 token，本地首次初始化完成时会在实例数据目录生成 0600 `owner_token`、在 Ready 页一次性展示并立即启用。若服务监听非 loopback 地址，必须在启动前配置强 owner token；系统会拒绝以无认证状态监听局域网或公网地址。
 
 ## 常用配置
 

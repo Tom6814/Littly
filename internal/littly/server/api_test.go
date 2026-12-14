@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -935,5 +937,60 @@ func TestChatAPIDoesNotExposeControlledReasoningTracePayload(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "最终回答") {
 		t.Fatalf("final answer missing from chat response: %s", body)
+	}
+}
+
+func TestWorkspaceAPIAcceptsBodyAndLegacyContentField(t *testing.T) {
+	runtime := openGoldenRuntime(t, &brain.FakeChatModel{}, &captureChannel{})
+	server := httptest.NewServer(NewAPI(runtime, &brain.FakeChatModel{}, "").Handler())
+	defer server.Close()
+	for _, payload := range []string{
+		`{"kind":"note","title":"正文路径","body":"正文内容"}`,
+		`{"kind":"draft","title":"兼容路径","content":"兼容内容"}`,
+	} {
+		resp, err := http.Post(server.URL+"/v3/workspace", "application/json", bytes.NewBufferString(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("workspace post status=%d payload=%s", resp.StatusCode, payload)
+		}
+	}
+	items, err := runtime.Persona.WorkspaceItems(context.Background(), persona.WorkspaceQuery{InstanceID: "littly"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("workspace items wrong: %+v", items)
+	}
+}
+
+func TestSPACacheHeadersSeparateIndexAndHashedAssets(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte("index"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "assets", "index-hash.js"), []byte("asset"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(spaFileHandler(root))
+	defer server.Close()
+	for path, want := range map[string]string{
+		"/":                     "no-cache",
+		"/talk":                 "no-cache",
+		"/assets/index-hash.js": "public, max-age=31536000, immutable",
+	} {
+		resp, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if got := resp.Header.Get("Cache-Control"); got != want {
+			t.Fatalf("%s cache-control=%q want %q", path, got, want)
+		}
 	}
 }

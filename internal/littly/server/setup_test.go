@@ -198,3 +198,62 @@ func TestFreshEnvConfiguredInstallStillCompletesFirstRunSetup(t *testing.T) {
 		t.Fatal("fresh env-configured install skipped first-run initialization semantics")
 	}
 }
+
+func TestSetupCompletionBootstrapsOwnerTokenForControlledTraces(t *testing.T) {
+	dir := t.TempDir()
+	swap := NewSwappableModel(nil)
+	growthSwap := NewSwappableModel(nil)
+	rt, err := OpenRuntime(RuntimeConfig{DataDir: dir, InstanceID: "littly"}, swap, NewLocalChannel(kernel.RealClock{}), kernel.RealClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	mgr := NewSetupManager(dir, rt, swap, growthSwap, StoredModelConfig{Format: llm.FormatLocal, Model: "local-dev"})
+	tokenStore := NewOwnerTokenStore(dir)
+	handler := NewAPI(rt, swap, "").WithGrowthModel(growthSwap).WithSetupManager(mgr).WithOwnerTokenStore(tokenStore).Handler()
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/setup/config", bytes.NewBufferString(`{"main_model":{"format":"local","model":"local-dev"}}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save config: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/setup/test", bytes.NewBufferString(`{"verify_tools":false}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("test config: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/setup/complete", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("complete: %d %s", rec.Code, rec.Body.String())
+	}
+	var completion struct {
+		OwnerToken string `json:"owner_token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &completion); err != nil {
+		t.Fatal(err)
+	}
+	if len(completion.OwnerToken) != 64 {
+		t.Fatalf("owner token missing or malformed: %q", completion.OwnerToken)
+	}
+	info, err := os.Stat(filepath.Join(dir, "owner_token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("owner token permissions=%o", info.Mode().Perm())
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/v3/debug/reasoning/health", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("trace health without bearer status=%d", rec.Code)
+	}
+	req := httptest.NewRequest("GET", "/v3/debug/reasoning/health", nil)
+	req.Header.Set("Authorization", "Bearer "+completion.OwnerToken)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("trace health with bootstrap token status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

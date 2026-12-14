@@ -180,7 +180,7 @@ watch(authVersion, load)
                   <h3>{{ w.title || w.kind }}</h3>
                   <span class="meta-muted">{{ formatRelativeTime(w.updated_at) }}</span>
                 </div>
-                <p class="prose">{{ w.content }}</p>
+                <p class="prose">{{ w.body }}</p>
               </li>
             </ul>
           </section>

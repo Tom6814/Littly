@@ -31,7 +31,7 @@ async function loadList() {
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       needsAuth.value = true
-      error.value = '推理链属于受控诊断证据，必须在运行时配置 LITTLY_V3_OWNER_TOKEN 并在此填写 Bearer 令牌。'
+      error.value = '推理链属于受控诊断证据。请粘贴初始化完成时一次性显示的 Owner 凭证；如果你显式使用 LITTLY_V3_OWNER_TOKEN 启动，也可以填写该 Bearer 令牌。'
     } else {
       error.value = err instanceof Error ? err.message : '读取推理链列表失败'
     }
