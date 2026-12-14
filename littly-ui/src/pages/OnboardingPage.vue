@@ -290,6 +290,10 @@ function syncBirthDateValidity() {
   profileBirthDateBadInput.value = Boolean(profileBirthDateInput.value?.validity.badInput)
 }
 
+function queueBirthDateValiditySync() {
+  window.setTimeout(syncBirthDateValidity, 0)
+}
+
 const profileBirthDateHint = computed(() => {
   if (profileBirthDateBadInput.value) {
     return '生日填写不完整或不是真实存在的日期；请改正，或清空后留空。'
@@ -821,6 +825,8 @@ onMounted(loadStatus)
                   class="field-input"
                   @input="syncBirthDateValidity"
                   @change="syncBirthDateValidity"
+                  @keyup="queueBirthDateValiditySync"
+                  @blur="syncBirthDateValidity"
                 />
                 <span class="meta-muted">可以留空；填写时必须是完整日历日期。系统不会凭空替她猜生日，也不会把年龄固化为事实。</span>
                 <span v-if="profileBirthDateHint" class="meta-line status-text-warn">{{ profileBirthDateHint }}</span>
