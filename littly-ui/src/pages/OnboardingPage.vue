@@ -65,6 +65,8 @@ const testReport = ref<SetupTestReport | null>(null)
 const profileName = ref('Littly')
 const profileNickname = ref('')
 const profileBirthDate = ref('')
+const profileBirthDateInput = ref<HTMLInputElement | null>(null)
+const profileBirthDateBadInput = ref(false)
 const savingProfile = ref(false)
 
 // Optional first-run identity seed. The raw description stays transient in the
@@ -284,7 +286,14 @@ function validCalendarDate(value: string): boolean {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
+function syncBirthDateValidity() {
+  profileBirthDateBadInput.value = Boolean(profileBirthDateInput.value?.validity.badInput)
+}
+
 const profileBirthDateHint = computed(() => {
+  if (profileBirthDateBadInput.value) {
+    return '生日填写不完整或不是真实存在的日期；请改正，或清空后留空。'
+  }
   const value = profileBirthDate.value.trim()
   if (!value) return ''
   if (validCalendarDate(value)) return ''
@@ -337,7 +346,10 @@ async function parseIdentityDescription() {
     step.value = 'review'
     noticeMsg.value = '已经把描述整理为结构化草稿。请逐项确认，尤其是推断项。'
   } catch (e) {
-    errorMsg.value = e instanceof Error ? e.message : '身份描述整理失败'
+    const raw = e instanceof Error ? e.message : ''
+    errorMsg.value = raw.includes('identity seed compiler output is not strict JSON')
+      ? '模型这次没有返回可确认的结构化身份草稿。你可以重试一次，或跳过身份设想、使用安全默认起点。'
+      : raw || '身份描述整理失败'
   } finally {
     parsingIdentity.value = false
   }
@@ -802,7 +814,14 @@ onMounted(loadStatus)
               </label>
               <label class="field-group field-full">
                 <span class="field-label">生日（可选）</span>
-                <input v-model="profileBirthDate" type="date" class="field-input" />
+                <input
+                  ref="profileBirthDateInput"
+                  v-model="profileBirthDate"
+                  type="date"
+                  class="field-input"
+                  @input="syncBirthDateValidity"
+                  @change="syncBirthDateValidity"
+                />
                 <span class="meta-muted">可以留空；填写时必须是完整日历日期。系统不会凭空替她猜生日，也不会把年龄固化为事实。</span>
                 <span v-if="profileBirthDateHint" class="meta-line status-text-warn">{{ profileBirthDateHint }}</span>
               </label>
