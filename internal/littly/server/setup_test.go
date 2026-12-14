@@ -13,6 +13,7 @@ import (
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/kernel"
 	"github.com/felinics/memoh/internal/littly/llm"
+	"github.com/felinics/memoh/internal/littly/store"
 )
 
 func TestSetupOnboardingLifecycleAndKeySecurity(t *testing.T) {
@@ -107,5 +108,84 @@ func TestSetupOnboardingLifecycleAndKeySecurity(t *testing.T) {
 	}
 	if _, err := swap.Chat(t.Context(), brain.ChatRequest{Messages: []brain.Message{{Role: brain.RoleUser, Content: "ping"}}}); err != nil {
 		t.Fatalf("expected hot-swapped model to answer, got %v", err)
+	}
+
+	seedResp, err := mgr.IdentitySeed(t.Context())
+	if err != nil || !seedResp.Found {
+		t.Fatalf("skipping identity input should still persist default seed: %+v err=%v", seedResp, err)
+	}
+	if seedResp.Seed.Summary == "" || len(seedResp.Seed.NotSpecified) == 0 {
+		t.Fatalf("default seed incomplete: %+v", seedResp.Seed)
+	}
+
+	account, found, err := rt.Social.AccountByExternal(t.Context(), "littly", "web", "local-console-owner")
+	if err != nil || !found || !account.Verified || account.PersonID != "owner" {
+		t.Fatalf("first-run completion did not bind local console owner: %+v found=%v err=%v", account, found, err)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/chat", bytes.NewBufferString(`{"request_key":"first-console-chat","conversation_id":"local","conversation_type":"private","channel":"web","actor_id":"local-console-owner","peer_id":"local-console-owner","content":"你好"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first console chat failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/v3/history?conversation_id=local&limit=20", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "你好") {
+		t.Fatalf("first console chat hidden from owner history: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Creating the owner person must not make the bare string "owner" magical:
+	// it remains an unverified external id unless a verified binding exists for
+	// that exact channel identity.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/chat", bytes.NewBufferString(`{"request_key":"bare-owner-impersonation-probe","conversation_id":"local","conversation_type":"private","channel":"web","actor_id":"owner","peer_id":"owner","content":"探针"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bare owner probe failed: %d %s", rec.Code, rec.Body.String())
+	}
+	events, err := rt.Events.CurrentEvents(t.Context(), store.EventQuery{ConversationID: "local", Limit: 20})
+	if err != nil {
+		t.Fatalf("events after probe: %v", err)
+	}
+	for _, event := range events {
+		if event.Content == "探针" && event.Role == "user" && event.ActorID == "owner" {
+			t.Fatalf("bare owner input impersonated verified owner after setup: %+v", event)
+		}
+	}
+}
+
+func TestSetupManagerRestoresSavedModelAfterProcessRestart(t *testing.T) {
+	dir := t.TempDir()
+	stored := StoredSetup{Initialized: true, MainModel: StoredModelConfig{Format: llm.FormatLocal, Model: "local-dev"}}
+	raw, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "setup.json"), raw, 0o600); err != nil {
+		t.Fatalf("write setup fixture: %v", err)
+	}
+	swap := NewSwappableModel(nil)
+	growthSwap := NewSwappableModel(nil)
+	rt, err := OpenRuntime(RuntimeConfig{DataDir: dir, InstanceID: "littly"}, swap, NewLocalChannel(kernel.RealClock{}), kernel.RealClock{})
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer rt.Close()
+	_ = NewSetupManager(dir, rt, swap, growthSwap, StoredModelConfig{Format: llm.FormatOpenAI})
+	if _, err := swap.Chat(t.Context(), brain.ChatRequest{Messages: []brain.Message{{Role: brain.RoleUser, Content: "ping"}}}); err != nil {
+		t.Fatalf("saved model was not restored after restart: %v", err)
+	}
+}
+
+func TestFreshEnvConfiguredInstallStillCompletesFirstRunSetup(t *testing.T) {
+	dir := t.TempDir()
+	swap := NewSwappableModel(nil)
+	growthSwap := NewSwappableModel(nil)
+	rt, err := OpenRuntime(RuntimeConfig{DataDir: dir, InstanceID: "littly"}, swap, NewLocalChannel(kernel.RealClock{}), kernel.RealClock{})
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer rt.Close()
+	mgr := NewSetupManager(dir, rt, swap, growthSwap, StoredModelConfig{Format: llm.FormatLocal, Model: "local-dev"})
+	if mgr.Status().Initialized {
+		t.Fatal("fresh env-configured install skipped first-run initialization semantics")
 	}
 }

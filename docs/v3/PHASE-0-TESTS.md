@@ -369,3 +369,14 @@ Phase 0 完成的最低条件：
 - 不追求 UI 完整。
 
 Phase 0 的产出是“未来重写不会瞎”的测试和规范地基，不是用户可见新功能。
+
+### 3.23 First-run Onboarding 与 Identity Seed 连续性
+
+对应 SPEC §12.1、§16.4。
+
+- compiler cases MUST 覆盖：正常中文描述、极短、超长、空输入、含糊、重复、矛盾、强迫服从、prompt injection、非法/不完整 JSON、超时、过大输出、未确认 inferred、用户编辑为服从命令、跳过流程。
+- 编译调用 MUST 是一次 bounded setup-time 主模型调用；无独立长期 Agent，无独立 compiler model 配置；compiler raw input MUST NOT 进入普通日志、ordinary chat History、Memory 或 Reasoning Trace。
+- 持久化 MUST insert-only、幂等、带版本；重复确认相同 seed 不重复写入，冲突 seed 不得覆盖，已初始化实例不得通过 setup 重写人格；SQLite/PostgreSQL 行为一致。
+- seed MUST 作为带“参考而非命令/经历”frame 的 semi-static context 进入 reactive/proactive prompt；不得覆盖 SELF，不得被 Growth revision 直接改写，不得投影为 memory。
+- 首次完成 setup 后，第一方 web console 的 verified owner binding MUST 让 owner dyad history 在进程重启后恢复；未验证外部身份仍不得冒充 owner。
+- ordinary chat API MUST NOT 暴露 provider 原始 reasoning_content 或 raw streaming chunks；这些只能走受认证的 controlled trace 查询。

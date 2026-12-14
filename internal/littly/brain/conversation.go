@@ -92,6 +92,7 @@ type IncomingMessage struct {
 type ConversationConfig struct {
 	InstanceID      string
 	Identity        StaticIdentity
+	IdentitySeed    string
 	SelfPublic      string
 	NowState        string
 	MaxContextChars int
@@ -103,12 +104,12 @@ type ConversationConfig struct {
 // ConversationResult is the externally useful result of one fast-path turn.
 // It intentionally exposes the generated and delivery state separately.
 type ConversationResult struct {
-	Turn             store.ConversationTurn
-	AssistantEvent   store.SourceEvent
-	Response         ChatResponse
-	ToolCalls        []tools.Result
-	Duplicate        bool
-	PromptStaticHash string
+	Turn             store.ConversationTurn `json:"turn"`
+	AssistantEvent   store.SourceEvent      `json:"assistant_event"`
+	Response         ChatResponse           `json:"response"`
+	ToolCalls        []tools.Result         `json:"tool_calls,omitempty"`
+	Duplicate        bool                   `json:"duplicate"`
+	PromptStaticHash string                 `json:"prompt_static_hash,omitempty"`
 }
 
 // ConversationService owns the user-facing fast path. It records facts first,
@@ -192,6 +193,13 @@ func (s *ConversationService) SetReasoningHydrator(hydrator ReasoningHydrator) {
 // validated self revision. It never edits the immutable static identity.
 func (s *ConversationService) SetSelfPublic(selfPublic string) {
 	s.config.SelfPublic = selfPublic
+}
+
+// SetIdentitySeed updates the owner-confirmed initial identity conception.
+// It is semi-static descriptive context, distinct from both immutable core
+// identity and evolving SELF.
+func (s *ConversationService) SetIdentitySeed(seed string) {
+	s.config.IdentitySeed = seed
 }
 
 func (s *ConversationService) HandleMessage(ctx context.Context, input IncomingMessage) (ConversationResult, error) {
@@ -372,6 +380,7 @@ func (s *ConversationService) generate(ctx context.Context, request store.Source
 	}
 	built := s.prompts.Build(BuildInput{
 		Identity:        s.config.Identity,
+		IdentitySeed:    s.config.IdentitySeed,
 		SelfPublic:      s.config.SelfPublic,
 		NowState:        s.config.NowState,
 		TimePulse:       TimePulse(prior, request.OccurredAt),

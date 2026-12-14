@@ -142,6 +142,18 @@ export const api = {
       body: JSON.stringify({}),
     }),
 
+  parseIdentitySeed: (description: string) =>
+    request<{ seed: import('./types').IdentitySeed }>('/v3/setup/identity-seed/parse', {
+      method: 'POST',
+      body: JSON.stringify({ description }),
+    }).then((r) => r.seed),
+  confirmIdentitySeed: (seed: import('./types').IdentitySeed) =>
+    request<import('./types').IdentitySeedResponse>('/v3/setup/identity-seed/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ seed }),
+    }),
+  getIdentitySeed: () => request<import('./types').IdentitySeedResponse>('/v3/setup/identity-seed'),
+
   now: () => request<NowState>('/v3/now'),
   status: () => request<RuntimeStatus>('/v3/status'),
   budget: () => request<BudgetSnapshot>('/v3/budget'),
@@ -175,6 +187,8 @@ export const api = {
   chat: (payload: {
     request_key: string
     conversation_id: string
+    conversation_type?: string
+    channel?: string
     actor_id: string
     peer_id: string
     content: string

@@ -17,12 +17,12 @@ import {
   XCircle,
 } from 'lucide-vue-next'
 import { api } from '@/api/client'
-import type { ProviderDescriptor, SetupStatus, SetupTestReport } from '@/api/types'
+import type { IdentitySeed, ProviderDescriptor, SetupStatus, SetupTestReport } from '@/api/types'
 import { markSetupCompleted } from '@/router'
 
 const router = useRouter()
 
-type Step = 'welcome' | 'model' | 'verify' | 'ready'
+type Step = 'welcome' | 'model' | 'verify' | 'identity' | 'review' | 'ready'
 const step = ref<Step>('welcome')
 
 const loading = ref(true)
@@ -60,6 +60,13 @@ const completing = ref(false)
 const verifyTools = ref(false)
 const testReport = ref<SetupTestReport | null>(null)
 
+// Optional first-run identity seed. The raw description stays transient in the
+// page; only the reviewed structured seed is submitted for persistence.
+const identityRaw = ref('')
+const seedDraft = ref<IdentitySeed | null>(null)
+const parsingIdentity = ref(false)
+const confirmingSeed = ref(false)
+
 const providers = computed<ProviderDescriptor[]>(() => status.value?.providers || [])
 const selectedProvider = computed(() =>
   providers.value.find((p) => p.format === format.value) || providers.value[0] || null,
@@ -69,8 +76,37 @@ const stepList: Array<{ id: Step; label: string }> = [
   { id: 'welcome', label: '初见' },
   { id: 'model', label: '模型连接' },
   { id: 'verify', label: '验证与环境' },
+  { id: 'identity', label: '初始身份' },
+  { id: 'review', label: '确认种子' },
   { id: 'ready', label: '进入空间' },
 ]
+
+type SeedSectionKey =
+  | 'identity'
+  | 'background'
+  | 'personality_tendencies'
+  | 'interests'
+  | 'expression_style'
+  | 'relationship_starting_point'
+  | 'values_and_boundaries'
+
+const seedSectionMeta: Array<{ key: SeedSectionKey; title: string }> = [
+  { key: 'identity', title: '最初的身份' },
+  { key: 'background', title: '背景与起点' },
+  { key: 'personality_tendencies', title: '性格倾向' },
+  { key: 'interests', title: '兴趣与偏好' },
+  { key: 'expression_style', title: '表达风格' },
+  { key: 'relationship_starting_point', title: '关系起点' },
+  { key: 'values_and_boundaries', title: '价值观与边界' },
+]
+
+const seedSections = computed(() => {
+  if (!seedDraft.value) return []
+  return seedSectionMeta.map((section) => ({
+    ...section,
+    items: seedDraft.value?.[section.key] || [],
+  }))
+})
 
 function applyStatus(st: SetupStatus) {
   status.value = st
@@ -208,6 +244,77 @@ async function finishOnboarding() {
   }
 }
 
+function canOpenStep(target: Step): boolean {
+  if (target === 'ready') return Boolean(status.value?.initialized)
+  if (target === 'identity') return Boolean(status.value?.can_complete)
+  if (target === 'review') return Boolean(status.value?.can_complete && seedDraft.value)
+  return true
+}
+
+function continueToIdentity() {
+  if (!status.value?.can_complete) {
+    errorMsg.value = '请先完成模型连接验证，再进入初始身份设定。'
+    return
+  }
+  errorMsg.value = ''
+  step.value = 'identity'
+}
+
+async function parseIdentityDescription() {
+  if (parsingIdentity.value) return
+  errorMsg.value = ''
+  noticeMsg.value = ''
+  if (!identityRaw.value.trim()) {
+    errorMsg.value = '请先写一段初始身份描述；如果不想设定，可以直接跳过。'
+    return
+  }
+  parsingIdentity.value = true
+  try {
+    const seed = await api.parseIdentitySeed(identityRaw.value.trim())
+    seedDraft.value = seed
+    step.value = 'review'
+    noticeMsg.value = '已经把描述整理为结构化草稿。请逐项确认，尤其是推断项。'
+  } catch (e) {
+    errorMsg.value = e instanceof Error ? e.message : '身份描述整理失败'
+  } finally {
+    parsingIdentity.value = false
+  }
+}
+
+function removeSeedItem(sectionKey: SeedSectionKey, index: number) {
+  seedDraft.value?.[sectionKey]?.splice(index, 1)
+}
+
+function confirmedSeedPayload(): IdentitySeed {
+  const clone = JSON.parse(JSON.stringify(seedDraft.value)) as IdentitySeed
+  for (const section of seedSectionMeta) {
+    clone[section.key] = (clone[section.key] || []).filter((item) => item.source !== 'inferred' || item.confirmed)
+  }
+  clone.version = 1
+  return clone
+}
+
+async function confirmIdentitySeed() {
+  if (confirmingSeed.value || !seedDraft.value) return
+  confirmingSeed.value = true
+  errorMsg.value = ''
+  noticeMsg.value = ''
+  try {
+    await api.confirmIdentitySeed(confirmedSeedPayload())
+    noticeMsg.value = '初始身份种子已确认保存。它会成为理解自己的参考，而不是行为命令。'
+    await finishOnboarding()
+  } catch (e) {
+    errorMsg.value = e instanceof Error ? e.message : '确认初始身份种子失败'
+  } finally {
+    confirmingSeed.value = false
+  }
+}
+
+async function skipIdentitySeed() {
+  seedDraft.value = null
+  await finishOnboarding()
+}
+
 function enterSpace(target: '/' | '/talk') {
   markSetupCompleted()
   router.push(target)
@@ -238,7 +345,8 @@ onMounted(loadStatus)
             type="button"
             class="step-pill"
             :class="{ 'is-active': step === s.id }"
-            @click="s.id !== 'ready' || status?.initialized ? (step = s.id) : null"
+            :disabled="!canOpenStep(s.id)"
+            @click="canOpenStep(s.id) ? (step = s.id) : null"
           >
             <span class="step-idx">{{ idx + 1 }}</span>
             <span>{{ s.label }}</span>
@@ -276,7 +384,7 @@ onMounted(loadStatus)
             <div>
               <h1>为 Littly 准备好她的生活空间</h1>
               <p class="page-subtitle">
-                Littly 是一个持续存在的数字生命，拥有自己的日常节律、记忆与关系。在开始第一次交流之前，只需要完成两件基础环境准备：连接语言模型，并确认本地运行环境正常。
+                Littly 是一个持续存在的数字生命，拥有自己的日常节律、记忆与关系。在开始第一次交流之前，需要连接并验证语言模型；随后你可以选择为她留下一段初始身份设想，也可以直接使用安全的默认起点。
               </p>
 
               <div class="welcome-steps">
@@ -290,7 +398,7 @@ onMounted(loadStatus)
                 </div>
                 <div class="m3-card-tonal mini-step">
                   <h3>3. 进入生活空间</h3>
-                  <p class="meta-line">初始化只配置运行环境，不会预设她的价值观或替她撰写人格。</p>
+                  <p class="meta-line">初始化会先确认运行环境；你也可以写一段初始身份设想，经你确认后作为她理解自己的起点。</p>
                 </div>
               </div>
 
@@ -597,17 +705,147 @@ onMounted(loadStatus)
             <button
               type="button"
               class="btn-primary"
-              :disabled="!status?.can_complete || completing"
-              @click="finishOnboarding"
+              :disabled="!status?.can_complete"
+              @click="continueToIdentity"
             >
-              <Loader2 v-if="completing" :size="15" class="spin" />
-              <span>{{ status?.can_complete ? '完成初始化并进入空间' : '请先通过必需项连接验证' }}</span>
-              <ArrowRight v-if="!completing" :size="15" />
+              <span>{{ status?.can_complete ? '继续设定初始身份' : '请先通过必需项连接验证' }}</span>
+              <ArrowRight :size="15" />
             </button>
           </div>
         </section>
 
-        <!-- Step 4: Natural Handover -->
+
+        <!-- Step 4: Optional Initial Identity -->
+        <section v-if="step === 'identity'" class="setup-stack">
+          <div class="m3-card">
+            <div class="card-header">
+              <div>
+                <h2>初始身份设想（可选）</h2>
+                <p class="meta-line">
+                  你可以先写一段自由描述。模型会把它整理成结构化草稿；只有你逐项确认后的内容才会保存。它不是她必须执行的命令，也不是共同经历或记忆。
+                </p>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="identity-description">自由描述</label>
+              <textarea
+                id="identity-description"
+                v-model="identityRaw"
+                class="field-textarea identity-textarea"
+                maxlength="12000"
+                placeholder="例如：我希望她是一个安静、好奇、喜欢海的人。说话自然一点，不要像客服。我们可以像朋友一样慢慢熟悉。"
+              ></textarea>
+              <p class="meta-line">
+                {{ identityRaw.length }}/12000 字。原始描述只用于本次整理；保存的是确认后的结构化身份种子。
+              </p>
+            </div>
+
+            <div class="action-row">
+              <button type="button" class="btn-secondary" @click="step = 'verify'">
+                <ArrowLeft :size="15" />
+                返回验证
+              </button>
+              <button
+                type="button"
+                class="btn-primary"
+                :disabled="parsingIdentity || completing"
+                @click="parseIdentityDescription"
+              >
+                <Loader2 v-if="parsingIdentity" :size="15" class="spin" />
+                <Sparkles v-else :size="15" />
+                <span>{{ parsingIdentity ? '正在整理描述…' : '整理并检查身份种子' }}</span>
+              </button>
+              <button type="button" class="btn-secondary" :disabled="completing" @click="skipIdentitySeed">
+                <Loader2 v-if="completing" :size="15" class="spin" />
+                跳过，使用安全默认起点
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Step 5: Review & Confirm Identity Seed -->
+        <section v-if="step === 'review'" class="setup-stack">
+          <div class="m3-card">
+            <div class="card-header">
+              <div>
+                <h2>确认初始身份种子</h2>
+                <p class="meta-line">
+                  请检查每一类描述。推断项只有被你明确接受后才会进入最终种子；不想要的内容可以直接删除。保存后不能通过 Setup 静默覆盖。
+                </p>
+              </div>
+              <button type="button" class="btn-secondary" @click="step = 'identity'">
+                修改原始描述
+              </button>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="identity-summary">整体概要</label>
+              <textarea id="identity-summary" v-model="seedDraft!.summary" class="field-textarea seed-summary"></textarea>
+            </div>
+
+            <div class="seed-sections">
+              <section v-for="section in seedSections" :key="section.key" class="seed-section">
+                <div class="seed-section-header">
+                  <h3>{{ section.title }}</h3>
+                  <span class="meta-muted">{{ section.items.length }} 项</span>
+                </div>
+                <p v-if="section.items.length === 0" class="meta-line">这一类没有足够明确的信息，保持为空。</p>
+                <article v-for="(item, index) in section.items" :key="section.key + '-' + index" class="seed-item">
+                  <div class="seed-item-head">
+                    <span class="seed-source" :class="'source-' + item.source">
+                      {{ item.source === 'explicit' ? '明确表达' : item.source === 'normalized' ? '语义整理' : item.source === 'inferred' ? '推断' : '默认' }}
+                    </span>
+                    <button type="button" class="seed-remove" @click="removeSeedItem(section.key, index)">删除</button>
+                  </div>
+                  <textarea v-model="item.text" class="field-textarea seed-item-input"></textarea>
+                  <p v-if="item.evidence" class="meta-line">依据：{{ item.evidence }}</p>
+                  <label v-if="item.source === 'inferred'" class="toggle-row inferred-accept">
+                    <input v-model="item.confirmed" type="checkbox" />
+                    <span>我接受这个推断进入初始身份种子</span>
+                  </label>
+                </article>
+              </section>
+            </div>
+
+            <div v-if="seedDraft?.ambiguities?.length || seedDraft?.conflicts?.length || seedDraft?.not_specified?.length" class="seed-notes">
+              <div v-if="seedDraft?.ambiguities?.length">
+                <h3>仍然含糊</h3>
+                <ul><li v-for="item in seedDraft.ambiguities" :key="'amb-' + item">{{ item }}</li></ul>
+              </div>
+              <div v-if="seedDraft?.conflicts?.length">
+                <h3>可能的矛盾</h3>
+                <ul><li v-for="item in seedDraft.conflicts" :key="'conf-' + item">{{ item }}</li></ul>
+              </div>
+              <div v-if="seedDraft?.not_specified?.length">
+                <h3>尚未设定</h3>
+                <ul><li v-for="item in seedDraft.not_specified" :key="'ns-' + item">{{ item }}</li></ul>
+              </div>
+            </div>
+
+            <div class="action-row">
+              <button type="button" class="btn-secondary" @click="step = 'identity'">
+                <ArrowLeft :size="15" />
+                返回修改
+              </button>
+              <button
+                type="button"
+                class="btn-primary"
+                :disabled="confirmingSeed || completing"
+                @click="confirmIdentitySeed"
+              >
+                <Loader2 v-if="confirmingSeed || completing" :size="15" class="spin" />
+                <span>{{ confirmingSeed || completing ? '正在保存并完成初始化…' : '确认身份种子并完成初始化' }}</span>
+                <ArrowRight v-if="!confirmingSeed && !completing" :size="15" />
+              </button>
+              <button type="button" class="btn-secondary" :disabled="completing" @click="skipIdentitySeed">
+                放弃草稿，使用默认起点
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Step 6: Natural Handover -->
         <section v-if="step === 'ready'" class="m3-card-hero handover-card">
           <div class="handover-icon">
             <Sparkles :size="24" />
@@ -925,6 +1163,106 @@ onMounted(loadStatus)
   display: grid;
   gap: 14px;
   justify-items: start;
+}
+
+
+.identity-textarea {
+  min-height: 180px;
+}
+
+.seed-summary {
+  min-height: 72px;
+}
+
+.seed-sections {
+  margin-top: 22px;
+  display: grid;
+  gap: 18px;
+}
+
+.seed-section {
+  padding: 16px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--radius-md);
+  background-color: var(--md-surface-low);
+  display: grid;
+  gap: 12px;
+}
+
+.seed-section-header,
+.seed-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.seed-item {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background-color: var(--md-surface-lowest);
+  border: 1px solid var(--md-outline-variant);
+  display: grid;
+  gap: 8px;
+}
+
+.seed-item-input {
+  min-height: 58px;
+}
+
+.seed-source {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background-color: var(--md-surface-container);
+  color: var(--md-on-surface-variant);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.seed-source.source-inferred {
+  background-color: var(--md-tertiary-container);
+  color: var(--md-on-tertiary-container);
+}
+
+.seed-source.source-explicit {
+  background-color: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.seed-remove {
+  border: 0;
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+}
+
+.seed-remove:hover {
+  color: var(--status-err);
+  background-color: var(--status-err-bg);
+}
+
+.inferred-accept {
+  font-weight: 600;
+}
+
+.seed-notes {
+  margin-top: 20px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background-color: var(--md-surface-low);
+  display: grid;
+  gap: 14px;
+}
+
+.seed-notes ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  color: var(--md-on-surface-variant);
 }
 
 .spin {

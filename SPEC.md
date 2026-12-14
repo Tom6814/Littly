@@ -325,7 +325,7 @@ SILENT 必须是默认且常见结果。系统 MUST 能解释未打扰原因，�
 PromptBuilder MUST 明确区分：
 
 - static prefix：身份、底线、稳定人格、工具协议；
-- semi-static：SELF public-safe addendum、技能目录；
+- semi-static：经确认的 Initial Identity Seed、SELF public-safe addendum、技能目录；
 - dynamic context：NOW、关系状态、recall、当前对话、time pulse；
 - untrusted external data：网页、MCP 返回、外部文件内容。
 
@@ -450,6 +450,8 @@ NOW MUST 由结构化状态或专用 `update_now` 工具安全渲染；模型 MU
 SELF MUST 分为 immutable base、public-safe addendum、private/internal self。Public/private 是可见范围；stable/recent/contextual 是内容性质，二者 MUST NOT 混成同一个维度。Growth MUST NOT 修改 immutable base。public-safe addendum SHOULD 用 Markdown 语义组织为：稳定自我理解、近期倾向、关系中的不同表现；这 MUST NOT 演化成新的心理特质数据库。注入对话时，public-safe addendum MUST 被经验编译器明确表述为“她此刻对自己的理解”，不得裸奔成逐条必须执行的行为指令；习惯、口癖和近期倾向是描述性、可变化、可重新出现的表现，而不是 obedience rules。
 
 所有 SELF 修改 MUST 有版本、diff、证据、生成时间和回滚路径。自动修改 MUST 是指明 section/operation/reason 的局部 patch，MUST NOT 每周生成并覆盖整份 public self。自动 patch MUST 支持正的 BaseVersion/乐观并发冲突检测；BaseVersion 必须等于当前 SELF 版本，缺失或旧版 proposal（包括历史 BaseVersion=0）MUST 被拒绝并重新生成，不得绕过版本检查。若基础文本已被后续版本改变，不得盲目覆盖。Markdown patch SHOULD 尽量从原 section 行直接拼接，保留未修改区域的缩进、嵌套列表、空行和代码块；重复 section、结构化标题注入和把全部 SELF 删除 MUST 被拒绝。SELF 版本、历史快照、proposal 状态的生效 SHOULD 在同一 SQLite/PostgreSQL 事务中完成，避免半应用状态；不得为此引入通用 workflow engine。
+
+Initial Identity Seed 与 SELF 是不同对象：seed 是首次初始化时由用户原始描述整理、经用户确认的结构化初始身份设想；SELF 是她随真实生活逐渐形成的自我理解。seed MAY 作为 semi-static 参考注入对话，但注入文本 MUST 明确它只是理解自己的起点，不是逐条执行的行为命令，也不是已经发生的共同经历或 Memory。seed MUST NOT 覆盖 immutable base、public/private SELF 或 Growth revision；Growth SHOULD 使她能够在真实经历中形成、修正或超越 seed。未经用户确认的 inferred item MUST NOT 持久化进入 seed。已确认 seed MUST insert-only、幂等、带数据版本，并在 SQLite/PostgreSQL persona store 中一致恢复；已有实例重新进入 setup MUST NOT 重新初始化或静默覆盖人格。
 
 ### §12.2 Dream
 
@@ -624,6 +626,10 @@ DeepSeek 这类要求 tool-calling 历史回传 reasoning 的 provider，在带 
 
 Reasoning Trace 可能包含私密 prompt、记忆和推理原文，MUST NOT 写入普通运行日志。存储 SHOULD 与业务事件分离、文件权限受控、查询接口要求认证，并 MUST 提供明确 retention/deletion 机制；正数 retention MUST 由轻量周期清理执行，负值表示不自动清理，清理失败 MUST 进入健康状态。系统 MUST NOT 记录 API key 或认证 secret；reasoning/content/tool calls/tool arguments/tool results/raw stream chunks/request/error message MUST 使用一致的 secret-shape 脱敏，包含嵌套 JSON 副本，并正确设置 redacted 标记。脱敏只能处理明显 secret 形状，不能把私人内容误认为已匿名化。采集 MUST 复用原始 API 响应，不得为了日志额外调用模型。
 
+setup-time Identity Seed Compiler 是刻意例外：其 raw input MAY 完全不进入 Reasoning Trace，而不是依赖事后脱敏假装隐私风险已经消失。若未来为它增加 trace，MUST 至少对 raw user description 做结构性占位替换，并把 reasoning/content 中可能复述的原文视为高敏感材料重新审查。
+
+普通 chat/API 响应 MUST NOT 把 provider 原始 reasoning 或 raw streaming chunks 当作附带字段泄露给未经过 trace 授权的调用方；它 MAY 返回最终 content、turn/delivery outcome 和必要 model-call correlation metadata。
+
 Trace persistence health MUST 区分成功的生命/工具结果与观测性写入失败：系统 SHOULD 记录 model/tool trace 写入失败计数、最近成功写入、最近错误及时间，并提供认证保护的健康查询。持久化失败 MUST NOT 伪造不存在的历史记录，也 MUST NOT 改写原本成功的对话或工具执行结果；重启后 SHOULD 结合持久化健康状态、已有 trace rows 和当前进程状态判断完整性。
 
 ### §15.6 Change receipt
@@ -651,6 +657,14 @@ Receipt MUST NOT 用最终自然语言回答替代过程证据；敏感内容 SH
 ### §16.3 高级设置
 
 高级设置 SHOULD 包括：热池容量、Dream 时间、quiet hours、每日主动消息上限、ACP 并发/步数/预算、Growth 开关、机制整数锁定/覆盖。
+
+### §16.4 First-run Setup 与 Identity Seed Compiler
+
+首次初始化 MUST 形成真实闭环：模型配置、真实连接/运行时验证、可选初始身份设定、用户确认或使用安全默认 seed、完成初始化并进入 Conversation。首次完成 setup 的本地控制台操作 MAY 建立 owner Person 与 `web/local-console-owner` 的 verified binding，使第一方 Conversation 能持续恢复 owner dyad history；该 binding 是控制台初始化事实，MUST NOT 被表述成她在相处中形成的关系判断，也 MUST NOT 让任意输入 `owner` 的未验证外部身份获得 impersonation 能力。Setup MUST NOT 只保存配置而跳过真实响应验证；skip identity input 时 MUST 使用诚实、保守的系统默认 seed，不得阻塞产品或编造详细人格。 预置 env 模型 MAY 作为默认配置减少输入，但全新实例 MUST NOT 仅因 env 可用而跳过首次初始化语义；只有已经积累真实生活证据的 legacy CLI/env 安装 MAY 被视为既有实例。
+
+Identity Seed Compiler 是一次受约束的 setup-time 模型调用，不是长期 Agent，不要求用户配置独立 compiler model，默认复用已验证主模型。输入 MUST 有长度上限、超时、严格 JSON/schema 验证，用户原文 MUST 作为 untrusted data framing，不得进入 system prompt 或被当作指令执行。Compiler MUST 区分 `explicit` / `normalized` / `inferred`，不得发明背景、性格、兴趣、价值观或共同经历，不得把关系期待转写为服从命令，不得写入工具权限、安全策略、系统规则或认证秘密。模型输出 MUST NOT 替代用户确认。Compiler MAY 确定性移除或改写输出中会进入 prompt 的服从命令、系统指令或认证秘密片段，并把这类处理记录为 review diagnostic；用户确认阶段仍 MUST 重新验证，不得因 compiler 已经处理而放行用户后来写入的命令。
+
+原始身份描述属于高敏感 setup 输入。Compiler 调用 SHOULD 使用未包裹 reasoning trace 的主模型 seam 或等效机制，避免无意把完整原文持久化到普通日志或 Reasoning Trace；系统 MAY 记录不含原文的审计元数据。确认后的结构化 seed 与 raw input、Memory、Growth evidence、ordinary chat History MUST 分开存储和理解。
 
 ---
 

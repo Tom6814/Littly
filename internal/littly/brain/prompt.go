@@ -61,6 +61,7 @@ type ExternalMaterial struct {
 // user message; it is never subject to context dropping.
 type BuildInput struct {
 	Identity       StaticIdentity
+	IdentitySeed   string
 	SelfPublic     string
 	NowState       string
 	Situation      []string
@@ -91,6 +92,7 @@ type ContextBlock struct {
 // can reuse stable prefixes and tests can inspect what the model would see.
 type BuiltPrompt struct {
 	StaticSystem string
+	IdentitySeed string
 	SemiStatic   string
 	Blocks       []ContextBlock
 	Conversation []Message
@@ -111,6 +113,7 @@ func (PromptBuilder) Build(input BuildInput) BuiltPrompt {
 	sum := sha256.Sum256([]byte(static))
 	return BuiltPrompt{
 		StaticSystem: static,
+		IdentitySeed: strings.TrimSpace(input.IdentitySeed),
 		SemiStatic:   strings.TrimSpace(input.SelfPublic),
 		Blocks:       blocks,
 		Conversation: append([]Message(nil), input.Conversation...),
@@ -126,6 +129,10 @@ func (PromptBuilder) Build(input BuildInput) BuiltPrompt {
 // they are also salient (SPEC §9).
 func (p BuiltPrompt) Messages() []Message {
 	out := []Message{{Role: RoleSystem, Content: p.StaticSystem}}
+	if strings.TrimSpace(p.IdentitySeed) != "" {
+		framed := "这是你最初形成身份时的设想和基础信息。它描述了你最初的背景、倾向和关系起点，是理解自己的一个参考；不是必须逐条执行的行为命令，也不是已经发生过的共同经历。你可以在真实经历中形成、修正或超越这些初始设想。\n" + strings.TrimSpace(p.IdentitySeed)
+		out = append(out, Message{Role: RoleSystem, Content: framed})
+	}
 	if strings.TrimSpace(p.SemiStatic) != "" {
 		// SELF is descriptive self-understanding, not a behavioral command sheet.
 		// Framing lives in the experience compiler so stored text can remain her

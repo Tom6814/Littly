@@ -76,6 +76,14 @@ func (s *PostgresStore) migrate() error {
 			updated_at BIGINT NOT NULL,
 			PRIMARY KEY(instance_id, version)
 		)`,
+		`CREATE TABLE IF NOT EXISTS v3_identity_seeds (
+			instance_id TEXT PRIMARY KEY,
+			seed_json TEXT NOT NULL,
+			seed_hash TEXT NOT NULL,
+			version BIGINT NOT NULL,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS v3_workspace_items (
 			id TEXT PRIMARY KEY,
 			instance_id TEXT NOT NULL,
@@ -401,6 +409,44 @@ func (s *PostgresStore) GrowthProposals(ctx context.Context, instanceID string, 
 		out = append(out, proposal)
 	}
 	return out, rows.Err()
+}
+
+func (s *PostgresStore) IdentitySeed(ctx context.Context, instanceID string) (IdentitySeed, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT seed_json, created_at, updated_at FROM v3_identity_seeds WHERE instance_id = ?`, instanceID)
+	var raw string
+	var created, updated int64
+	if err := row.Scan(&raw, &created, &updated); err == sql.ErrNoRows {
+		return IdentitySeed{}, false, nil
+	} else if err != nil {
+		return IdentitySeed{}, false, err
+	}
+	var seed IdentitySeed
+	if err := json.Unmarshal([]byte(raw), &seed); err != nil {
+		return IdentitySeed{}, false, fmt.Errorf("decode identity seed: %w", err)
+	}
+	seed.InstanceID = instanceID
+	seed.CreatedAt = nanoTime(created)
+	seed.UpdatedAt = nanoTime(updated)
+	return NormalizeIdentitySeed(seed), true, nil
+}
+
+func (s *PostgresStore) PutIdentitySeedIfAbsent(ctx context.Context, seed IdentitySeed) (bool, error) {
+	seed = NormalizeIdentitySeed(seed)
+	if err := ValidateIdentitySeed(seed, true); err != nil {
+		return false, err
+	}
+	raw, err := json.Marshal(seed)
+	if err != nil {
+		return false, err
+	}
+	result, err := s.db.ExecContext(ctx, `INSERT INTO v3_identity_seeds(instance_id, seed_json, seed_hash, version, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(instance_id) DO NOTHING`,
+		seed.InstanceID, string(raw), IdentitySeedFingerprint(seed), seed.Version, unixNano(seed.CreatedAt), unixNano(seed.UpdatedAt))
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected == 1, err
 }
 
 func (s *PostgresStore) PutWorkspaceItem(ctx context.Context, item WorkspaceItem) error {

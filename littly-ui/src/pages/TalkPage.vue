@@ -118,8 +118,10 @@ async function sendMessage() {
       content: text,
       conversation_id: 'local',
       request_key: reqKey,
-      actor_id: 'owner',
-      peer_id: 'owner',
+      conversation_type: 'private',
+      channel: 'web',
+      actor_id: 'local-console-owner',
+      peer_id: 'local-console-owner',
     })
     optimistic.localState = undefined
     const replyText = reply.assistant_event?.content || reply.response?.content

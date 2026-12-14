@@ -333,6 +333,39 @@ export interface SetupStatus {
   last_test?: SetupTestReport | null
 }
 
+
+export interface IdentitySeedItem {
+  text: string
+  source: 'explicit' | 'normalized' | 'inferred' | 'system'
+  evidence?: string
+  confirmed?: boolean
+}
+
+export interface IdentitySeed {
+  instance_id?: string
+  version: number
+  summary: string
+  identity: IdentitySeedItem[]
+  background: IdentitySeedItem[]
+  personality_tendencies: IdentitySeedItem[]
+  interests: IdentitySeedItem[]
+  expression_style: IdentitySeedItem[]
+  relationship_starting_point: IdentitySeedItem[]
+  values_and_boundaries: IdentitySeedItem[]
+  ambiguities: string[]
+  conflicts: string[]
+  not_specified: string[]
+  created_at?: string
+  updated_at?: string
+}
+
+export interface IdentitySeedResponse {
+  found: boolean
+  seed?: IdentitySeed
+  already_exists?: boolean
+  fingerprint?: string
+}
+
 export interface WorkContract {
   id: string
   kind?: string

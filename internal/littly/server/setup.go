@@ -15,7 +15,8 @@ import (
 	"github.com/felinics/memoh/internal/littly/brain"
 	"github.com/felinics/memoh/internal/littly/config"
 	"github.com/felinics/memoh/internal/littly/llm"
-	"github.com/felinics/memoh/internal/littly/observability"
+	"github.com/felinics/memoh/internal/littly/social"
+	"github.com/felinics/memoh/internal/littly/store"
 )
 
 // SwappableModel wraps a brain.ChatModel so First-Run Onboarding and Settings
@@ -52,16 +53,16 @@ func (m *SwappableModel) Chat(ctx context.Context, req brain.ChatRequest) (brain
 // ProviderDescriptor is derived directly from internal/littly/llm so the UI
 // never hardcodes a provider matrix that drifts from backend adapters.
 type ProviderDescriptor struct {
-	Format          string `json:"format"`
-	Label           string `json:"label"`
-	Description     string `json:"description"`
-	DefaultBaseURL  string `json:"default_base_url"`
-	RequiresAPIKey  bool   `json:"requires_api_key"`
-	SupportsImages  bool   `json:"supports_images"`
-	SupportsTools   bool   `json:"supports_tools"`
-	SupportsThink   bool   `json:"supports_thinking"`
-	DefaultModel    string `json:"default_model"`
-	IsDevOffline    bool   `json:"is_dev_offline"`
+	Format         string `json:"format"`
+	Label          string `json:"label"`
+	Description    string `json:"description"`
+	DefaultBaseURL string `json:"default_base_url"`
+	RequiresAPIKey bool   `json:"requires_api_key"`
+	SupportsImages bool   `json:"supports_images"`
+	SupportsTools  bool   `json:"supports_tools"`
+	SupportsThink  bool   `json:"supports_thinking"`
+	DefaultModel   string `json:"default_model"`
+	IsDevOffline   bool   `json:"is_dev_offline"`
 }
 
 func SupportedProviderDescriptors() []ProviderDescriptor {
@@ -148,11 +149,11 @@ type SetupTestReport struct {
 }
 
 type SetupChecklistItem struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Level    string `json:"level"`  // "required" | "recommended" | "optional"
-	Status   string `json:"status"` // "done" | "pending" | "failed"
-	Detail   string `json:"detail"`
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Level  string `json:"level"`  // "required" | "recommended" | "optional"
+	Status string `json:"status"` // "done" | "pending" | "failed"
+	Detail string `json:"detail"`
 }
 
 type StoredSetup struct {
@@ -196,9 +197,25 @@ func NewSetupManager(dataDir string, rt *Runtime, mainSwap, growthSwap *Swappabl
 		envFallback: envFallback,
 	}
 	_ = m.load()
-	// If already runnable via env vars on first start and no saved file exists,
-	// consider the runtime initialized so returning CLI/env users are never blocked.
-	if !m.stored.Initialized && m.stored.MainModel.Model == "" && envFallback.Model != "" {
+	// Restore the saved live model after process restart. Setup is durable
+	// configuration, not a browser-session-only hot swap; failure must not
+	// prevent the runtime from opening in degraded/onboarding mode.
+	if strings.TrimSpace(m.stored.MainModel.Model) != "" {
+		_ = m.applyModelsLocked()
+	}
+	// Legacy CLI/env installations that already accumulated life evidence are
+	// treated as initialized so they are not blocked by a setup wizard they never
+	// had. A fresh env-configured installation is still a first run: it may use
+	// the env model as a convenient default, but it must pass through completion
+	// so first-run identity seed semantics remain honest.
+	hasLifeEvidence := false
+	if rt != nil && rt.Events != nil {
+		instanceID := rt.ConversationInstanceID()
+		if events, err := rt.Events.CurrentEvents(context.Background(), store.EventQuery{PersonID: instanceID, Limit: 1}); err == nil && len(events) > 0 {
+			hasLifeEvidence = true
+		}
+	}
+	if !m.stored.Initialized && m.stored.MainModel.Model == "" && envFallback.Model != "" && hasLifeEvidence {
 		if envHasAnyKey(envFallback) || envFallback.Format == llm.FormatLocal {
 			m.stored.Initialized = true
 		}
@@ -603,10 +620,10 @@ func (m *SetupManager) applyModelsLocked() error {
 	if err != nil {
 		return err
 	}
+	// Keep the swappable seam untraced. Runtime calls already pass through the
+	// outer tracing wrapper, and setup-time identity compilation deliberately
+	// must not persist raw first-run identity text in reasoning traces.
 	var adapter brain.ChatModel = LLMAdapter{Client: client}
-	if m.runtime != nil && m.runtime.TraceStore != nil && m.runtime.TraceHealth != nil {
-		adapter = observability.NewTracingModel(adapter, m.runtime.TraceStore, m.runtime.TraceHealth)
-	}
 	if m.mainSwap != nil {
 		m.mainSwap.Swap(adapter)
 	}
@@ -792,12 +809,57 @@ func (m *SetupManager) recordTest(rep SetupTestReport) SetupTestReport {
 	return rep
 }
 
-func (m *SetupManager) Complete() (SetupStatusResponse, error) {
+// ensureConsoleOwnerBinding records the explicit first-run setup completer as
+// the verified owner of the local web console. This is console initialization
+// evidence, not a relationship judgment formed by Littly; it lets the first
+// party UI use a stable external console identity without silently treating
+// every caller who types "owner" as the owner.
+func (m *SetupManager) ensureConsoleOwnerBinding(ctx context.Context) error {
+	if m == nil || m.runtime == nil || m.runtime.Social == nil {
+		return nil
+	}
+	instanceID := m.runtime.ConversationInstanceID()
+	now := m.runtime.Clock.Now()
+	if _, found, err := m.runtime.Social.Person(ctx, instanceID, "owner"); err != nil {
+		return err
+	} else if !found {
+		if err := m.runtime.Social.PutPerson(ctx, social.Person{
+			ID: "owner", InstanceID: instanceID, DisplayName: "Owner", Tier: social.TierAcquaintance,
+			Relationship: "owner", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+	}
+	externalID := "local-console-owner"
+	if existing, found, err := m.runtime.Social.AccountByExternal(ctx, instanceID, "web", externalID); err != nil {
+		return err
+	} else if found && existing.PersonID != "owner" {
+		return fmt.Errorf("local console owner identity is already bound to another person")
+	}
+	return m.runtime.Social.BindAccount(ctx, social.ChannelAccount{
+		ID: stableAPIID("account", "web\x00"+externalID), InstanceID: instanceID, PersonID: "owner",
+		Channel: "web", ExternalID: externalID, ConversationID: "local", Verified: true,
+		CreatedAt: now, UpdatedAt: now,
+	})
+}
+
+func (m *SetupManager) Complete(ctx context.Context) (SetupStatusResponse, error) {
 	status := m.Status()
 	if !status.CanComplete {
 		return status, errors.New("尚有必需项未完成验证，请先配置模型并通过连接测试")
 	}
 	m.mu.Lock()
+	firstRun := !m.stored.Initialized
+	if firstRun {
+		if err := m.ensureDefaultIdentitySeed(ctx); err != nil {
+			m.mu.Unlock()
+			return status, err
+		}
+		if err := m.ensureConsoleOwnerBinding(ctx); err != nil {
+			m.mu.Unlock()
+			return status, err
+		}
+	}
 	m.stored.Initialized = true
 	if err := m.applyModelsLocked(); err != nil {
 		m.mu.Unlock()
@@ -862,7 +924,7 @@ func (a *API) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "setup manager not configured"})
 		return
 	}
-	status, err := a.setup.Complete()
+	status, err := a.setup.Complete(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

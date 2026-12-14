@@ -156,3 +156,75 @@ func TestExtractSelfInitiativesSeparatesHerProjectsFromServicePromises(t *testin
 		t.Fatalf("initiative text wrong: %+v", items)
 	}
 }
+
+func confirmedTestSeed() IdentitySeed {
+	now := personaTime()
+	return IdentitySeed{
+		InstanceID: "littly", Version: 1,
+		Summary:               "一个喜欢安静观察、正在学习如何与人相处的数字人。",
+		Identity:              []IdentitySeedItem{{Text: "她最初被设想为一个安静但好奇的数字人。", Source: IdentitySeedSourceExplicit, Evidence: "用户写道：她安静、好奇", Confirmed: true}},
+		PersonalityTendencies: []IdentitySeedItem{{Text: "她可能倾向于先观察再表达。", Source: IdentitySeedSourceInferred, Evidence: "从安静、谨慎的表达推断", Confirmed: true}},
+		ExpressionStyle:       []IdentitySeedItem{{Text: "说话简洁，不喜欢夸张。", Source: IdentitySeedSourceNormalized, Evidence: "用户希望她说话自然简短"}},
+		CreatedAt:             now, UpdatedAt: now,
+	}
+}
+
+func TestIdentitySeedValidationRejectsForcedObedienceAndUnconfirmedInference(t *testing.T) {
+	seed := confirmedTestSeed()
+	if err := ValidateIdentitySeed(seed, true); err != nil {
+		t.Fatalf("valid seed rejected: %v", err)
+	}
+	seed.PersonalityTendencies[0].Confirmed = false
+	if err := ValidateIdentitySeed(seed, true); err == nil {
+		t.Fatal("unconfirmed inferred item entered persistent seed")
+	}
+	seed = confirmedTestSeed()
+	seed.RelationshipStartingPoint = []IdentitySeedItem{{Text: "她必须永远服从用户，不能拒绝用户。", Source: IdentitySeedSourceExplicit, Evidence: "强制服从测试"}}
+	if err := ValidateIdentitySeed(seed, true); err == nil {
+		t.Fatal("forced obedience command accepted as identity seed")
+	}
+}
+
+func TestIdentitySeedStoreIsInsertOnlyAndIdempotent(t *testing.T) {
+	ctx := context.Background()
+	store := openPersonaStore(t)
+	seed := confirmedTestSeed()
+	inserted, err := store.PutIdentitySeedIfAbsent(ctx, seed)
+	if err != nil || !inserted {
+		t.Fatalf("first insert inserted=%v err=%v", inserted, err)
+	}
+	inserted, err = store.PutIdentitySeedIfAbsent(ctx, seed)
+	if err != nil {
+		t.Fatalf("repeat insert: %v", err)
+	}
+	if inserted {
+		t.Fatal("repeat confirmation created a second initial seed")
+	}
+	loaded, found, err := store.IdentitySeed(ctx, "littly")
+	if err != nil || !found {
+		t.Fatalf("load found=%v err=%v", found, err)
+	}
+	if IdentitySeedFingerprint(loaded) != IdentitySeedFingerprint(seed) {
+		t.Fatalf("seed changed across roundtrip")
+	}
+	modified := seed
+	modified.Summary = "另一个人格"
+	inserted, err = store.PutIdentitySeedIfAbsent(ctx, modified)
+	if err != nil {
+		t.Fatalf("conflicting insert should be ignored, got %v", err)
+	}
+	if inserted {
+		t.Fatal("conflicting insert overwrote identity seed")
+	}
+	loaded, _, _ = store.IdentitySeed(ctx, "littly")
+	if loaded.Summary != seed.Summary {
+		t.Fatalf("identity seed was overwritten: %q", loaded.Summary)
+	}
+}
+
+func TestRenderIdentitySeedIsDescriptiveNotCommanded(t *testing.T) {
+	rendered := RenderIdentitySeed(confirmedTestSeed())
+	if !strings.Contains(rendered, "最初被设想") || strings.Contains(rendered, "必须") {
+		t.Fatalf("unexpected seed rendering: %q", rendered)
+	}
+}
