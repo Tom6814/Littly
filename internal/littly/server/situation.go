@@ -20,6 +20,9 @@ func (p socialSituationProvider) Situation(ctx context.Context, input brain.Inco
 		return nil, nil
 	}
 	out := []string{}
+	if place := brain.ChannelSocialContext(input.Channel, input.ConversationType); place != "" {
+		out = append(out, place)
+	}
 	if input.ActorID != "" && input.ActorID != "littly" {
 		if person, found, err := p.social.Person(ctx, firstNonEmptyString(input.PersonID, "littly"), input.ActorID); err != nil {
 			return nil, err

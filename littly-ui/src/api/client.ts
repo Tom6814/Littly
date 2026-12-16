@@ -16,6 +16,7 @@ import type {
   SelfState,
   SourceEvent,
   TraceHealth,
+  ChannelPluginHealth,
   TraceReplay,
   TraceSummary,
   WorkContract,
@@ -164,6 +165,9 @@ export const api = {
   now: () => request<NowState>('/v3/now'),
   status: () => request<RuntimeStatus>('/v3/status'),
   budget: () => request<BudgetSnapshot>('/v3/budget'),
+
+  channelPlugins: () =>
+    request<{ plugins: ChannelPluginHealth[] }>('/v3/gateway/plugins').then((r) => r.plugins || []),
 
   activities: (limit = 20) =>
     request<{ activities: SourceEvent[] }>(`/v3/activities?limit=${limit}`).then((r) => r.activities || []),

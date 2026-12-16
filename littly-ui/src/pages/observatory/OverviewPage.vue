@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { api, ApiError } from '@/api/client'
-import type { BudgetSnapshot, RuntimeStatus, TraceHealth } from '@/api/types'
+import type { BudgetSnapshot, ChannelPluginHealth, RuntimeStatus, TraceHealth } from '@/api/types'
 import { authVersion, tokenDialogOpen } from '@/composables/useSession'
 import { formatPrecisionTime } from '@/composables/useTimeFormat'
 
@@ -15,6 +15,7 @@ const status = ref<RuntimeStatus | null>(null)
 const budget = ref<BudgetSnapshot | null>(null)
 const traceHealth = ref<TraceHealth | null>(null)
 const traceHealthError = ref('')
+const channelPlugins = ref<ChannelPluginHealth[]>([])
 
 async function load() {
   loading.value = true
@@ -22,9 +23,10 @@ async function load() {
   traceHealthError.value = ''
   needsAuth.value = false
   try {
-    const [s, b] = await Promise.all([api.status(), api.budget()])
+    const [s, b, plugins] = await Promise.all([api.status(), api.budget(), api.channelPlugins()])
     status.value = s
     budget.value = b
+    channelPlugins.value = plugins
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       needsAuth.value = true
@@ -61,6 +63,31 @@ async function runAction(key: string, label: string, fn: () => Promise<unknown>)
   } finally {
     busyAction.value = ''
   }
+}
+
+
+function channelLabel(channel: string) {
+  const names: Record<string, string> = {
+    wechat: '微信',
+    qq: 'QQ',
+    feishu: '飞书',
+    telegram: 'Telegram',
+    discord: 'Discord',
+    slack: 'Slack',
+    fake: '测试渠道',
+    '*': '通用外部入口',
+  }
+  return names[channel] || channel
+}
+
+function pluginLabel(plugin: ChannelPluginHealth) {
+  return plugin.display_name || plugin.channels.map(channelLabel).join(' / ') || plugin.name
+}
+
+function pluginState(plugin: ChannelPluginHealth) {
+  if (plugin.disabled) return '已停用'
+  if (plugin.last_error) return '有错误'
+  return '已连接'
 }
 
 onMounted(load)
@@ -144,6 +171,34 @@ watch(authVersion, load)
               <td>
                 {{ traceHealth.last_model_write_success_at ? formatPrecisionTime(traceHealth.last_model_write_success_at, 'exact') : '暂无记录' }}
               </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+
+    <section class="obs-section">
+      <h2>外部社交连接</h2>
+      <p v-if="!channelPlugins.length" class="meta-line">还没有接入外部渠道。</p>
+      <div v-else class="obs-table-wrap">
+        <table class="obs-table">
+          <thead>
+            <tr>
+              <th>渠道</th>
+              <th>状态</th>
+              <th>收信</th>
+              <th>发信</th>
+              <th>最近错误</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="plugin in channelPlugins" :key="plugin.name">
+              <td>{{ pluginLabel(plugin) }}</td>
+              <td :class="plugin.last_error ? 'status-text-warn' : 'status-text-ok'">{{ pluginState(plugin) }}</td>
+              <td>{{ plugin.inbound_accepted || 0 }} 成功 / {{ plugin.inbound_rejected || 0 }} 拒绝</td>
+              <td>{{ plugin.outbound_sent || 0 }} / {{ plugin.outbound_attempts || 0 }}</td>
+              <td>{{ plugin.last_error || '无' }}</td>
             </tr>
           </tbody>
         </table>

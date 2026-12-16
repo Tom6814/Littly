@@ -19,6 +19,7 @@ import (
 
 	"github.com/tom6814/littly/internal/littly/acp"
 	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/gateway"
 	"github.com/tom6814/littly/internal/littly/life"
 	"github.com/tom6814/littly/internal/littly/memory"
 	"github.com/tom6814/littly/internal/littly/persona"
@@ -131,6 +132,8 @@ func (a *API) Handler() http.Handler {
 	}
 	mux.HandleFunc("POST /v3/chat", a.withAuth(a.handleChat))
 	mux.HandleFunc("POST /v3/webhook/inbound", a.handleInboundWebhook)
+	mux.HandleFunc("POST /v3/gateway/inbound", a.handleGatewayInbound)
+	mux.HandleFunc("GET /v3/gateway/plugins", a.withAuth(a.handleGatewayPlugins))
 	mux.HandleFunc("GET /v3/now", a.withAuth(a.handleNow))
 	mux.HandleFunc("GET /v3/status", a.withAuth(a.handleStatus))
 	mux.HandleFunc("GET /v3/setup/status", a.withAuth(a.handleSetupStatus))
@@ -217,20 +220,7 @@ func (a *API) withTraceAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-type chatAPIRequest struct {
-	RequestKey        string    `json:"request_key"`
-	ConversationID    string    `json:"conversation_id"`
-	ConversationType  string    `json:"conversation_type"`
-	Channel           string    `json:"channel"`
-	ActorID           string    `json:"actor_id"`
-	PeerID            string    `json:"peer_id"`
-	ParticipantIDs    []string  `json:"participant_ids"`
-	AudienceScope     string    `json:"audience_scope"`
-	AudiencePeopleIDs []string  `json:"audience_people_ids"`
-	Content           string    `json:"content"`
-	OccurredAt        time.Time `json:"occurred_at"`
-	TimePrecision     string    `json:"time_precision"`
-}
+type chatAPIRequest = gateway.InboundEnvelope
 
 func (a *API) handleChat(w http.ResponseWriter, r *http.Request) {
 	var input chatAPIRequest
@@ -264,6 +254,7 @@ func (a *API) handleChatInput(w http.ResponseWriter, r *http.Request, input chat
 		ParticipantIDs: input.ParticipantIDs, AudienceScope: input.AudienceScope,
 		AudiencePeopleIDs: input.AudiencePeopleIDs, Content: input.Content,
 		OccurredAt: input.OccurredAt, TimePrecision: input.TimePrecision,
+		ExternalID: input.ExternalID, ReplyTo: input.ReplyTo, Metadata: input.Metadata,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -315,6 +306,84 @@ func (a *API) handleInboundWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.handleChatInput(w, r, input)
+}
+
+func (a *API) gatewayRouter() *gateway.Router {
+	if router, ok := a.runtime.Channel.(*gateway.Router); ok {
+		return router
+	}
+	return nil
+}
+
+// handleGatewayInbound is the per-connector signed edge. The connector name is
+// resolved from the semantic channel in the canonical envelope, then the exact
+// body is checked with that connector's own secret.
+func (a *API) handleGatewayInbound(w http.ResponseWriter, r *http.Request) {
+	router := a.gatewayRouter()
+	if router == nil {
+		writeError(w, http.StatusForbidden, "channel gateway is not configured")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	var input chatAPIRequest
+	if err := json.Unmarshal(raw, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	plugin, found := router.PluginForChannel(input.Channel)
+	if !found {
+		writeError(w, http.StatusForbidden, "no enabled connector for channel")
+		return
+	}
+	reject := func(status int, message string) {
+		router.RecordInbound(input.Channel, false, fmt.Errorf("%s", message))
+		writeError(w, status, message)
+	}
+	timestampText := strings.TrimSpace(r.Header.Get("x-littly-timestamp"))
+	timestamp, err := parseWebhookTimestamp(timestampText)
+	if err != nil {
+		reject(http.StatusUnauthorized, "invalid webhook timestamp")
+		return
+	}
+	now := a.runtime.Clock.Now()
+	if timestamp.After(now.Add(5*time.Minute)) || timestamp.Before(now.Add(-5*time.Minute)) {
+		reject(http.StatusUnauthorized, "stale webhook timestamp")
+		return
+	}
+	if !gateway.ValidSignature(plugin.Secret, timestampText, raw, r.Header.Get("x-littly-signature")) {
+		reject(http.StatusUnauthorized, "invalid webhook signature")
+		return
+	}
+	recorder := &statusRecordingWriter{ResponseWriter: w, status: http.StatusOK}
+	a.handleChatInput(recorder, r, input)
+	if recorder.status >= 400 {
+		router.RecordInbound(input.Channel, false, fmt.Errorf("gateway inbound status %d", recorder.status))
+		return
+	}
+	router.RecordInbound(input.Channel, true, nil)
+}
+
+type statusRecordingWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusRecordingWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (a *API) handleGatewayPlugins(w http.ResponseWriter, r *http.Request) {
+	router := a.gatewayRouter()
+	items := []gateway.PluginHealth{}
+	if router != nil {
+		items = router.Health()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"plugins": items})
 }
 
 func firstNonNilChatModel(first, fallback brain.ChatModel) brain.ChatModel {
@@ -1350,6 +1419,8 @@ func (a *API) handleChannelPoll(w http.ResponseWriter, r *http.Request) {
 		channel = direct
 	} else if routed, ok := a.runtime.Channel.(RoutedChannel); ok {
 		channel, _ = routed.Local.(*LocalChannel)
+	} else if router := a.gatewayRouter(); router != nil {
+		channel, _ = router.Local().(*LocalChannel)
 	}
 	if channel == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"messages": []brain.OutboundMessage{}, "next": 0})

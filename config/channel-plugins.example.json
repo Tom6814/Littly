@@ -1,0 +1,31 @@
+{
+  "plugins": [
+    {
+      "name": "wechat-openilink",
+      "display_name": "微信",
+      "channels": ["wechat"],
+      "url": "http://127.0.0.1:18210/deliver",
+      "secret": "replace-with-a-long-random-local-secret",
+      "capabilities": { "text": true, "receipts": true },
+      "timeout_seconds": 15
+    },
+    {
+      "name": "qq-onebot",
+      "display_name": "QQ",
+      "channels": ["qq"],
+      "url": "http://127.0.0.1:18211/deliver",
+      "secret": "replace-with-a-different-long-random-local-secret",
+      "capabilities": { "text": true, "group": true, "receipts": true, "rate_limit": true },
+      "timeout_seconds": 15
+    },
+    {
+      "name": "fake",
+      "display_name": "测试渠道",
+      "channels": ["fake"],
+      "url": "http://127.0.0.1:18200/deliver",
+      "secret": "replace-for-local-gateway-testing",
+      "capabilities": { "text": true, "group": true, "reply": true, "receipts": true },
+      "timeout_seconds": 10
+    }
+  ]
+}

@@ -3,6 +3,7 @@ module github.com/tom6814/littly
 go 1.26.10
 
 require (
+	github.com/coder/websocket v1.8.14
 	github.com/jackc/pgx/v5 v5.9.2
 	modernc.org/sqlite v1.64.0
 )

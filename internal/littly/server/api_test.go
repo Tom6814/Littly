@@ -18,11 +18,13 @@ import (
 	"time"
 
 	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/gateway"
 	"github.com/tom6814/littly/internal/littly/kernel"
 	"github.com/tom6814/littly/internal/littly/memory"
 	"github.com/tom6814/littly/internal/littly/persona"
 	"github.com/tom6814/littly/internal/littly/social"
 	"github.com/tom6814/littly/internal/littly/store"
+	"github.com/tom6814/littly/plugins/channelfake"
 )
 
 func TestAPIChatRequiresIdempotencyKeyAndAuth(t *testing.T) {
@@ -991,6 +993,100 @@ func TestSPACacheHeadersSeparateIndexAndHashedAssets(t *testing.T) {
 		_ = resp.Body.Close()
 		if got := resp.Header.Get("Cache-Control"); got != want {
 			t.Fatalf("%s cache-control=%q want %q", path, got, want)
+		}
+	}
+}
+
+func TestAPIGatewayConnectorInboundOutboundAndChannelAwareness(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	model.QueueText("我在微信上看到你。")
+	connector := channelfake.New("fake-wechat", "wechat", "plugin-secret", "")
+	connectorServer := httptest.NewServer(connector.Handler())
+	defer connectorServer.Close()
+	local := &captureChannel{}
+	router := gateway.NewRouter(local, kernel.RealClock{})
+	if err := router.RegisterPlugin(gateway.PluginConfig{
+		Name: "fake-wechat", DisplayName: "微信", Channels: []string{"wechat"}, URL: connectorServer.URL + "/deliver", Secret: "plugin-secret",
+		Capabilities: brain.ChannelCapabilities{Text: true, Reply: true, Group: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runtime := openGoldenRuntime(t, model, router)
+	server := httptest.NewServer(NewAPI(runtime, model, "").Handler())
+	defer server.Close()
+
+	envelope := gateway.InboundEnvelope{
+		RequestKey: "gateway-in-1", ConversationID: "wx-private-1", ConversationType: "private", Channel: "wechat",
+		ActorID: "wx-friend-1", PeerID: "wx-friend-1", Content: "你也在微信吗", OccurredAt: runtime.Clock.Now().UTC(),
+	}
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postSigned := func(signature string) *http.Response {
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/v3/gateway/inbound", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		timestamp := strconv.FormatInt(runtime.Clock.Now().Unix(), 10)
+		req.Header.Set("content-type", "application/json")
+		req.Header.Set("x-littly-timestamp", timestamp)
+		if signature == "valid" {
+			req.Header.Set("x-littly-signature", gateway.Signature("plugin-secret", timestamp, raw))
+		} else {
+			req.Header.Set("x-littly-signature", signature)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	resp := postSigned("invalid")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("invalid signature status=%d", resp.StatusCode)
+	}
+	resp = postSigned("valid")
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("gateway inbound status=%d body=%s", resp.StatusCode, body)
+	}
+	_ = resp.Body.Close()
+	if len(connector.Messages()) != 1 || connector.Messages()[0].Message.Body != "我在微信上看到你。" {
+		t.Fatalf("reply was not routed to connector: %+v", connector.Messages())
+	}
+	if len(model.Requests) == 0 {
+		t.Fatal("model was not called")
+	}
+	joined := ""
+	for _, message := range model.Requests[0].Messages {
+		joined += message.Content + "\n"
+	}
+	if !strings.Contains(joined, "这段对话发生在微信的私聊里。") {
+		t.Fatalf("model did not receive semantic channel context: %s", joined)
+	}
+	resp, err = http.Get(server.URL + "/v3/gateway/plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("plugins status=%d", resp.StatusCode)
+	}
+	var decoded struct {
+		Plugins []gateway.PluginHealth `json:"plugins"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Plugins) != 1 || decoded.Plugins[0].InboundAccepted != 1 || decoded.Plugins[0].InboundRejected != 1 || decoded.Plugins[0].OutboundSent != 1 {
+		t.Fatalf("plugin health wrong: %+v", decoded.Plugins)
+	}
+	for _, plugin := range decoded.Plugins {
+		if strings.Contains(strings.ToLower(plugin.Name+plugin.URL), "plugin-secret") {
+			t.Fatalf("plugin health leaked secret material: %+v", plugin)
 		}
 	}
 }

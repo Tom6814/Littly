@@ -675,7 +675,7 @@ func TestSelfInitiatedSocialOutreachDoesNotWaitForOwnerApproval(t *testing.T) {
 	if err := runtime.Social.PutPerson(ctx, social.Person{ID: "owner", InstanceID: "littly", DisplayName: "主人", Tier: social.TierIntimate, CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	if err := runtime.Social.BindAccount(ctx, social.ChannelAccount{ID: "owner-web", InstanceID: "littly", PersonID: "owner", Channel: "web", ExternalID: "owner", ConversationID: "dm-owner", Verified: true, CreatedAt: now, UpdatedAt: now}); err != nil {
+	if err := runtime.Social.BindAccount(ctx, social.ChannelAccount{ID: "owner-web", InstanceID: "littly", PersonID: "owner", Channel: "wechat", ExternalID: "owner", ConversationID: "wechat-private-owner", Verified: true, CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	model.QueueText("刚才忽然想到你。你最近睡得好一点了吗？")
@@ -686,7 +686,7 @@ func TestSelfInitiatedSocialOutreachDoesNotWaitForOwnerApproval(t *testing.T) {
 	if !tick.Acted || !tick.Delivered {
 		t.Fatalf("self-initiated social outreach was suppressed: %+v", tick)
 	}
-	if len(channel.messages) != 2 || !strings.Contains(channel.messages[1].Body, "睡得好一点") || channel.messages[1].ConversationID != "dm-owner" {
+	if len(channel.messages) != 2 || !strings.Contains(channel.messages[1].Body, "睡得好一点") || channel.messages[1].ConversationID != "wechat-private-owner" || channel.messages[1].Channel != "wechat" {
 		t.Fatalf("outreach message missing or not routed to the person's real conversation: %+v", channel.messages)
 	}
 	goal, found, err := runtime.Persona.Goal(ctx, goals[0].ID)
@@ -701,6 +701,9 @@ func TestSelfInitiatedSocialOutreachDoesNotWaitForOwnerApproval(t *testing.T) {
 	}
 	if strings.Contains(proactivePrompt, "完成任务") && strings.Contains(proactivePrompt, "主人") {
 		t.Fatalf("social prompt used owner/task framing: %q", proactivePrompt)
+	}
+	if !strings.Contains(proactivePrompt, "这段对话发生在微信的私聊里。") {
+		t.Fatalf("social prompt did not know the real social place: %q", proactivePrompt)
 	}
 }
 

@@ -3,6 +3,8 @@ package brain
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -110,4 +112,50 @@ func (f *FakeChannel) Send(ctx context.Context, msg OutboundMessage) (DeliveryRe
 		}
 	}
 	return receipt, err
+}
+
+// ChannelPlaceLabel names the social place in the way she should understand it.
+// It is intentionally semantic rather than adapter-specific.
+func ChannelPlaceLabel(channel string) string {
+	switch strings.ToLower(strings.TrimSpace(channel)) {
+	case "wechat", "wx":
+		return "微信"
+	case "qq":
+		return "QQ"
+	case "feishu", "lark":
+		return "飞书"
+	case "telegram":
+		return "Telegram"
+	case "discord":
+		return "Discord"
+	case "slack":
+		return "Slack"
+	case "x", "twitter":
+		return "X"
+	case "email", "mail":
+		return "邮箱"
+	case "fake":
+		return "测试渠道"
+	case "web", "cli", "local", "":
+		return ""
+	default:
+		return strings.TrimSpace(channel)
+	}
+}
+
+// ChannelSocialContext is a first-person-ready situational fact. It says where
+// the interaction is happening without exposing connector machinery.
+func ChannelSocialContext(channel, conversationType string) string {
+	label := ChannelPlaceLabel(channel)
+	if label == "" {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(conversationType)) {
+	case "group":
+		return fmt.Sprintf("这段对话发生在%s的群聊里。", label)
+	case "private", "":
+		return fmt.Sprintf("这段对话发生在%s的私聊里。", label)
+	default:
+		return fmt.Sprintf("这段对话发生在%s。", label)
+	}
 }
