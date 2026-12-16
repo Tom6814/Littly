@@ -162,11 +162,15 @@ func (s *ProactiveService) messages(request ProactiveRequest) ([]Message, Compos
 	if seed := strings.TrimSpace(s.config.IdentitySeed); seed != "" {
 		messages = append(messages, Message{Role: RoleSystem, Content: "这是你最初形成身份时的设想和基础信息；它是理解自己的参考，不是必须逐条执行的命令。\n" + seed})
 	}
+	place := ChannelSocialContext(request.Channel, request.ConversationType)
+	if place != "" {
+		place += " "
+	}
 	if request.Style == "self_initiated_social" {
-		messages = append(messages, Message{Role: RoleUser, Content: fmt.Sprintf("%s。你心里的愿望是：%s。请用第一人称自然开口。", occasion, strings.TrimSpace(request.CommitmentText))})
+		messages = append(messages, Message{Role: RoleUser, Content: fmt.Sprintf("%s%s。你心里的愿望是：%s。请用第一人称自然开口。", place, occasion, strings.TrimSpace(request.CommitmentText))})
 		return messages, composed
 	}
-	messages = append(messages, Message{Role: RoleUser, Content: fmt.Sprintf("%s。你之前说过：%s。请用第一人称对对方开口。", occasion, strings.TrimSpace(request.CommitmentText))})
+	messages = append(messages, Message{Role: RoleUser, Content: fmt.Sprintf("%s%s。你之前说过：%s。请用第一人称对对方开口。", place, occasion, strings.TrimSpace(request.CommitmentText))})
 	return messages, composed
 }
 

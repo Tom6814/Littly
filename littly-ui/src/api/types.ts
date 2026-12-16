@@ -195,6 +195,34 @@ export interface BudgetSnapshot {
   proactive_interruptions_today: number
 }
 
+
+export interface ChannelPluginHealth {
+  name: string
+  display_name?: string
+  channels: string[]
+  url?: string
+  disabled?: boolean
+  capabilities?: {
+    text?: boolean
+    images?: boolean
+    reply?: boolean
+    group?: boolean
+    edit?: boolean
+    withdraw?: boolean
+    receipts?: boolean
+    rate_limit?: boolean
+    presence?: boolean
+  }
+  inbound_accepted?: number
+  inbound_rejected?: number
+  outbound_attempts?: number
+  outbound_sent?: number
+  last_inbound_at?: string
+  last_outbound_at?: string
+  last_error?: string
+  last_error_at?: string
+}
+
 export interface TraceSummary {
   correlation_id: string
   turn_id: string

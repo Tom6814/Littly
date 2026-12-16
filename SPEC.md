@@ -514,13 +514,17 @@ Dream transcript MUST 携带系统提供的简明时间事实：OccurredAt、Rec
 
 ## §13 — 渠道与投递
 
-### §13.1 渠道抽象
+### §13.1 渠道抽象与语义
 
-Channel adapter MUST 实现统一 inbound/outbound 接口，并声明能力：文本、图片、回复引用、群聊、编辑、撤回、回执、rate limit、presence。
+Channel adapter/connector MUST 实现统一 inbound/outbound 接口，并声明能力：文本、图片、回复引用、群聊、编辑、撤回、回执、rate limit、presence。
+
+统一协议 MUST NOT 把渠道抹成无差别管道。`wechat`、`qq`、`feishu` 等 channel 名称、私聊/群聊、presence/reachable、平台能力和外部账号绑定是她生活世界的一等社会语义；prompt、记忆、People、主动社交和 history MAY 诚实使用这些语义。她 MAY 知道并使用微信、QQ 等社交场所，也 MAY 同时维持多段对话。
+
+平台 connector MUST 是独立插件包/插件进程，负责扫码登录、平台 API、SDK、WebSocket、重连、媒体格式和平台凭据。core MUST NOT import connector 实现、持有平台密钥或理解平台专有 API。Message Gateway 只提供统一协议、身份证据边界、幂等与投递治理；它 MUST NOT 剥夺她对真实渠道的认知。
 
 ### §13.2 Outbox
 
-所有主动 outbound 消息 SHOULD 经 Outbox。Outbox MUST 有：
+所有主动 outbound 消息 SHOULD 经 Outbox。主动社交、承诺履行、自我发起的问候和多人并行对话 SHOULD 自主可行；quiet hours、渠道速率、对方明确边界、预算和平台能力 MAY 是硬约束，默认实现 MUST NOT 把对外开口设计成主人审批。Outbox MUST 有：
 
 - idempotency key；
 - target person/account/conversation；
@@ -544,7 +548,7 @@ Channel adapter MUST 实现统一 inbound/outbound 接口，并声明能力：�
 
 ### §13.4 通用 webhook 边缘
 
-平台适配器 SHOULD 收敛到一个通用 inbound webhook 协议：签名 MUST 覆盖精确请求体和新鲜时间戳；过期请求 MUST 拒绝；重放 MUST 依靠稳定 request key 幂等；签名只证明来自适配器，不证明外部账号属于某个 Person。外部身份仍 MUST 经过已验证绑定才能合并。
+平台 connector SHOULD 收敛到一个通用 inbound webhook/IPC 协议：签名 MUST 覆盖精确请求体和新鲜时间戳，并按 plugin/channel 使用独立密钥；过期请求 MUST 拒绝；重放 MUST 依靠稳定 request key 幂等；签名只证明来自某个已注册 connector，不证明外部账号属于某个 Person。外部身份仍 MUST 经过已验证绑定才能合并。connector MUST NOT 直接写 memory、persona 或 SELF。
 
 ---
 

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -18,9 +17,6 @@ func TestDefaultResolveAndValidate(t *testing.T) {
 	}
 	if c.Memory.DreamHour != 3 {
 		t.Fatalf("dream hour = %d", c.Memory.DreamHour)
-	}
-	if !strings.Contains(c.Redacted().Channels.SnowLuma.WSURL, "127.0.0.1") {
-		t.Fatalf("default snowluma ws missing")
 	}
 }
 
@@ -42,9 +38,8 @@ func TestValidateRejectsBadTimezoneAndClock(t *testing.T) {
 func TestRedactedHidesSecrets(t *testing.T) {
 	c := Default()
 	c.Brain.APIKey = "sk-secret"
-	c.Channels.SnowLuma.Token = "token-secret"
 	r := c.Redacted()
-	if r.Brain.APIKey != "" || r.Channels.SnowLuma.Token != "***" {
+	if r.Brain.APIKey != "" {
 		t.Fatalf("redaction failed: %+v", r)
 	}
 }

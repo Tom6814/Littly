@@ -17,6 +17,7 @@ import (
 
 	"github.com/tom6814/littly/internal/littly/brain"
 	"github.com/tom6814/littly/internal/littly/config"
+	"github.com/tom6814/littly/internal/littly/gateway"
 	"github.com/tom6814/littly/internal/littly/kernel"
 	"github.com/tom6814/littly/internal/littly/life"
 	"github.com/tom6814/littly/internal/littly/llm"
@@ -57,6 +58,7 @@ func main() {
 	ownerToken := flag.String("owner-token", os.Getenv("LITTLY_V3_OWNER_TOKEN"), "owner bearer token for the local API")
 	webhookURL := flag.String("webhook-url", os.Getenv("LITTLY_V3_WEBHOOK_URL"), "generic outbound webhook URL for non-local channels")
 	webhookSecret := flag.String("webhook-secret", os.Getenv("LITTLY_V3_WEBHOOK_SECRET"), "optional HMAC secret for outbound webhook delivery")
+	channelPluginsPath := flag.String("channel-plugins", os.Getenv("LITTLY_V3_CHANNEL_PLUGINS"), "JSON registry for external channel connector plugins")
 	growthModelName := flag.String("growth-model", os.Getenv("LITTLY_GROWTH_MODEL"), "optional separate model for long-horizon Growth; empty uses the main Brain")
 	flag.Parse()
 
@@ -116,15 +118,31 @@ func main() {
 	var channel brain.Channel = stdoutChannel{}
 	if *serve {
 		localChannel := server.NewLocalChannel(kernel.RealClock{})
-		channel = localChannel
-		if strings.TrimSpace(*webhookURL) != "" {
-			webhook, err := server.NewWebhookChannel(*webhookURL, *webhookSecret, 10*time.Second, kernel.RealClock{})
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "configure webhook channel: %v\n", err)
+		router := gateway.NewRouter(localChannel, kernel.RealClock{})
+		pluginConfigs, err := gateway.LoadPluginsFile(*channelPluginsPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "load channel plugins: %v\n", err)
+			os.Exit(1)
+		}
+		for _, plugin := range pluginConfigs {
+			if err := router.RegisterPlugin(plugin); err != nil {
+				fmt.Fprintf(os.Stderr, "configure channel plugin: %v\n", err)
 				os.Exit(1)
 			}
-			channel = server.RoutedChannel{Local: localChannel, External: webhook}
 		}
+		// Keep the legacy single-webhook configuration as one wildcard connector.
+		// New deployments should register named per-channel plugins instead.
+		if strings.TrimSpace(*webhookURL) != "" {
+			if err := router.RegisterPlugin(gateway.PluginConfig{
+				Name: "legacy-webhook", DisplayName: "Generic Webhook", Channels: []string{"*"},
+				URL: *webhookURL, Secret: *webhookSecret, Timeout: 10 * time.Second,
+				Capabilities: brain.ChannelCapabilities{Text: true, Reply: true},
+			}); err != nil {
+				fmt.Fprintf(os.Stderr, "configure webhook connector: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		channel = router
 	}
 	runtime, err := server.OpenRuntime(server.RuntimeConfig{
 		DataDir: *dataDir, PostgresDSN: *postgresDSN, TimeZone: *timeZone, BackgroundTokenBudget: *backgroundBudget, ProactivePerDay: *proactivePerDay, TraceRetentionDays: *traceRetentionDays,

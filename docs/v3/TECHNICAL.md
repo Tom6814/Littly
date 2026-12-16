@@ -13,10 +13,11 @@ V3 目前包含：
 - 对话与记忆：对话 fast path、append-only SourceEvent、记忆投影、时间精度、来源与受众边界
 - 生活循环：NOW、目标、活动、主动承诺、Dream 与 Growth
 - 行动能力：ACP 工作契约、工作区沙箱、执行回执、预算与审计
+- 外部社交：统一 Message Gateway、独立 connector 插件、微信 OpeniLink 与 QQ OneBot 第一阶段文本链路
 - 可观测性：受控 Reasoning Trace、工具调用回放、trace 健康状态、保留期清理和失败可见性
 - Web 界面：`littly-ui` 提供 Living、Talk、Chronicle、Self 与 Observatory
 
-这仍是早期 V3 版本。外部渠道、长期真实托管、真实旧数据迁移演练、更多模型适配和长期人格连续性验证仍需要继续建设。
+这仍是早期 V3 版本。长期真实托管、真实旧数据迁移演练、更多模型适配、外部渠道真实账号验收和长期人格连续性验证仍需要继续建设。
 
 ## 运行配置
 
@@ -51,16 +52,22 @@ go run ./cmd/littly-v3 -serve -addr 127.0.0.1:18080
 | `LITTLY_V3_TIMEZONE` / `-timezone` | 安静时段、Dream/Growth 判断所用 IANA 时区 | 主机本地时区 |
 | `LITTLY_V3_TRACE_RETENTION_DAYS` | Reasoning Trace 保留天数；负数不自动清理 | `30` |
 | `LITTLY_FORMAT` / `LITTLY_MODEL` / `LITTLY_BASE_URL` | 可选的启动时模型预配置；通常由 Onboarding 保存 | OpenAI 兼容默认 |
+| `LITTLY_V3_CHANNEL_PLUGINS` / `-channel-plugins` | 外部渠道 connector registry JSON | 空 |
+
+外部渠道部署、密钥边界、connector 命令和验收限制见 [CHANNELS.md](CHANNELS.md)。
 
 ## 验证
 
 核心检查：
 
 ```bash
-GOTOOLCHAIN=local go test ./internal/littly/... ./cmd/littly-v3 ./cmd/littly-v3-migrate -count=1
-GOTOOLCHAIN=local go vet ./internal/littly/... ./cmd/littly-v3 ./cmd/littly-v3-migrate
+GOTOOLCHAIN=local go test ./internal/littly/... ./cmd/littly-v3 ./cmd/littly-v3-migrate ./plugins/... ./cmd/littly-channel-fake ./cmd/littly-channel-wechat ./cmd/littly-channel-qq -count=1
+GOTOOLCHAIN=local go vet ./internal/littly/... ./cmd/littly-v3 ./cmd/littly-v3-migrate ./plugins/... ./cmd/littly-channel-fake ./cmd/littly-channel-wechat ./cmd/littly-channel-qq
 go build ./cmd/littly-v3
 go build ./cmd/littly-v3-migrate
+go build ./cmd/littly-channel-fake
+go build ./cmd/littly-channel-wechat
+go build ./cmd/littly-channel-qq
 cd littly-ui && pnpm install --frozen-lockfile && pnpm build
 ```
 
@@ -103,6 +110,7 @@ GOTOOLCHAIN=local go test ./internal/littly/store ./internal/littly/memory ./int
 - `cmd/littly-v3` — 当前本地产品入口
 - `cmd/littly-v3-migrate` — v2 → v3 migration dry-run 工具
 - `internal/littly/` — V3 domain core：brain、life、memory、persona、social、store、server、tools、acp
+- `plugins/`、`cmd/littly-channel-*` — 独立渠道 connector：fake、微信 OpeniLink、QQ OneBot
 - `littly-ui/` — 当前 V3 Web 界面
 
 ## 贡献与安全
