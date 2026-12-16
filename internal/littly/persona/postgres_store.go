@@ -92,6 +92,13 @@ func (s *PostgresStore) migrate() error {
 			created_at BIGINT NOT NULL,
 			updated_at BIGINT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS v3_card_profiles (
+			instance_id TEXT PRIMARY KEY,
+			contacts_json TEXT NOT NULL,
+			avatar_content_type TEXT NOT NULL,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS v3_workspace_items (
 			id TEXT PRIMARY KEY,
 			instance_id TEXT NOT NULL,
@@ -481,6 +488,39 @@ func (s *PostgresStore) PutIdentityProfile(ctx context.Context, profile Identity
 		ON CONFLICT(instance_id) DO UPDATE SET name=excluded.name, nickname=excluded.nickname,
 		birth_date=excluded.birth_date, updated_at=excluded.updated_at`,
 		profile.InstanceID, profile.Name, profile.Nickname, profile.BirthDate, unixNano(profile.CreatedAt), unixNano(profile.UpdatedAt))
+	return err
+}
+
+func (s *PostgresStore) CardProfile(ctx context.Context, instanceID string) (CardProfile, bool, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT contacts_json, avatar_content_type, created_at, updated_at FROM v3_card_profiles WHERE instance_id = ?`, instanceID)
+	var raw, avatarType string
+	var created, updated int64
+	if err := row.Scan(&raw, &avatarType, &created, &updated); err == sql.ErrNoRows {
+		return CardProfile{}, false, nil
+	} else if err != nil {
+		return CardProfile{}, false, err
+	}
+	var contacts []CardContactMethod
+	if err := json.Unmarshal([]byte(raw), &contacts); err != nil {
+		return CardProfile{}, false, fmt.Errorf("decode card contacts: %w", err)
+	}
+	profile := CardProfile{InstanceID: instanceID, AvatarContentType: avatarType, Contacts: contacts, CreatedAt: nanoTime(created), UpdatedAt: nanoTime(updated)}
+	return profile, true, nil
+}
+
+func (s *PostgresStore) PutCardProfile(ctx context.Context, profile CardProfile) error {
+	if err := ValidateCardProfile(profile); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(profile.Contacts)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO v3_card_profiles(instance_id, contacts_json, avatar_content_type, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(instance_id) DO UPDATE SET contacts_json=excluded.contacts_json,
+		avatar_content_type=excluded.avatar_content_type, updated_at=excluded.updated_at`,
+		profile.InstanceID, string(raw), profile.AvatarContentType, unixNano(profile.CreatedAt), unixNano(profile.UpdatedAt))
 	return err
 }
 

@@ -367,6 +367,25 @@ export interface SetupCompleteResponse extends SetupStatus {
   owner_token?: string
 }
 
+
+export interface CardContactMethod {
+  id: string
+  channel: string
+  label?: string
+  account?: string
+  qr_text?: string
+  visible: boolean
+}
+
+export interface PersonalCard {
+  name: string
+  nickname?: string
+  avatar_url?: string
+  contacts: CardContactMethod[]
+  updated_at?: string
+  initialized: boolean
+}
+
 export interface IdentityProfile {
   instance_id?: string
   name: string

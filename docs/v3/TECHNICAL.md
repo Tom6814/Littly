@@ -19,6 +19,21 @@ V3 目前包含：
 
 这仍是早期 V3 版本。长期真实托管、真实旧数据迁移演练、更多模型适配、外部渠道真实账号验收和长期人格连续性验证仍需要继续建设。
 
+
+## 个人名片与开放接口
+
+初始化完成后，`/` 是她的个人名片。名片只暴露她选择公开的联系方式；隐藏的渠道和账户不会出现在公开响应里，也不会生成可访问的二维码。
+
+- `GET /v3/card` — 公开名片：名字、昵称、头像地址和 `visible=true` 的联系方式。
+- `GET /v3/card/avatar` — 公开头像图片。
+- `GET /v3/card/qr/{id}` — 已公开联系方式的二维码图片；隐藏联系方式返回 404。
+- `GET /v3/card/settings` — owner 名片设置，包含隐藏联系方式。
+- `PUT /v3/card/settings` — owner 更新联系方式与显示开关。
+- `POST /v3/card/avatar` — owner 上传 PNG/JPEG/WebP 头像，最大 2 MiB。
+- `DELETE /v3/card/avatar` — owner 移除头像。
+
+联系方式是开放结构：`channel` 可填写 `wechat`、`qq`、`email` 或未来新增渠道，`account` 与 `qr_text` 至少保留一个。二维码内容只在对应联系方式公开后展示。
+
 ## 运行配置
 
 要求：Go（版本见 `go.mod`）、Node 22、pnpm 10。本地首次运行不需要 Docker。

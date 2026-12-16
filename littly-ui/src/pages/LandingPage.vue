@@ -1,9 +1,60 @@
 <script setup lang="ts">
+import { onMounted, ref } from 'vue'
 import { ArrowDown, ArrowRight } from 'lucide-vue-next'
+import { api } from '@/api/client'
+import type { PersonalCard } from '@/api/types'
+
+const card = ref<PersonalCard | null>(null)
+
+onMounted(async () => {
+  try {
+    card.value = await api.publicCard()
+  } catch {
+    card.value = null
+  }
+})
+
+function displayContactName(contact: { label?: string; channel: string }): string {
+  return contact.label || contact.channel
+}
 </script>
 
 <template>
-  <main class="landing-page">
+  <main v-if="card?.initialized" class="card-page">
+    <RouterLink to="/space" class="card-enter" aria-label="进入生活空间">
+      <ArrowRight :size="17" />
+    </RouterLink>
+    <section class="personal-card" aria-label="她的名片">
+      <div class="card-avatar">
+        <img v-if="card.avatar_url" :src="card.avatar_url" :alt="`${card.name} 的头像`" />
+        <svg v-else viewBox="0 0 128 128" aria-hidden="true">
+          <rect width="128" height="128" rx="36" fill="currentColor" opacity="0.16" />
+          <circle cx="64" cy="64" r="30" fill="none" stroke="currentColor" stroke-width="7" opacity="0.38" />
+          <circle cx="64" cy="64" r="15" fill="currentColor" />
+        </svg>
+      </div>
+      <h1>{{ card.nickname || card.name }}</h1>
+      <p v-if="card.nickname && card.name !== card.nickname" class="card-real-name">{{ card.name }}</p>
+      <div v-if="card.contacts.length" class="contact-list" aria-label="联系方式">
+        <article v-for="contact in card.contacts" :key="contact.id" class="contact-item">
+          <div class="contact-copy">
+            <strong>{{ displayContactName(contact) }}</strong>
+            <span v-if="contact.account">{{ contact.account }}</span>
+          </div>
+          <img v-if="contact.qr_text" class="contact-qr" :src="`/v3/card/qr/${contact.id}`" :alt="`${displayContactName(contact)}二维码`" />
+        </article>
+      </div>
+    </section>
+    <footer class="card-footer" aria-label="Littly">
+      <svg class="footer-mark" viewBox="0 0 128 128" aria-hidden="true">
+        <rect width="128" height="128" rx="36" fill="currentColor" opacity="0.16" />
+        <circle cx="64" cy="64" r="30" fill="none" stroke="currentColor" stroke-width="7" opacity="0.38" />
+        <circle cx="64" cy="64" r="15" fill="currentColor" />
+      </svg>
+      <span>littly</span>
+    </footer>
+  </main>
+  <main v-else class="landing-page">
     <section class="landing-hero" aria-label="Littly">
       <div class="landing-center">
         <div class="landing-mark" aria-hidden="true">
@@ -209,4 +260,140 @@ h1 {
   outline: 2px solid var(--md-primary);
   outline-offset: 5px;
 }
+
+.card-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  position: relative;
+  background:
+    radial-gradient(circle at 50% 28%, color-mix(in srgb, var(--md-primary) 9%, transparent), transparent 28rem),
+    var(--md-surface);
+  color: var(--md-on-surface);
+  padding: 48px 28px 84px;
+}
+
+.card-enter {
+  position: fixed;
+  top: 24px;
+  right: 24px;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--radius-pill);
+  display: grid;
+  place-items: center;
+  color: var(--md-on-surface-variant);
+  transition: color var(--dur-fast) var(--ease-emphasized), border-color var(--dur-fast) var(--ease-emphasized);
+}
+
+.card-enter:hover {
+  color: var(--md-primary);
+  border-color: var(--md-primary);
+}
+
+.personal-card {
+  width: min(100%, 430px);
+  display: grid;
+  justify-items: center;
+  text-align: center;
+}
+
+.card-avatar {
+  width: 132px;
+  height: 132px;
+  border-radius: 40px;
+  overflow: hidden;
+  color: var(--md-primary);
+  background: var(--md-primary-container);
+  box-shadow: var(--glisse-rim);
+}
+
+.card-avatar img,
+.card-avatar svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.personal-card h1 {
+  margin: 28px 0 0;
+  font-size: clamp(2.2rem, 7vw, 3.5rem);
+  line-height: 1.05;
+  letter-spacing: -0.055em;
+  font-weight: 640;
+}
+
+.card-real-name {
+  margin: 8px 0 0;
+  color: var(--md-on-surface-variant);
+  font-size: var(--text-base);
+}
+
+.contact-list {
+  width: 100%;
+  margin-top: 40px;
+  display: grid;
+  gap: 12px;
+}
+
+.contact-item {
+  min-height: 66px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 24px;
+  padding: 13px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: color-mix(in srgb, var(--md-surface-container-low) 62%, transparent);
+}
+
+.contact-copy {
+  min-width: 0;
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+  text-align: left;
+}
+
+.contact-copy strong {
+  font-size: var(--text-base);
+  font-weight: 620;
+}
+
+.contact-copy span {
+  max-width: 240px;
+  overflow-wrap: anywhere;
+  color: var(--md-on-surface-variant);
+  font-size: var(--text-sm);
+}
+
+.contact-qr {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  background: white;
+}
+
+.card-footer {
+  position: fixed;
+  left: 22px;
+  right: 22px;
+  bottom: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--md-on-surface-variant);
+  font-size: var(--text-sm);
+  letter-spacing: 0.02em;
+}
+
+.footer-mark {
+  width: 22px;
+  height: 22px;
+  color: var(--md-primary);
+}
+
 </style>

@@ -78,6 +78,7 @@ type Runtime struct {
 	Clock         kernel.Clock
 	Channel       brain.Channel
 	WorkspaceRoot string
+	DataDir       string
 	TraceStore    *observability.Store
 	TraceHealth   *observability.HealthTracker
 	traceSweeper  *observability.RetentionSweeper
@@ -330,8 +331,8 @@ func OpenRuntime(config RuntimeConfig, model brain.ChatModel, channel brain.Chan
 		return nil, err
 	}
 	return &Runtime{
-		InstanceID: config.InstanceID,
-		Events:     events, Projections: projections, Persona: personaStore,
+		InstanceID: config.InstanceID, DataDir: config.DataDir,
+		Events: events, Projections: projections, Persona: personaStore,
 		Conversation: conversation, Proactive: proactive, Outbox: outbox,
 		Life: lifeLoop, Signals: signalBus, Activity: activity, Budget: budget, Attention: tracker,
 		Now: nowService, Tools: registry, MCPRouter: mcpRouter, ACP: acpCoordinator, Clock: clock,

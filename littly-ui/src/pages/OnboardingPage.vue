@@ -16,6 +16,7 @@ import {
   Sparkles,
   XCircle,
 } from 'lucide-vue-next'
+import CardSettingsEditor from '@/components/CardSettingsEditor.vue'
 import { api } from '@/api/client'
 import type { IdentityProfile, IdentitySeed, ProviderDescriptor, SetupStatus, SetupTestReport } from '@/api/types'
 import { markSetupCompleted } from '@/router'
@@ -70,6 +71,7 @@ const profileBirthDate = ref('')
 const profileBirthDateInput = ref<HTMLInputElement | null>(null)
 const profileBirthDateBadInput = ref(false)
 const savingProfile = ref(false)
+const cardEditor = ref<{ saveContacts: () => Promise<boolean> } | null>(null)
 
 // Optional first-run identity seed. The raw description stays transient in the
 // page; only the reviewed structured seed is submitted for persistence.
@@ -324,6 +326,9 @@ async function saveProfileAndContinue() {
   }
   savingProfile.value = true
   try {
+    if (cardEditor.value && !(await cardEditor.value.saveContacts())) {
+      return
+    }
     const saved: IdentityProfile = await api.saveIdentityProfile({
       name: profileName.value.trim(),
       nickname: profileNickname.value.trim() || undefined,
@@ -399,7 +404,7 @@ async function skipIdentitySeed() {
   await finishOnboarding()
 }
 
-function enterSpace(target: '/space' | '/space/talk') {
+function enterSpace(target: '/' | '/space' | '/space/talk') {
   markSetupCompleted()
   router.push(target)
 }
@@ -830,6 +835,10 @@ onMounted(loadStatus)
               </label>
             </div>
 
+            <div class="card-settings-section">
+              <CardSettingsEditor ref="cardEditor" @error="errorMsg = $event" />
+            </div>
+
             <div class="action-row">
               <button type="button" class="btn-secondary" @click="step = 'verify'">
                 <ArrowLeft :size="15" />
@@ -1009,8 +1018,8 @@ onMounted(loadStatus)
               <span>开始第一次交谈</span>
               <ArrowRight :size="16" />
             </button>
-            <button type="button" class="btn-secondary" @click="enterSpace('/space')">
-              先去看看「此刻」
+            <button type="button" class="btn-secondary" @click="enterSpace('/')">
+              先看看她的名片
             </button>
           </div>
         </section>

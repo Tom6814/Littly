@@ -162,6 +162,24 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  publicCard: () => request<import('./types').PersonalCard>('/v3/card'),
+  cardSettings: () => request<import('./types').PersonalCard>('/v3/card/settings'),
+  saveCardSettings: (contacts: import('./types').CardContactMethod[]) =>
+    request<import('./types').PersonalCard>('/v3/card/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ contacts }),
+    }),
+  uploadCardAvatar: (file: File) =>
+    request<import('./types').PersonalCard>('/v3/card/avatar', {
+      method: 'POST',
+      headers: { 'Content-Type': file.type },
+      body: file,
+    }),
+  deleteCardAvatar: () =>
+    request<import('./types').PersonalCard>('/v3/card/avatar', {
+      method: 'DELETE',
+    }),
+
   now: () => request<NowState>('/v3/now'),
   status: () => request<RuntimeStatus>('/v3/status'),
   budget: () => request<BudgetSnapshot>('/v3/budget'),
