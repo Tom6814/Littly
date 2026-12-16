@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tom6814/littly/internal/littly/kernel"
@@ -112,6 +113,13 @@ type ConversationResult struct {
 	PromptStaticHash string                 `json:"prompt_static_hash,omitempty"`
 }
 
+type conversationTurnInflight struct {
+	fingerprint string
+	done        chan struct{}
+	result      ConversationResult
+	err         error
+}
+
 // ConversationService owns the user-facing fast path. It records facts first,
 // uses the slow life loop only as an observer, and never lets a failed model
 // turn invent a memory.
@@ -131,6 +139,8 @@ type ConversationService struct {
 	situationProvider SituationProvider
 	reasoningHydrator ReasoningHydrator
 	config            ConversationConfig
+	inflightMu        sync.Mutex
+	inflight          map[string]*conversationTurnInflight
 }
 
 func NewConversationService(
@@ -164,6 +174,7 @@ func NewConversationService(
 		store: eventStore, model: model, prompts: prompts, recall: recall,
 		toolExec: toolExec, approver: approver, toolSpecs: append([]tools.Spec(nil), toolSpecs...),
 		channel: channel, clock: clock, config: config,
+		inflight: make(map[string]*conversationTurnInflight),
 	}
 }
 
@@ -209,11 +220,102 @@ func (s *ConversationService) SetIdentity(identity StaticIdentity) {
 	s.config.Identity = identity
 }
 
-func (s *ConversationService) HandleMessage(ctx context.Context, input IncomingMessage) (ConversationResult, error) {
+func (s *ConversationService) HandleMessage(ctx context.Context, input IncomingMessage) (result ConversationResult, err error) {
+	clientSuppliedTime := !input.OccurredAt.IsZero()
 	input = s.normalizeIncoming(input)
 	if input.PersonID == "" || input.ConversationID == "" || input.ActorID == "" || strings.TrimSpace(input.Content) == "" {
 		return ConversationResult{}, fmt.Errorf("conversation input requires person, conversation, actor and content")
 	}
+	if input.RequestKey == "" {
+		return s.handleMessageNormalized(ctx, input)
+	}
+
+	turnID := inputTurnID(input)
+	fingerprint, err := incomingRetryFingerprint(input, clientSuppliedTime)
+	if err != nil {
+		return ConversationResult{}, err
+	}
+	s.inflightMu.Lock()
+	if existing, found := s.inflight[turnID]; found {
+		if existing.fingerprint != fingerprint {
+			s.inflightMu.Unlock()
+			return ConversationResult{}, fmt.Errorf("%w: request key %q already exists with different semantics", store.ErrEventConflict, input.RequestKey)
+		}
+		s.inflightMu.Unlock()
+		select {
+		case <-existing.done:
+			if existing.err != nil {
+				return existing.result, existing.err
+			}
+			result := existing.result
+			result.Duplicate = true
+			return result, nil
+		case <-ctx.Done():
+			return ConversationResult{}, ctx.Err()
+		}
+	}
+	call := &conversationTurnInflight{fingerprint: fingerprint, done: make(chan struct{})}
+	s.inflight[turnID] = call
+	s.inflightMu.Unlock()
+
+	completed := false
+	defer func() {
+		s.inflightMu.Lock()
+		if current, found := s.inflight[turnID]; found && current == call {
+			if completed {
+				call.result, call.err = result, err
+			} else {
+				call.err = errors.New("conversation turn owner interrupted before completion")
+			}
+			delete(s.inflight, turnID)
+			close(call.done)
+		}
+		s.inflightMu.Unlock()
+	}()
+	result, err = s.handleMessageNormalized(ctx, input)
+	completed = true
+	return result, err
+}
+
+type incomingRetryFingerprintData struct {
+	PersonID          string         `json:"person_id"`
+	ConversationID    string         `json:"conversation_id"`
+	ConversationType  string         `json:"conversation_type"`
+	Channel           string         `json:"channel"`
+	ActorID           string         `json:"actor_id"`
+	PeerID            string         `json:"peer_id"`
+	ParticipantIDs    []string       `json:"participant_ids"`
+	AudienceScope     string         `json:"audience_scope"`
+	AudiencePeopleIDs []string       `json:"audience_people_ids"`
+	Content           string         `json:"content"`
+	OccurredAt        string         `json:"occurred_at,omitempty"`
+	ClientTimed       bool           `json:"client_timed"`
+	TimePrecision     string         `json:"time_precision"`
+	ExternalID        string         `json:"external_id"`
+	ReplyTo           string         `json:"reply_to"`
+	Metadata          map[string]any `json:"metadata,omitempty"`
+}
+
+func incomingRetryFingerprint(input IncomingMessage, clientSuppliedTime bool) (string, error) {
+	occurredAt := ""
+	if clientSuppliedTime {
+		occurredAt = input.OccurredAt.UTC().Format(time.RFC3339Nano)
+	}
+	raw, err := json.Marshal(incomingRetryFingerprintData{
+		PersonID: input.PersonID, ConversationID: input.ConversationID, ConversationType: input.ConversationType,
+		Channel: input.Channel, ActorID: input.ActorID, PeerID: input.PeerID,
+		ParticipantIDs: normalizeIDs(input.ParticipantIDs), AudienceScope: input.AudienceScope,
+		AudiencePeopleIDs: normalizeIDs(input.AudiencePeopleIDs), Content: input.Content,
+		OccurredAt: occurredAt, ClientTimed: clientSuppliedTime, TimePrecision: input.TimePrecision,
+		ExternalID: input.ExternalID, ReplyTo: input.ReplyTo, Metadata: input.Metadata,
+	})
+	if err != nil {
+		return "", fmt.Errorf("fingerprint inbound request: %w", err)
+	}
+	return string(raw), nil
+}
+
+func (s *ConversationService) handleMessageNormalized(ctx context.Context, input IncomingMessage) (ConversationResult, error) {
 	ctx, corrID := kernel.EnsureCorrelationID(ctx)
 	eventID := inputEventID(input)
 	turnID := inputTurnID(input)
