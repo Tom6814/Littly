@@ -113,9 +113,6 @@ watch(bindPersonId, (id) => void loadAccounts(id))
   <div class="page-container">
     <header class="page-header">
       <h1>边界、审计与故障恢复</h1>
-      <p class="page-subtitle">
-        Owner 拥有数据边界、身份绑定与紧急恢复权限，所有特权查阅都会先落盘审计事件。
-      </p>
     </header>
 
     <div v-if="error" class="error-banner">{{ error }}</div>
@@ -124,7 +121,7 @@ watch(bindPersonId, (id) => void loadAccounts(id))
     <section class="obs-section">
       <h2>Break-Glass 内心材料审计查阅</h2>
       <p class="meta-line section-note">
-        日记（diary）与悄悄话（whisper）默认不对日常界面暴露。提交理由后系统会先追加审计事件，再返回有限窗口记录。
+查看内心材料会留下记录。请填写明确理由。
       </p>
       <form class="obs-form" @submit.prevent="submitBreakGlass">
         <input
@@ -198,7 +195,7 @@ watch(bindPersonId, (id) => void loadAccounts(id))
     <section class="obs-section">
       <h2>SELF 故障回滚</h2>
       <p class="meta-line section-note">
-        仅在 Growth 出现异常污染时使用，不应用于日常编辑她的人格。
+仅用于异常恢复，不用于日常编辑她的人格。
       </p>
       <form class="obs-form" @submit.prevent="submitRollback">
         <div class="form-inline">

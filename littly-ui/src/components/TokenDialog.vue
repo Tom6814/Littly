@@ -24,7 +24,7 @@ function handleClear() {
 <template>
   <Teleport to="body">
     <div v-if="tokenDialogOpen" class="dialog-backdrop" @click.self="tokenDialogOpen = false">
-      <div class="dialog-card" role="dialog" aria-label="Owner 认证令牌">
+      <div class="dialog-card" role="dialog" aria-label="访问凭证">
         <div class="dialog-header">
           <h2>访问凭证</h2>
           <button
@@ -39,20 +39,20 @@ function handleClear() {
 
         <form class="dialog-body" @submit.prevent="handleSubmit">
           <p class="meta-line">
-            访问日常接口、观测台推理链与 Break-Glass 需要 Owner Bearer 令牌。请粘贴初始化完成时一次性显示的凭证；如果你显式使用 <code>LITTLY_V3_OWNER_TOKEN</code> 启动，也可以填写该值。令牌仅保存在当前标签页的 sessionStorage 中。
+            请输入初始化时保存的访问凭证。
           </p>
-          <label class="field-label" for="owner-token-input">Owner Bearer Token</label>
+          <label class="field-label" for="owner-token-input">访问凭证</label>
           <input
             id="owner-token-input"
             v-model="draft"
             type="password"
             class="field-input"
-            placeholder="输入运行时配置的 owner token"
+            placeholder="粘贴访问凭证"
             autocomplete="off"
           />
           <div class="dialog-actions">
             <button v-if="ownerToken" type="button" class="btn-secondary" @click="handleClear">
-              清除令牌
+              清除
             </button>
             <button type="submit" class="btn-primary">保存凭证</button>
           </div>

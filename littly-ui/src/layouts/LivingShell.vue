@@ -16,10 +16,10 @@ import { ownerToken, themeMode, toggleTheme, tokenDialogOpen } from '@/composabl
 const route = useRoute()
 
 const navItems = [
-  { to: '/', label: '此刻', icon: Compass, match: (p: string) => p === '/' },
-  { to: '/talk', label: '交谈', icon: MessageCircle, match: (p: string) => p.startsWith('/talk') },
-  { to: '/chronicle', label: '记叙', icon: BookOpen, match: (p: string) => p.startsWith('/chronicle') },
-  { to: '/self', label: '她自己', icon: Feather, match: (p: string) => p.startsWith('/self') },
+  { to: '/space', label: '此刻', icon: Compass, match: (p: string) => p === '/space' },
+  { to: '/space/talk', label: '交谈', icon: MessageCircle, match: (p: string) => p.startsWith('/space/talk') },
+  { to: '/space/chronicle', label: '记叙', icon: BookOpen, match: (p: string) => p.startsWith('/space/chronicle') },
+  { to: '/space/self', label: '她自己', icon: Feather, match: (p: string) => p.startsWith('/space/self') },
 ]
 </script>
 
@@ -63,7 +63,7 @@ const navItems = [
           type="button"
           class="rail-util"
           :class="{ 'has-token': Boolean(ownerToken) }"
-          :title="ownerToken ? '已配置 Owner 令牌' : '配置 Owner 令牌'"
+          :title="ownerToken ? '已保存访问凭证' : '填写访问凭证'"
           aria-label="访问凭证"
           @click="tokenDialogOpen = true"
         >

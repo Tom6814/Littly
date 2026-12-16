@@ -82,24 +82,24 @@ func SupportedProviderDescriptors() []ProviderDescriptor {
 		switch f {
 		case llm.FormatOpenAI:
 			d.Label = "OpenAI 兼容 / DeepSeek"
-			d.Description = "标准 Chat Completions 协议，支持 DeepSeek、OpenAI 及自定义兼容 Endpoint"
+			d.Description = "适合 DeepSeek 和 OpenAI 兼容服务"
 			d.DefaultModel = "deepseek-flash"
 		case llm.FormatResponses:
 			d.Label = "OpenAI Responses API"
-			d.Description = "OpenAI 新一代 Responses 协议，原生支持推理链与工具调用"
+			d.Description = "适合 OpenAI Responses 模型"
 			d.DefaultBaseURL = "https://api.openai.com/v1"
 			d.DefaultModel = "gpt-4.1-mini"
 		case llm.FormatAnthropic:
 			d.Label = "Anthropic Messages API"
-			d.Description = "Claude 官方 Messages 协议，支持原生思考与工具调用"
+			d.Description = "适合 Claude 模型"
 			d.DefaultModel = "claude-sonnet-4-20250514"
 		case llm.FormatGoogle:
 			d.Label = "Google Gemini API"
-			d.Description = "Gemini generateContent 协议"
+			d.Description = "适合 Gemini 模型"
 			d.DefaultModel = "gemini-2.5-flash"
 		case llm.FormatLocal:
-			d.Label = "离线本地开发模型"
-			d.Description = "无需 API Key 的确定性本地回环模型，仅用于开发验证"
+			d.Label = "离线测试模型"
+			d.Description = "只用于本地界面测试，不需要密钥"
 			d.DefaultBaseURL = ""
 			d.DefaultModel = "local-dev"
 		}
@@ -397,17 +397,17 @@ func (m *SetupManager) Status() SetupStatusResponse {
 	checklist := []SetupChecklistItem{
 		{
 			ID:     "runtime",
-			Title:  "本地运行环境与数据存储",
+			Title:  "本地数据",
 			Level:  "required",
 			Status: boolStatus(rtHealthy, "done", "failed"),
-			Detail: "Event Store、记忆投影、Persona 与 Trace 存储均自动初始化",
+			Detail: "本地数据已准备好",
 		},
 		{
 			ID:     "main_model",
 			Title:  "主语言模型配置",
 			Level:  "required",
 			Status: boolStatus(modelConfigured, "done", "pending"),
-			Detail: fmt.Sprintf("当前协议 %s · 模型 %s", pubMain.Format, pubMain.Model),
+			Detail: fmt.Sprintf("当前模型：%s", pubMain.Model),
 		},
 		{
 			ID:     "connection_test",
@@ -418,10 +418,10 @@ func (m *SetupManager) Status() SetupStatusResponse {
 		},
 		{
 			ID:     "growth_model",
-			Title:  "独立 Growth 后台模型（可选）",
+			Title:  "后台成长模型（可选）",
 			Level:  "optional",
 			Status: boolStatus(pubGrowth != nil, "done", "pending"),
-			Detail: "未单独配置时自动复用主模型",
+			Detail: "未单独配置时使用主模型",
 		},
 	}
 
@@ -463,9 +463,9 @@ func testChecklistDetail(rep *SetupTestReport, envReady bool) string {
 		return rep.Summary
 	}
 	if envReady {
-		return "已通过运行环境凭证就绪"
+		return "连接可用"
 	}
-	return "配置完成后请点击“测试连接”验证模型实际可用"
+	return "保存后测试连接"
 }
 
 func (m *SetupManager) runtimeChecksLocked() []SetupCheckItem {
@@ -473,27 +473,27 @@ func (m *SetupManager) runtimeChecksLocked() []SetupCheckItem {
 	checks := []SetupCheckItem{
 		{
 			ID:     "event_store",
-			Label:  "事实事件库 (Event Store)",
+			Label:  "本地记忆",
 			Status: boolStatus(rt != nil && rt.Events != nil, "passed", "failed"),
-			Detail: "Append-only SourceEvent 存储已连接",
+			Detail: "已连接",
 		},
 		{
 			ID:     "projections",
-			Label:  "记忆与知识投影库",
+			Label:  "记忆与目标",
 			Status: boolStatus(rt != nil && rt.Projections != nil, "passed", "failed"),
-			Detail: "Memory / Knowledge / Goals 投影索引就绪",
+			Detail: "已准备好",
 		},
 		{
 			ID:     "persona_social",
-			Label:  "自我认知与关系库",
+			Label:  "自我与关系",
 			Status: boolStatus(rt != nil && rt.Persona != nil && rt.Social != nil, "passed", "failed"),
-			Detail: "SELF / NOW / Relationships 存储就绪",
+			Detail: "已准备好",
 		},
 		{
 			ID:     "trace_store",
-			Label:  "受控推理链存储",
+			Label:  "诊断记录",
 			Status: boolStatus(rt != nil && rt.TraceStore != nil, "passed", "failed"),
-			Detail: "仅在观测台可见，与日常记忆隔离",
+			Detail: "已准备好",
 		},
 	}
 	return checks
@@ -682,8 +682,8 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 	normFmt, err := llm.NormalizeFormat(eff.Format)
 	if err != nil || strings.TrimSpace(eff.Model) == "" {
 		checks = append(checks, SetupCheckItem{
-			ID: "fields", Label: "配置字段校验", Status: "failed",
-			Detail: "请确认已选择有效协议并填写 Model ID",
+			ID: "fields", Label: "配置检查", Status: "failed",
+			Detail: "请填写模型名称",
 		})
 		return m.recordTest(SetupTestReport{
 			OK: false, TestedAt: time.Now().UTC(), ErrorCode: "invalid_fields",
@@ -691,8 +691,8 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 		})
 	}
 	checks = append(checks, SetupCheckItem{
-		ID: "fields", Label: "配置字段校验", Status: "passed",
-		Detail: fmt.Sprintf("协议 %s · 模型 %s", normFmt, eff.Model),
+		ID: "fields", Label: "配置检查", Status: "passed",
+		Detail: fmt.Sprintf("模型：%s", eff.Model),
 	})
 
 	// Step 2: Client initialization & API key presence
@@ -702,7 +702,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 	if err != nil {
 		code, friendly := classifyTestError(err, eff.APIKey)
 		checks = append(checks, SetupCheckItem{
-			ID: "client", Label: "凭证与 Endpoint 初始化", Status: "failed", Detail: friendly,
+			ID: "client", Label: "连接准备", Status: "failed", Detail: friendly,
 		})
 		return m.recordTest(SetupTestReport{
 			OK: false, TestedAt: time.Now().UTC(), ErrorCode: code,
@@ -710,8 +710,8 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 		})
 	}
 	checks = append(checks, SetupCheckItem{
-		ID: "client", Label: "凭证与 Endpoint 初始化", Status: "passed",
-		Detail: "客户端已按服务端协议初始化（密钥仅在服务端使用）",
+		ID: "client", Label: "连接准备", Status: "passed",
+		Detail: "连接配置有效",
 	})
 
 	// Step 3: Real minimal text generation ping
@@ -729,7 +729,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 	if err != nil {
 		code, friendly := classifyTestError(err, eff.APIKey)
 		checks = append(checks, SetupCheckItem{
-			ID: "text_generation", Label: "基础对话响应验证", Status: "failed",
+			ID: "text_generation", Label: "对话响应", Status: "failed",
 			Detail: friendly, Duration: dur,
 		})
 		return m.recordTest(SetupTestReport{
@@ -739,8 +739,8 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 	}
 	if strings.TrimSpace(resp.Content) == "" && strings.TrimSpace(resp.ReasoningContent) == "" {
 		checks = append(checks, SetupCheckItem{
-			ID: "text_generation", Label: "基础对话响应验证", Status: "failed",
-			Detail: "模型返回为空内容，协议或模型输出格式不符合预期", Duration: dur,
+			ID: "text_generation", Label: "对话响应", Status: "failed",
+			Detail: "模型没有返回内容", Duration: dur,
 		})
 		return m.recordTest(SetupTestReport{
 			OK: false, TestedAt: time.Now().UTC(), ErrorCode: "empty_response",
@@ -748,8 +748,8 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 		})
 	}
 	checks = append(checks, SetupCheckItem{
-		ID: "text_generation", Label: "基础对话响应验证", Status: "passed",
-		Detail: fmt.Sprintf("模型已正常返回响应（%dms）", dur), Duration: dur,
+		ID: "text_generation", Label: "对话响应", Status: "passed",
+		Detail: fmt.Sprintf("正常回应（%dms）", dur), Duration: dur,
 	})
 
 	// Step 4: Optional separate Tool Calling check (never conflated with text generation)
@@ -774,19 +774,19 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 		if tErr != nil {
 			_, friendly := classifyTestError(tErr, eff.APIKey)
 			checks = append(checks, SetupCheckItem{
-				ID: "tool_calling", Label: "Tool Calling 协议检查", Status: "failed",
-				Detail: "基础对话可用，但附带 Tool Schema 时返回错误：" + friendly, Duration: tDur,
+				ID: "tool_calling", Label: "工具使用", Status: "failed",
+				Detail: "工具使用检查失败：" + friendly, Duration: tDur,
 			})
 		} else {
 			checks = append(checks, SetupCheckItem{
-				ID: "tool_calling", Label: "Tool Calling 协议检查", Status: "passed",
-				Detail: fmt.Sprintf("协议接受工具声明并正常返回（%dms）", tDur), Duration: tDur,
+				ID: "tool_calling", Label: "工具使用", Status: "passed",
+				Detail: fmt.Sprintf("工具使用正常（%dms）", tDur), Duration: tDur,
 			})
 		}
 	} else {
 		checks = append(checks, SetupCheckItem{
-			ID: "tool_calling", Label: "Tool Calling 协议检查", Status: "skipped",
-			Detail: "未勾选工具协议专项验证（与基础对话验证独立区分）",
+			ID: "tool_calling", Label: "工具使用", Status: "skipped",
+			Detail: "未检查",
 		})
 	}
 
@@ -797,7 +797,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 
 	return m.recordTest(SetupTestReport{
 		OK: true, TestedAt: time.Now().UTC(),
-		Summary: "模型连接与基础响应验证通过，可以进入 Littly 的生活空间。",
+		Summary: "连接成功，可以开始了。",
 		Checks:  checks,
 	})
 }

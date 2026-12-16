@@ -86,10 +86,10 @@ const selectedProvider = computed(() =>
 const stepList: Array<{ id: Step; label: string }> = [
   { id: 'welcome', label: '初见' },
   { id: 'model', label: '模型连接' },
-  { id: 'verify', label: '验证与环境' },
+  { id: 'verify', label: '连接检查' },
   { id: 'profile', label: '基本身份' },
   { id: 'identity', label: '身份设想' },
-  { id: 'review', label: '确认种子' },
+  { id: 'review', label: '确认身份' },
   { id: 'ready', label: '进入空间' },
 ]
 
@@ -160,7 +160,7 @@ async function loadStatus() {
     }
   } catch (e) {
     backendUnavailable.value = true
-    errorMsg.value = e instanceof Error ? e.message : '无法连接到 Littly V3 后端 Runtime'
+    errorMsg.value = e instanceof Error ? e.message : '暂时无法连接到本地服务'
   } finally {
     loading.value = false
   }
@@ -189,7 +189,7 @@ async function saveAndContinueToVerify() {
   errorMsg.value = ''
   noticeMsg.value = ''
   if (!modelId.value.trim()) {
-    errorMsg.value = '请填写 Model ID'
+    errorMsg.value = '请填写模型名称'
     return
   }
   saving.value = true
@@ -218,7 +218,7 @@ async function saveAndContinueToVerify() {
     growthApiKey.value = ''
     clearSavedKey.value = false
     applyStatus(st)
-    noticeMsg.value = '配置已安全保存至本地服务端，正在进入连接验证。'
+    noticeMsg.value = '模型配置已保存。'
     step.value = 'verify'
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : '保存配置失败'
@@ -279,7 +279,7 @@ function canOpenStep(target: Step): boolean {
 
 function continueToProfile() {
   if (!status.value?.can_complete) {
-    errorMsg.value = '请先完成模型连接验证，再进入基本身份设定。'
+    errorMsg.value = '请先完成连接验证。'
     return
   }
   errorMsg.value = ''
@@ -332,7 +332,7 @@ async function saveProfileAndContinue() {
     profileName.value = saved.name
     profileNickname.value = saved.nickname || ''
     profileBirthDate.value = saved.birth_date || ''
-    noticeMsg.value = '基本身份已保存。生日是日历日期，不会被保存成固定年龄。'
+    noticeMsg.value = '基本身份已保存。'
     step.value = 'identity'
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : '保存基本身份失败'
@@ -346,7 +346,7 @@ async function parseIdentityDescription() {
   errorMsg.value = ''
   noticeMsg.value = ''
   if (!identityRaw.value.trim()) {
-    errorMsg.value = '请先写一段初始身份描述；如果不想设定，可以直接跳过。'
+    errorMsg.value = '先写一点内容，或直接跳过。'
     return
   }
   parsingIdentity.value = true
@@ -354,11 +354,11 @@ async function parseIdentityDescription() {
     const seed = await api.parseIdentitySeed(identityRaw.value.trim())
     seedDraft.value = seed
     step.value = 'review'
-    noticeMsg.value = '已经把描述整理为结构化草稿。请逐项确认，尤其是推断项。'
+    noticeMsg.value = '已整理好，请检查。'
   } catch (e) {
     const raw = e instanceof Error ? e.message : ''
     errorMsg.value = raw.includes('identity seed compiler output is not strict JSON')
-      ? '模型这次没有返回可确认的结构化身份草稿。你可以重试一次，或跳过身份设想、使用安全默认起点。'
+      ? '这次没有整理成功。可以重试，或先跳过。'
       : raw || '身份描述整理失败'
   } finally {
     parsingIdentity.value = false
@@ -385,10 +385,10 @@ async function confirmIdentitySeed() {
   noticeMsg.value = ''
   try {
     await api.confirmIdentitySeed(confirmedSeedPayload())
-    noticeMsg.value = '初始身份种子已确认保存。它会成为理解自己的参考，而不是行为命令。'
+    noticeMsg.value = '初始身份已保存。'
     await finishOnboarding()
   } catch (e) {
-    errorMsg.value = e instanceof Error ? e.message : '确认初始身份种子失败'
+    errorMsg.value = e instanceof Error ? e.message : '保存初始身份失败'
   } finally {
     confirmingSeed.value = false
   }
@@ -399,7 +399,7 @@ async function skipIdentitySeed() {
   await finishOnboarding()
 }
 
-function enterSpace(target: '/' | '/talk') {
+function enterSpace(target: '/space' | '/space/talk') {
   markSetupCompleted()
   router.push(target)
 }
@@ -437,25 +437,25 @@ onMounted(loadStatus)
           </button>
         </nav>
 
-        <RouterLink v-if="status?.initialized" to="/" class="btn-secondary">
+        <RouterLink v-if="status?.initialized" to="/space" class="btn-secondary">
           返回生活空间
         </RouterLink>
       </header>
 
       <div v-if="backendUnavailable" class="m3-card error-card">
-        <h2>后端 Runtime 尚未就绪</h2>
+        <h2>服务还没有启动</h2>
         <p class="prose">{{ errorMsg }}</p>
         <p class="meta-line">
-          请先启动本地 Littly V3 服务（默认监听 <code>127.0.0.1:18081</code>），然后点击下方重新检测。
+          请先启动本地 Littly 服务，然后重新检测。
         </p>
         <button type="button" class="btn-primary" @click="loadStatus">
           <RefreshCw :size="15" />
-          重新检测 Runtime
+          重新检测
         </button>
       </div>
 
       <div v-else-if="loading" class="m3-card-tonal">
-        <p class="meta-line">正在读取运行环境与初始化状态…</p>
+        <p class="meta-line">正在准备…</p>
       </div>
 
       <template v-else>
@@ -468,21 +468,21 @@ onMounted(loadStatus)
             <div>
               <h1>为 Littly 准备好她的生活空间</h1>
               <p class="page-subtitle">
-                Littly 是一个持续存在的数字生命，拥有自己的日常节律、记忆与关系。在开始第一次交流之前，需要连接并验证语言模型；随后你可以选择为她留下一段初始身份设想，也可以直接使用安全的默认起点。
+                在开始之前，先连接语言模型，再为她准备一个自然的起点。
               </p>
 
               <div class="welcome-steps">
                 <div class="m3-card-tonal mini-step">
                   <h3>1. 连接语言模型</h3>
-                  <p class="meta-line">选择后端支持的模型协议并填入 API 凭证，密钥仅保存在本地服务端。</p>
+                  <p class="meta-line">选择模型并填入凭证。</p>
                 </div>
                 <div class="m3-card-tonal mini-step">
                   <h3>2. 真实连接验证</h3>
-                  <p class="meta-line">逐项确认模型响应与本地数据存储状态，不依赖盲目保存。</p>
+                  <p class="meta-line">确认她能正常回应。</p>
                 </div>
                 <div class="m3-card-tonal mini-step">
                   <h3>3. 进入生活空间</h3>
-                  <p class="meta-line">初始化会先确认运行环境；你也可以写一段初始身份设想，经你确认后作为她理解自己的起点。</p>
+                  <p class="meta-line">写下或跳过她的初始身份设想。</p>
                 </div>
               </div>
 
@@ -491,7 +491,7 @@ onMounted(loadStatus)
                   <span>开始配置</span>
                   <ArrowRight :size="16" />
                 </button>
-                <RouterLink v-if="status?.initialized" to="/" class="btn-secondary">
+                <RouterLink v-if="status?.initialized" to="/space" class="btn-secondary">
                   直接进入生活空间
                 </RouterLink>
               </div>
@@ -513,8 +513,7 @@ onMounted(loadStatus)
           <div class="m3-card">
             <div class="card-header">
               <div>
-                <h2>选择模型提供商协议</h2>
-                <p class="meta-line">选项直接由当前 V3 后端模型适配器提供，协议差异由服务端自动处理。</p>
+                <h2>选择模型</h2>
               </div>
             </div>
 
@@ -540,39 +539,37 @@ onMounted(loadStatus)
             <div class="card-header">
               <div>
                 <h2>主语言模型配置</h2>
-                <p class="meta-line">首次运行只需配置主模型；敏感密钥仅通过本地服务端保存，绝不写入浏览器存储。</p>
+                <p class="meta-line">密钥只保存在这台机器上。</p>
               </div>
               <ShieldCheck :size="20" class="shield-icon" />
             </div>
 
             <div class="form-grid">
               <label class="field-group">
-                <span class="field-label">Model ID</span>
+                <span class="field-label">模型名称</span>
                 <input
                   v-model="modelId"
                   type="text"
                   class="field-input"
                   :placeholder="selectedProvider?.default_model || 'deepseek-flash'"
                 />
-                <span class="meta-muted">例如：{{ selectedProvider?.default_model || 'deepseek-flash' }}</span>
               </label>
 
               <label v-if="selectedProvider?.format !== 'local'" class="field-group">
-                <span class="field-label">API Base URL / Endpoint</span>
+                <span class="field-label">接口地址</span>
                 <input
                   v-model="baseUrl"
                   type="url"
                   class="field-input"
                   :placeholder="selectedProvider?.default_base_url || 'https://api.deepseek.com'"
                 />
-                <span class="meta-muted">留空则使用后端默认端点：{{ selectedProvider?.default_base_url }}</span>
               </label>
 
               <div v-if="selectedProvider?.requires_api_key" class="field-group field-full">
                 <span class="field-label">API Key</span>
                 <div v-if="status?.main_model?.has_api_key && !clearSavedKey" class="saved-key-bar">
                   <span class="meta-line">
-                    已配置密钥：<strong>{{ status.main_model.api_key_masked }}</strong>（修改其他配置时无需重填）
+                    已保存密钥：<strong>{{ status.main_model.api_key_masked }}</strong>
                   </span>
                   <button type="button" class="btn-text" @click="clearSavedKey = true">
                     更换或清除
@@ -586,7 +583,7 @@ onMounted(loadStatus)
                     class="field-input"
                     :placeholder="
                       status?.main_model?.has_api_key && !clearSavedKey
-                        ? '留空将保留已保存密钥；填入新值则替换'
+                        ? '留空则继续使用已保存密钥'
                         : '粘贴你的 API Key'
                     "
                   />
@@ -613,13 +610,13 @@ onMounted(loadStatus)
               >
                 <ChevronUp v-if="showAdvanced" :size="16" />
                 <ChevronDown v-else :size="16" />
-                <span>高级模型参数与可选后台角色（可稍后配置）</span>
+                <span>高级选项</span>
               </button>
 
               <div v-if="showAdvanced" class="advanced-body">
                 <div class="form-grid">
                   <label class="field-group">
-                    <span class="field-label">Thinking 模式</span>
+                    <span class="field-label">思考模式</span>
                     <select v-model="thinking" class="field-select">
                       <option value="enabled">enabled（V3 默认）</option>
                       <option value="auto">auto</option>
@@ -627,7 +624,7 @@ onMounted(loadStatus)
                     </select>
                   </label>
                   <label class="field-group">
-                    <span class="field-label">Reasoning Effort</span>
+                    <span class="field-label">思考强度</span>
                     <select v-model="reasoningEffort" class="field-select">
                       <option value="high">high（V3 默认）</option>
                       <option value="low">low</option>
@@ -635,7 +632,7 @@ onMounted(loadStatus)
                     </select>
                   </label>
                   <label class="field-group">
-                    <span class="field-label">Stream 传输</span>
+                    <span class="field-label">流式响应</span>
                     <select v-model="streamMode" class="field-select">
                       <option value="auto">auto（V3 默认）</option>
                       <option value="always">always</option>
@@ -650,12 +647,12 @@ onMounted(loadStatus)
 
                 <label class="toggle-row">
                   <input v-model="enableGrowthModel" type="checkbox" />
-                  <span>为长周期 Growth 单独指定模型（可选，未勾选时自动复用主模型）</span>
+                  <span>为后台成长单独使用一个模型（可选）</span>
                 </label>
 
                 <div v-if="enableGrowthModel" class="form-grid">
                   <label class="field-group">
-                    <span class="field-label">Growth 协议</span>
+                    <span class="field-label">模型类型</span>
                     <select v-model="growthFormat" class="field-select">
                       <option v-for="p in providers" :key="p.format" :value="p.format">
                         {{ p.label }}
@@ -663,16 +660,16 @@ onMounted(loadStatus)
                     </select>
                   </label>
                   <label class="field-group">
-                    <span class="field-label">Growth Model ID</span>
+                    <span class="field-label">模型名称</span>
                     <input v-model="growthModelId" type="text" class="field-input" placeholder="例如 deepseek-reasoner" />
                   </label>
                   <label class="field-group">
-                    <span class="field-label">Growth Base URL（可选）</span>
-                    <input v-model="growthBaseUrl" type="url" class="field-input" placeholder="留空复用主模型端点" />
+                    <span class="field-label">接口地址（可选）</span>
+                    <input v-model="growthBaseUrl" type="url" class="field-input" placeholder="留空则使用主模型地址" />
                   </label>
                   <label class="field-group">
-                    <span class="field-label">Growth API Key（可选）</span>
-                    <input v-model="growthApiKey" type="password" autocomplete="off" class="field-input" placeholder="留空复用主模型或环境变量" />
+                    <span class="field-label">API Key（可选）</span>
+                    <input v-model="growthApiKey" type="password" autocomplete="off" class="field-input" placeholder="留空则使用主模型密钥" />
                   </label>
                 </div>
               </div>
@@ -690,7 +687,7 @@ onMounted(loadStatus)
                 @click="saveAndContinueToVerify"
               >
                 <Loader2 v-if="saving" :size="15" class="spin" />
-                <span>{{ saving ? '正在保存…' : '保存并进入连接验证' }}</span>
+                <span>{{ saving ? '正在保存…' : '保存并继续' }}</span>
                 <ArrowRight v-if="!saving" :size="15" />
               </button>
             </div>
@@ -702,9 +699,9 @@ onMounted(loadStatus)
           <div class="m3-card">
             <div class="card-header">
               <div>
-                <h2>模型连接验证</h2>
+                <h2>连接检查</h2>
                 <p class="meta-line">
-                  当前配置：{{ status?.main_model.format }} · {{ status?.main_model.model }} · {{ status?.main_model.base_url }}
+                  当前配置：{{ status?.main_model.format }} · {{ status?.main_model.model }}<span v-if="status?.main_model.format !== 'local'"> · {{ status?.main_model.base_url }}</span>
                 </p>
               </div>
               <button type="button" class="btn-secondary" @click="step = 'model'">
@@ -714,7 +711,7 @@ onMounted(loadStatus)
 
             <label class="toggle-row">
               <input v-model="verifyTools" type="checkbox" />
-              <span>额外验证 Tool Calling 协议支持（与基础对话响应分开检查）</span>
+              <span>同时检查工具使用能力</span>
             </label>
 
             <div class="action-row">
@@ -746,7 +743,7 @@ onMounted(loadStatus)
           <div class="verify-grid">
             <div class="m3-card-tonal">
               <div class="card-header">
-                <h2>自动运行环境检查</h2>
+                <h2>运行环境检查</h2>
               </div>
               <ul class="check-list">
                 <li v-for="rc in status?.runtime_checks || []" :key="rc.id" class="check-item">
@@ -792,7 +789,7 @@ onMounted(loadStatus)
               :disabled="!status?.can_complete"
               @click="continueToProfile"
             >
-              <span>{{ status?.can_complete ? '继续设定基本身份' : '请先通过必需项连接验证' }}</span>
+              <span>{{ status?.can_complete ? '继续' : '请先完成连接检查' }}</span>
               <ArrowRight :size="15" />
             </button>
           </div>
@@ -805,9 +802,6 @@ onMounted(loadStatus)
             <div class="card-header">
               <div>
                 <h2>她的基本身份</h2>
-                <p class="meta-line">
-                  这里只记录清楚、稳定的结构化事实。它和后面的自由身份设想、未来生长出的 SELF 是三层不同东西：这里不是人格命令，也不会生成童年或背景故事。
-                </p>
               </div>
             </div>
 
@@ -815,12 +809,10 @@ onMounted(loadStatus)
               <label class="field-group">
                 <span class="field-label">名字（必填）</span>
                 <input v-model="profileName" type="text" class="field-input" maxlength="80" placeholder="Littly" />
-                <span class="meta-muted">她会在对话与主动表达中使用这个稳定名字。</span>
               </label>
               <label class="field-group">
                 <span class="field-label">昵称（可选）</span>
                 <input v-model="profileNickname" type="text" class="field-input" maxlength="80" placeholder="例如：小璃" />
-                <span class="meta-muted">昵称只是亲近称呼，不会覆盖正式名字。</span>
               </label>
               <label class="field-group field-full">
                 <span class="field-label">生日（可选）</span>
@@ -834,7 +826,6 @@ onMounted(loadStatus)
                   @keyup="queueBirthDateValiditySync"
                   @blur="syncBirthDateValidity"
                 />
-                <span class="meta-muted">可以留空；填写时必须是完整日历日期。系统不会凭空替她猜生日，也不会把年龄固化为事实。</span>
                 <span v-if="profileBirthDateHint" class="meta-line status-text-warn">{{ profileBirthDateHint }}</span>
               </label>
             </div>
@@ -851,7 +842,7 @@ onMounted(loadStatus)
                 @click="saveProfileAndContinue"
               >
                 <Loader2 v-if="savingProfile" :size="15" class="spin" />
-                <span>{{ savingProfile ? '正在保存…' : '保存并继续身份设想' }}</span>
+                <span>{{ savingProfile ? '正在保存…' : '保存并继续' }}</span>
                 <ArrowRight v-if="!savingProfile" :size="15" />
               </button>
             </div>
@@ -865,7 +856,7 @@ onMounted(loadStatus)
               <div>
                 <h2>初始身份设想（可选）</h2>
                 <p class="meta-line">
-                  你可以先写一段自由描述。模型会把它整理成结构化草稿；只有你逐项确认后的内容才会保存。它不是她必须执行的命令，也不是共同经历或记忆。
+                  写不写都可以；你确认过的内容才会成为她的起点。
                 </p>
               </div>
             </div>
@@ -880,7 +871,7 @@ onMounted(loadStatus)
                 placeholder="例如：我希望她是一个安静、好奇、喜欢海的人。说话自然一点，不要像客服。我们可以像朋友一样慢慢熟悉。"
               ></textarea>
               <p class="meta-line">
-                {{ identityRaw.length }}/12000 字。原始描述只用于本次整理；保存的是确认后的结构化身份种子。
+                {{ identityRaw.length }}/12000 字
               </p>
             </div>
 
@@ -897,11 +888,11 @@ onMounted(loadStatus)
               >
                 <Loader2 v-if="parsingIdentity" :size="15" class="spin" />
                 <Sparkles v-else :size="15" />
-                <span>{{ parsingIdentity ? '正在整理描述…' : '整理并检查身份种子' }}</span>
+                <span>{{ parsingIdentity ? '正在整理…' : '整理身份设想' }}</span>
               </button>
               <button type="button" class="btn-secondary" :disabled="completing" @click="skipIdentitySeed">
                 <Loader2 v-if="completing" :size="15" class="spin" />
-                跳过，使用安全默认起点
+                先跳过
               </button>
             </div>
           </div>
@@ -912,13 +903,13 @@ onMounted(loadStatus)
           <div class="m3-card">
             <div class="card-header">
               <div>
-                <h2>确认初始身份种子</h2>
+                <h2>确认初始身份</h2>
                 <p class="meta-line">
-                  请检查每一类描述。推断项只有被你明确接受后才会进入最终种子；不想要的内容可以直接删除。保存后不能通过 Setup 静默覆盖。
+                  推测内容需要你勾选后才会保留；不想要的内容可以删除。
                 </p>
               </div>
               <button type="button" class="btn-secondary" @click="step = 'identity'">
-                修改原始描述
+                修改描述
               </button>
             </div>
 
@@ -927,14 +918,13 @@ onMounted(loadStatus)
               <textarea id="identity-summary" v-model="seedDraft!.summary" class="field-textarea seed-summary"></textarea>
             </div>
 
-            <section class="profile-review" aria-label="已保存的结构化身份事实">
-              <h3>已保存的结构化事实</h3>
+            <section class="profile-review" aria-label="基本信息">
+              <h3>基本信息</h3>
               <div class="profile-facts">
                 <div><span class="meta-muted">名字</span><strong>{{ profileName || 'Littly' }}</strong></div>
                 <div><span class="meta-muted">昵称</span><strong>{{ profileNickname || '未设定' }}</strong></div>
                 <div><span class="meta-muted">生日</span><strong>{{ profileBirthDate || '未设定' }}</strong></div>
               </div>
-              <p class="meta-line">这些是上一步明确填写的事实，不是模型推断，也不会被身份种子或未来 SELF 覆盖。</p>
             </section>
 
             <div class="seed-sections">
@@ -943,11 +933,11 @@ onMounted(loadStatus)
                   <h3>{{ section.title }}</h3>
                   <span class="meta-muted">{{ section.items.length }} 项</span>
                 </div>
-                <p v-if="section.items.length === 0" class="meta-line">这一类没有足够明确的信息，保持为空。</p>
+                <p v-if="section.items.length === 0" class="meta-line">这一类还没有内容。</p>
                 <article v-for="(item, index) in section.items" :key="section.key + '-' + index" class="seed-item">
                   <div class="seed-item-head">
                     <span class="seed-source" :class="'source-' + item.source">
-                      {{ item.source === 'explicit' ? '明确表达' : item.source === 'normalized' ? '语义整理' : item.source === 'inferred' ? '推断' : '默认' }}
+                      {{ item.source === 'explicit' ? '你写的' : item.source === 'normalized' ? '整理的' : item.source === 'inferred' ? '推测' : '默认' }}
                     </span>
                     <button type="button" class="seed-remove" @click="removeSeedItem(section.key, index)">删除</button>
                   </div>
@@ -955,7 +945,7 @@ onMounted(loadStatus)
                   <p v-if="item.evidence" class="meta-line">依据：{{ item.evidence }}</p>
                   <label v-if="item.source === 'inferred'" class="toggle-row inferred-accept">
                     <input v-model="item.confirmed" type="checkbox" />
-                    <span>我接受这个推断进入初始身份种子</span>
+                    <span>保留这条推测</span>
                   </label>
                 </article>
               </section>
@@ -988,11 +978,11 @@ onMounted(loadStatus)
                 @click="confirmIdentitySeed"
               >
                 <Loader2 v-if="confirmingSeed || completing" :size="15" class="spin" />
-                <span>{{ confirmingSeed || completing ? '正在保存并完成初始化…' : '确认身份种子并完成初始化' }}</span>
+                <span>{{ confirmingSeed || completing ? '正在保存…' : '确认并完成初始化' }}</span>
                 <ArrowRight v-if="!confirmingSeed && !completing" :size="15" />
               </button>
               <button type="button" class="btn-secondary" :disabled="completing" @click="skipIdentitySeed">
-                放弃草稿，使用默认起点
+                放弃草稿，先跳过
               </button>
             </div>
           </div>
@@ -1005,21 +995,21 @@ onMounted(loadStatus)
           </div>
           <h1>Littly 的生活空间已经准备好了</h1>
           <p class="page-subtitle">
-            {{ profileName || 'Littly' }} 的本地存储、语言模型与基本身份已经准备好。她的记忆、关系与自我认知会随着真实相处自然生长；现在可以去和她打声招呼，或先看看她此刻的状态。
+            现在可以去和 {{ profileName || 'Littly' }} 打声招呼，或先看看她此刻的状态。
           </p>
           <div v-if="issuedOwnerToken" class="owner-token-card">
-            <h2>已为此实例生成 Owner 访问凭证</h2>
+            <h2>请保存你的访问凭证</h2>
             <p class="prose">
-              它已自动用于当前浏览器标签页，并保存在实例数据目录的受保护文件中。观测台的推理链与 Break-glass 审计都需要它；如果要在其他浏览器使用，请现在复制保存。
+              当前浏览器已自动填入。换浏览器或清理数据后，需要重新输入它。
             </p>
             <code class="owner-token-value">{{ issuedOwnerToken }}</code>
           </div>
           <div class="action-row">
-            <button type="button" class="btn-primary" @click="enterSpace('/talk')">
+            <button type="button" class="btn-primary" @click="enterSpace('/space/talk')">
               <span>开始第一次交谈</span>
               <ArrowRight :size="16" />
             </button>
-            <button type="button" class="btn-secondary" @click="enterSpace('/')">
+            <button type="button" class="btn-secondary" @click="enterSpace('/space')">
               先去看看「此刻」
             </button>
           </div>

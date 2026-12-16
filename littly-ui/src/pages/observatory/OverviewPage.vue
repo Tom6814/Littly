@@ -28,7 +28,7 @@ async function load() {
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       needsAuth.value = true
-      error.value = '需要配置 Owner Bearer Token 才能查看运行时状态。'
+      error.value = '需要访问凭证才能查看运行状态。'
     } else {
       error.value = err instanceof Error ? err.message : '加载运行概览失败'
     }
@@ -41,7 +41,7 @@ async function load() {
   } catch (err) {
     traceHealth.value = null
     if (err instanceof ApiError && err.status === 401) {
-      traceHealthError.value = '推理链健康检查需要显式配置 Owner Bearer Token。'
+      traceHealthError.value = '推理链健康检查需要访问凭证。'
     } else {
       traceHealthError.value = err instanceof Error ? err.message : '推理链存储不可用'
     }
@@ -71,9 +71,6 @@ watch(authVersion, load)
   <div class="page-container">
     <header class="page-header">
       <h1>运行概览</h1>
-      <p class="page-subtitle">
-        观测台与日常生活空间物理隔离，用于检查运行时健康、后台预算、游标与显式运维触发。
-      </p>
     </header>
 
     <div v-if="error" class="error-banner">
@@ -94,34 +91,28 @@ watch(authVersion, load)
             <tr>
               <th>指标</th>
               <th>当前值</th>
-              <th>说明</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td>实例与节律</td>
               <td>{{ status.instance_id }} / {{ status.activity }}</td>
-              <td>当前活动状态机（ENGAGED / IDLE / DORMANT / DREAM）</td>
             </tr>
             <tr>
               <td>后台 Token 预算</td>
               <td>{{ budget.background_tokens_today }} / {{ budget.daily_limit }}</td>
-              <td>压力系数 {{ (budget.pressure * 100).toFixed(1) }}%</td>
             </tr>
             <tr>
               <td>今日主动打扰次数</td>
               <td>{{ budget.proactive_interruptions_today }}</td>
-              <td>由门控 Gate 2 独立计数</td>
             </tr>
             <tr>
               <td>事件序列与 Dream 游标</td>
               <td>seq {{ status.latest_change_seq }} · dream {{ status.dream_cursor }}</td>
-              <td>落后 {{ Math.max(0, status.latest_change_seq - status.dream_cursor) }} 条变更</td>
             </tr>
             <tr>
               <td>待定 Growth 影子提案</td>
               <td>{{ status.pending_growth_proposals }}</td>
-              <td>正常成长修订默认自主应用，无需人工审批</td>
             </tr>
           </tbody>
         </table>
@@ -160,10 +151,7 @@ watch(authVersion, load)
     </section>
 
     <section class="obs-section">
-      <h2>显式运维触发</h2>
-      <p class="meta-line action-note">
-        这些操作用于调试和验证后台慢循环，不影响日常生活界面的自然节律。
-      </p>
+      <h2>手动运行</h2>
       <div class="action-row">
         <button
           type="button"

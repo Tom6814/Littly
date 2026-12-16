@@ -25,6 +25,16 @@ export const router = createRouter({
     },
     {
       path: '/',
+      name: 'landing',
+      component: () => import('@/pages/LandingPage.vue'),
+      meta: { title: 'Littly' },
+    },
+    { path: '/living', redirect: '/space' },
+    { path: '/talk', redirect: '/space/talk' },
+    { path: '/chronicle', redirect: '/space/chronicle' },
+    { path: '/self', redirect: '/space/self' },
+    {
+      path: '/space',
       component: LivingShell,
       children: [
         {
@@ -93,7 +103,7 @@ export const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
-  if (to.path === '/setup' || to.path.startsWith('/observatory')) return true
+  if (to.path === '/' || to.path === '/setup' || to.path.startsWith('/observatory')) return true
   if (!setupChecked) {
     setupChecked = true
     try {
