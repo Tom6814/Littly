@@ -40,7 +40,7 @@ async function submitKnowledge() {
     knowForm.value.document_id = ''
     knowForm.value.span = ''
     knowForm.value.text = ''
-    notice.value = '外部知识条目已写入投影存储，可在「记叙与人」中检索。'
+    notice.value = '外部阅读已保存。'
   } catch (err) {
     error.value = err instanceof Error ? err.message : '导入外部知识失败'
   } finally {
@@ -77,9 +77,6 @@ async function submitWorkspace() {
   <div class="page-container">
     <header class="page-header">
       <h1>知识导入与案头工作台</h1>
-      <p class="page-subtitle">
-        外部资料必须附带文档标识与片段位置（DocumentID / Span），与她的亲身记忆严格区分。
-      </p>
     </header>
 
     <div v-if="error" class="error-banner">{{ error }}</div>

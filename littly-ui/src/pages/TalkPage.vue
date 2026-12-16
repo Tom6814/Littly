@@ -151,7 +151,7 @@ async function sendMessage() {
 
 async function forgetTurn(turn: DisplayTurn) {
   if (!turn.id || turn.id.startsWith('pending-') || turn.id.startsWith('poll-')) return
-  const ok = window.confirm('确定请她淡忘这句话吗？原始记录将通过追加修订标记为不可见。')
+  const ok = window.confirm('确定请她忘掉这句话吗？')
   if (!ok) return
   try {
     await api.reviseEvent({
@@ -192,12 +192,11 @@ watch(authVersion, loadHistory)
   <div class="page-container talk-page">
     <header class="page-header">
       <h1>交谈</h1>
-      <p class="page-subtitle">自然的对话留白，支持原始事件溯源与单条温和遗忘。</p>
     </header>
 
     <div v-if="needsAuth" class="m3-card auth-card">
       <h2>需要访问凭证</h2>
-      <p class="prose">当前后端需要 Owner 令牌，配置后即可继续交谈。</p>
+      <p class="prose">请输入访问凭证后继续交谈。</p>
       <button type="button" class="btn-primary" @click="tokenDialogOpen = true">配置访问凭证</button>
     </div>
 
@@ -233,7 +232,7 @@ watch(authVersion, loadHistory)
                   class="turn-action"
                   @click="openEvidence(turn.id)"
                 >
-                  溯源
+                  详情
                 </button>
                 <button
                   v-if="turn.role === 'user' && !turn.id.startsWith('pending-')"

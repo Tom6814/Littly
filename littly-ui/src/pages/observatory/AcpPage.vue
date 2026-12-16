@@ -73,9 +73,6 @@ watch(authVersion, loadTasks)
   <div class="page-container">
     <header class="page-header">
       <h1>ACP 工作契约</h1>
-      <p class="page-subtitle">
-        查看自主工作契约、变更回执与沙箱产物。按照 ADR-0006，风险分级用于隔离、预算与审计，而非默认审批流。
-      </p>
     </header>
 
     <div v-if="error" class="error-banner">{{ error }}</div>

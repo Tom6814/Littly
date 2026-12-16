@@ -30,11 +30,11 @@ watch(activeEvidenceEventId, async (id) => {
     event.value = null
     revisions.value = []
     if (err instanceof ApiError && err.status === 403) {
-      error.value = '这条原始记录属于当前受众范围之外的私密材料，日常空间不予展开。'
+      error.value = '这条记录属于私密内容，当前不能展开。'
     } else if (err instanceof ApiError && err.status === 404) {
-      error.value = '未找到这条原始事件记录。'
+      error.value = '没有找到这条记录。'
     } else {
-      error.value = err instanceof Error ? err.message : '加载原始事件失败'
+      error.value = err instanceof Error ? err.message : '加载记录失败'
     }
   } finally {
     loading.value = false
@@ -65,21 +65,21 @@ function audienceLabel(scope?: string): string {
 <template>
   <Teleport to="body">
     <div v-if="activeEvidenceEventId" class="drawer-backdrop" @click.self="closeEvidence">
-      <aside class="drawer-panel" role="dialog" aria-label="原始事件证据">
+      <aside class="drawer-panel" role="dialog" aria-label="记录详情">
         <div class="drawer-header">
-          <h2>原始事件溯源</h2>
+          <h2>记录详情</h2>
           <button class="icon-close" type="button" aria-label="关闭" @click="closeEvidence">
             <X :size="18" />
           </button>
         </div>
 
         <div class="drawer-body">
-          <p v-if="loading" class="meta-line">正在读取原始事件...</p>
+          <p v-if="loading" class="meta-line">正在读取…</p>
           <div v-else-if="error" class="error-banner">{{ error }}</div>
           <template v-else-if="event">
             <dl class="evidence-meta">
               <div>
-                <dt>事件编号</dt>
+                <dt>编号</dt>
                 <dd>{{ event.id }}</dd>
               </div>
               <div>
@@ -101,7 +101,7 @@ function audienceLabel(scope?: string): string {
             </dl>
 
             <div class="evidence-content">
-              <h3>原始内容</h3>
+              <h3>内容</h3>
               <p class="prose">{{ event.content || '（无正文内容）' }}</p>
             </div>
 
@@ -124,7 +124,7 @@ function audienceLabel(scope?: string): string {
                 class="btn-text"
                 @click="openTraceInObservatory(event.correlation_id)"
               >
-                <span>在观测台查看本次推理链</span>
+                <span>查看诊断记录</span>
                 <ArrowUpRight :size="15" />
               </button>
             </div>

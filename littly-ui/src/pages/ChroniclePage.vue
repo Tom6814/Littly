@@ -132,8 +132,7 @@ watch(authVersion, () => {
     <header class="page-header chronicle-head">
       <div>
         <h1>记叙与人</h1>
-        <p class="page-subtitle">个人经历记忆、外部阅读知识与关系演化严格分栏，保留证据出处与不确定性。</p>
-      </div>
+        </div>
 
       <div class="segmented" role="tablist" aria-label="记叙视图">
         <button
@@ -159,7 +158,7 @@ watch(authVersion, () => {
 
     <div v-if="needsAuth" class="m3-card auth-card">
       <h2>需要访问凭证</h2>
-      <p class="prose">当前实例开启了 Owner 令牌校验，配置后即可查看记叙与关系。</p>
+      <p class="prose">请输入访问凭证后继续。</p>
       <button type="button" class="btn-primary" @click="tokenDialogOpen = true">配置访问凭证</button>
     </div>
 
@@ -192,7 +191,7 @@ watch(authVersion, () => {
 
           <p v-if="loading" class="meta-line">加载中…</p>
           <p v-else-if="!memories.length" class="empty-note">
-            当前受众范围内还没有沉淀出个人记忆。随着日常交谈与 Dream 整理，她的经历会自然汇聚在这里。
+            还没有留下记忆。多聊几次后，这里会慢慢丰富起来。
           </p>
           <ul v-else class="item-list">
             <li
@@ -204,7 +203,7 @@ watch(authVersion, () => {
               <p class="prose">{{ m.text }}</p>
               <div class="entry-meta">
                 <span class="meta-line">{{ memoryTimeText(m) }}</span>
-                <span v-if="m.uncertain" class="meta-line status-text-warn">· 不确定推断</span>
+                <span v-if="m.uncertain" class="meta-line status-text-warn">· 不确定</span>
                 <span v-if="m.recall_count" class="meta-muted">· 回忆 {{ m.recall_count }} 次</span>
                 <button
                   v-for="evId in (m.source_event_ids || []).slice(0, 3)"
@@ -213,7 +212,7 @@ watch(authVersion, () => {
                   class="btn-text"
                   @click="openEvidence(evId)"
                 >
-                  证据 {{ evId.slice(0, 8) }}
+                  出处
                 </button>
               </div>
             </li>
@@ -224,14 +223,14 @@ watch(authVersion, () => {
           <div class="card-header">
             <div class="card-title-group">
               <span class="card-icon"><BookMarked :size="17" /></span>
-              <h2>外部所读</h2>
+              <h2>阅读</h2>
             </div>
             <span class="meta-muted">{{ knowledge.length }} 条</span>
           </div>
 
           <p v-if="loading" class="meta-line">加载中…</p>
           <p v-else-if="!knowledge.length" class="empty-note">
-            还没有导入外部阅读资料。可以在观测台的「知识与工作台」中为她导入带文档出处的内容。
+            还没有导入阅读资料。
           </p>
           <ul v-else class="item-list">
             <li v-for="k in knowledge" :key="k.id" class="knowledge-card">
@@ -263,7 +262,7 @@ watch(authVersion, () => {
           </div>
 
           <form v-if="showAddPerson" class="add-person-form" @submit.prevent="createPerson">
-            <input v-model="newPerson.id" class="field-input" placeholder="唯一 ID（如 owner）" required />
+            <input v-model="newPerson.id" class="field-input" placeholder="标识（如 owner）" required />
             <input v-model="newPerson.display_name" class="field-input" placeholder="称呼" required />
             <input v-model="newPerson.relationship" class="field-input" placeholder="关系（如 同行者）" />
             <input v-model="newPerson.brief" class="field-input" placeholder="简短备注" />
@@ -294,15 +293,15 @@ watch(authVersion, () => {
 
         <section class="m3-card-tonal">
           <div class="card-header">
-            <h2>{{ selectedPerson ? `${selectedPerson.display_name || selectedPerson.id} · 关系演化` : '关系演化' }}</h2>
+            <h2>{{ selectedPerson ? `${selectedPerson.display_name || selectedPerson.id} · 关系变化` : '关系变化' }}</h2>
           </div>
 
-          <p v-if="!selectedPerson" class="empty-note">从左侧选择一位人物，查看她基于证据形成的关系判断。</p>
+          <p v-if="!selectedPerson" class="empty-note">从左侧选择一位人物。</p>
           <template v-else>
             <p v-if="selectedPerson.brief" class="prose person-brief">{{ selectedPerson.brief }}</p>
             <p v-if="loadingAssessments" class="meta-line">读取关系记录…</p>
             <p v-else-if="!assessments.length" class="empty-note">
-              还没有针对 {{ selectedPerson.display_name || selectedPerson.id }} 的关系评估记录。
+              还没有针对 {{ selectedPerson.display_name || selectedPerson.id }} 的关系记录。
             </p>
             <ul v-else class="item-list">
               <li
@@ -332,7 +331,7 @@ watch(authVersion, () => {
                     class="btn-text"
                     @click="openEvidence(evId)"
                   >
-                    证据 {{ evId.slice(0, 8) }}
+                    出处
                   </button>
                 </div>
               </li>

@@ -73,10 +73,10 @@ const seedSections = computed(() => {
 })
 
 function seedSourceLabel(source?: string): string {
-  if (source === 'explicit') return '明确表达'
-  if (source === 'normalized') return '语义整理'
-  if (source === 'inferred') return '推断'
-  if (source === 'system') return '系统默认'
+  if (source === 'explicit') return '你写的'
+  if (source === 'normalized') return '整理的'
+  if (source === 'inferred') return '推测'
+  if (source === 'system') return '默认'
   return '未标注'
 }
 
@@ -108,7 +108,7 @@ async function saveProfile() {
       birth_date: profileForm.value.birth_date.trim(),
     })
     identityProfile.value = saved
-    profileNotice.value = '基本身份已更新；后续对话会立即使用新的名字、昵称或生日。'
+    profileNotice.value = '基本身份已更新。'
     showProfileEdit.value = false
   } catch (err) {
     profileError.value = err instanceof Error ? err.message : '保存基本身份失败'
@@ -128,14 +128,11 @@ watch(authVersion, load)
   <div class="page-container">
     <header class="page-header">
       <h1>她自己</h1>
-      <p class="page-subtitle">
-        这里只读呈现她公开的自我认知与成长回望，不是可编辑的角色设定面板；「没有改变」本身也是健康而诚实的成长结论。
-      </p>
     </header>
 
     <div v-if="needsAuth" class="m3-card auth-card">
       <h2>需要访问凭证</h2>
-      <p class="prose">当前实例开启了 Owner 令牌校验，配置后即可查看。</p>
+      <p class="prose">请输入访问凭证后继续。</p>
       <button type="button" class="btn-primary" @click="tokenDialogOpen = true">配置访问凭证</button>
     </div>
 
@@ -158,7 +155,7 @@ watch(authVersion, load)
 
         <p v-if="loading" class="meta-line">加载中…</p>
         <p v-else-if="!hasPublicAddendum" class="empty-note">
-          她目前只保留着最初的基础身份，还没有在长周期回顾中写下公开的自我补充。随着真实相处与反思，新的段落会自然沉淀在这里。
+          她还没有写下新的自我补充。
         </p>
 
         <div v-else class="self-sections">
@@ -172,7 +169,7 @@ watch(authVersion, load)
           <button type="button" class="btn-text" @click="showBase = !showBase">
             <ChevronUp v-if="showBase" :size="16" />
             <ChevronDown v-else :size="16" />
-            <span>查看不可变基础身份（SELF Base）</span>
+            <span>查看初始身份</span>
           </button>
           <p v-if="showBase" class="base-box prose">{{ selfState.immutable_base }}</p>
         </div>
@@ -183,7 +180,7 @@ watch(authVersion, load)
           <div class="card-header">
             <div class="card-title-group">
               <span class="card-icon"><Feather :size="17" /></span>
-              <h2>基本身份事实</h2>
+              <h2>基本身份</h2>
             </div>
             <button type="button" class="btn-text" @click="showProfileEdit = !showProfileEdit">
               {{ showProfileEdit ? '收起编辑' : '编辑' }}
@@ -195,7 +192,6 @@ watch(authVersion, load)
             <span v-if="identityProfile?.birth_date"> · 生日 {{ identityProfile.birth_date }}</span>
             <span v-else> · 生日未设定</span>
           </p>
-          <p class="empty-note">这些是初始化时明确保存的结构化事实；它们不会被 Identity Seed 或 Growth 静默覆盖。</p>
           <div v-if="profileNotice" class="notice-inline">{{ profileNotice }}</div>
           <div v-if="profileError" class="error-banner">{{ profileError }}</div>
           <form v-if="showProfileEdit" class="profile-edit" @submit.prevent="saveProfile">
@@ -221,11 +217,11 @@ watch(authVersion, load)
           <div class="card-header">
             <div class="card-title-group">
               <span class="card-icon"><Sprout :size="17" /></span>
-              <h2>已确认的身份种子</h2>
+              <h2>初始身份</h2>
             </div>
           </div>
           <p v-if="!identitySeed?.found || !identitySeed.seed" class="empty-note">
-            当前实例使用安全默认身份起点，没有额外确认过的身份种子。
+            她现在使用默认起点。
           </p>
           <template v-else>
             <p class="prose">{{ identitySeed.seed.summary }}</p>
@@ -240,8 +236,7 @@ watch(authVersion, load)
                 </ul>
               </div>
             </div>
-            <p class="meta-line">这里是初始化时你已经确认过的起点，不是后续 Growth 自动改写出的自我。</p>
-          </template>
+            </template>
         </section>
       </div>
 
@@ -257,7 +252,7 @@ watch(authVersion, load)
 
           <p v-if="loading" class="meta-line">加载中…</p>
           <p v-else-if="!proposals.length" class="empty-note">
-            目前还没有长周期的成长回顾记录。
+            目前还没有成长回顾。
           </p>
           <ul v-else class="proposal-list">
             <li v-for="p in proposals" :key="p.id" class="proposal-card">
@@ -274,7 +269,7 @@ watch(authVersion, load)
                   class="btn-text"
                   @click="openEvidence(evId)"
                 >
-                  证据 {{ evId.slice(0, 8) }}
+                  出处
                 </button>
               </div>
             </li>
@@ -285,7 +280,7 @@ watch(authVersion, load)
           <div class="card-header">
             <div class="card-title-group">
               <span class="card-icon"><History :size="17" /></span>
-              <h2>版本脉络</h2>
+              <h2>历史版本</h2>
             </div>
             <button type="button" class="btn-text" @click="showHistory = !showHistory">
               {{ showHistory ? '收起' : `展开 (${revisions.length})` }}
@@ -303,7 +298,6 @@ watch(authVersion, load)
               <p v-else-if="r.diff_from_previous" class="meta-line">{{ r.diff_from_previous }}</p>
             </li>
           </ul>
-          <p v-else class="meta-line">已记录 {{ revisions.length }} 个历史版本，可在需要时展开对照。</p>
         </section>
       </div>
     </template>

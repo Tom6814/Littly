@@ -31,7 +31,7 @@ async function loadList() {
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       needsAuth.value = true
-      error.value = '推理链属于受控诊断证据。请粘贴初始化完成时一次性显示的 Owner 凭证；如果你显式使用 LITTLY_V3_OWNER_TOKEN 启动，也可以填写该 Bearer 令牌。'
+      error.value = '请输入访问凭证后查看推理回放。'
     } else {
       error.value = err instanceof Error ? err.message : '读取推理链列表失败'
     }
@@ -73,9 +73,6 @@ watch(authVersion, loadList)
   <div class="page-container">
     <header class="page-header">
       <h1>推理与工具调用回放</h1>
-      <p class="page-subtitle">
-        这是受控的模型诊断证据（非她的生活内容），用于对照检查推理内容、最终输出、脱敏/截断状态与工具执行结果。
-      </p>
     </header>
 
     <div v-if="error" class="error-banner">

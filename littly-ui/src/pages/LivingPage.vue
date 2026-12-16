@@ -84,7 +84,7 @@ watch(authVersion, load)
   <div class="page-container">
     <div v-if="needsAuth" class="m3-card auth-card">
       <h2>需要访问凭证</h2>
-      <p class="prose">当前 V3 实例开启了 Owner 令牌校验，配置后即可查看 Littly 的生活空间。</p>
+      <p class="prose">请输入访问凭证后继续。</p>
       <button type="button" class="btn-primary" @click="tokenDialogOpen = true">配置访问凭证</button>
     </div>
 
@@ -108,11 +108,11 @@ watch(authVersion, load)
           </ul>
 
           <div class="hero-actions">
-            <RouterLink to="/talk" class="btn-primary">
+            <RouterLink to="/space/talk" class="btn-primary">
               <span>和她聊聊</span>
               <ArrowRight :size="16" />
             </RouterLink>
-            <RouterLink to="/chronicle" class="btn-secondary">
+            <RouterLink to="/space/chronicle" class="btn-secondary">
               看看记叙与人
             </RouterLink>
           </div>
@@ -143,7 +143,7 @@ watch(authVersion, load)
 
             <p v-if="loading" class="meta-line">加载中…</p>
             <p v-else-if="!activities.length" class="empty-note">
-              最近还没有记下新的生活动态。你可以去和她聊几句，或等待她的自然生活节律产生新的记录。
+              最近还没有新的生活动态。
             </p>
             <ol v-else class="timeline-list">
               <li v-for="item in activities" :key="item.id" class="timeline-row">
@@ -152,7 +152,7 @@ watch(authVersion, load)
                   <div class="timeline-meta">
                     <span class="meta-line">{{ formatPrecisionTime(item.occurred_at, item.time_precision) }}</span>
                     <button type="button" class="btn-text" @click="openEvidence(item.id)">
-                      溯源
+                      详情
                     </button>
                   </div>
                   <p class="prose">{{ item.content }}</p>
@@ -172,7 +172,7 @@ watch(authVersion, load)
 
             <p v-if="loading" class="meta-line">加载中…</p>
             <p v-else-if="!workspace.length" class="empty-note">
-              案头上目前是空的。她写下的观察、草稿或从观测台放上来的工作笔记会安静地停在这里。
+              案头上目前是空的。
             </p>
             <ul v-else class="note-list">
               <li v-for="w in workspace" :key="w.id" class="note-card">
