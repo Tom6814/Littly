@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-const modulePrefix = "github.com/felinics/memoh/"
+const modulePrefix = "github.com/tom6814/littly/"
 
 func TestKernelHasNoLittlyDependency(t *testing.T) {
 	imports := packageImports(t, "internal/littly/kernel")
@@ -22,20 +22,47 @@ func TestKernelHasNoLittlyDependency(t *testing.T) {
 	}
 }
 
-func TestV3DomainDoesNotImportLegacyMemohCore(t *testing.T) {
-	forbidden := []string{
-		modulePrefix + "internal/agent",
-		modulePrefix + "internal/bots",
-		modulePrefix + "internal/memory",
-		modulePrefix + "internal/session",
-		modulePrefix + "internal/workspace",
-	}
+func TestV3DomainDoesNotImportOutsideDomain(t *testing.T) {
 	for _, pkg := range []string{"life", "brain", "memory", "persona", "social", "tools", "acp"} {
 		for _, imported := range packageImports(t, "internal/littly/"+pkg) {
-			for _, prefix := range forbidden {
-				if strings.HasPrefix(imported, prefix) {
-					t.Fatalf("%s imported legacy Memoh package %s", pkg, imported)
-				}
+			if strings.HasPrefix(imported, modulePrefix+"internal/") && !strings.HasPrefix(imported, modulePrefix+"internal/littly/") {
+				t.Fatalf("%s imported package outside the independent Littly domain: %s", pkg, imported)
+			}
+		}
+	}
+}
+
+func TestCurrentTreeHasNoLegacyPlatformIdentity(t *testing.T) {
+	root := repoRoot(t)
+	var files []string
+	for _, rel := range []string{"cmd", "docs", "internal", "littly-ui/src", ".github"} {
+		base := filepath.Join(root, filepath.FromSlash(rel))
+		if err := filepath.WalkDir(base, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			files = append(files, path)
+			return nil
+		}); err != nil {
+			t.Fatalf("walk %s: %v", base, err)
+		}
+	}
+	for _, rel := range []string{"README.md", "SPEC.md", "AGENTS.md", "NOTICE", "go.mod", "go.sum", ".gitignore", "littly-ui/package.json", "littly-ui/pnpm-lock.yaml", "littly-ui/index.html", "littly-ui/vite.config.ts", "littly-ui/tsconfig.json"} {
+		files = append(files, filepath.Join(root, filepath.FromSlash(rel)))
+	}
+	for _, path := range files {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		lower := strings.ToLower(string(raw))
+		for _, forbidden := range []string{"me" + "moh", "fel" + "inics"} {
+			if strings.Contains(lower, forbidden) {
+				rel, _ := filepath.Rel(root, path)
+				t.Fatalf("%s still contains legacy platform identity marker %q", rel, forbidden)
 			}
 		}
 	}

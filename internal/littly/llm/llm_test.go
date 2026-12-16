@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/felinics/memoh/internal/littly/config"
+	"github.com/tom6814/littly/internal/littly/config"
 )
 
 func TestChatParsesContentAndToolCalls(t *testing.T) {

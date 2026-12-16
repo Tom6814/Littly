@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/kernel"
-	"github.com/felinics/memoh/internal/littly/llm"
-	"github.com/felinics/memoh/internal/littly/memory"
-	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/llm"
+	"github.com/tom6814/littly/internal/littly/memory"
+	"github.com/tom6814/littly/internal/littly/persona"
 )
 
 func testCompilerJSON() string {

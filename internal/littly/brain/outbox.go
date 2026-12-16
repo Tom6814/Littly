@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/kernel"
-	"github.com/felinics/memoh/internal/littly/persona"
-	"github.com/felinics/memoh/internal/littly/store"
+	"github.com/tom6814/littly/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/persona"
+	"github.com/tom6814/littly/internal/littly/store"
 )
 
 // Outbox treats completed turns with an undelivered assistant event as the

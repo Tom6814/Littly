@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/store"
+	"github.com/tom6814/littly/internal/littly/store"
 )
 
 // WorkspaceExecutor is a deliberately small local executor. It proves the ACP

@@ -10,11 +10,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/felinics/memoh/internal/littly/acp"
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/kernel"
-	"github.com/felinics/memoh/internal/littly/llm"
-	"github.com/felinics/memoh/internal/littly/store"
+	"github.com/tom6814/littly/internal/littly/acp"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/llm"
+	"github.com/tom6814/littly/internal/littly/store"
 )
 
 // RunACPPlannerStep advances a bounded work contract by exactly one planner

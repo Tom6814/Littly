@@ -14,7 +14,7 @@ import (
 
 // OpenPostgres stores the whole single-person state as one JSONB row keyed by
 // the person id (the source of truth for runtime), and mirrors it into
-// normalized littly_* tables so Memoh's Postgres is queryable.
+// normalized littly_* tables so PostgreSQL installations are queryable.
 func OpenPostgres(ctx context.Context, dir string, pool *pgxpool.Pool, personID string) (*Store, error) {
 	if pool == nil {
 		return Open(dir)

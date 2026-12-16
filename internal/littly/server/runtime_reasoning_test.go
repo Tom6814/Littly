@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/llm"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/llm"
 )
 
 type reasoningCaptureLLM struct {

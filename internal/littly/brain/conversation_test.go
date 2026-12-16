@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/kernel"
-	"github.com/felinics/memoh/internal/littly/memory"
-	"github.com/felinics/memoh/internal/littly/persona"
-	"github.com/felinics/memoh/internal/littly/store"
-	"github.com/felinics/memoh/internal/littly/tools"
+	"github.com/tom6814/littly/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/memory"
+	"github.com/tom6814/littly/internal/littly/persona"
+	"github.com/tom6814/littly/internal/littly/store"
+	"github.com/tom6814/littly/internal/littly/tools"
 )
 
 func openConversationStore(t *testing.T) *store.SQLiteEventStore {

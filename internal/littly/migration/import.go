@@ -9,10 +9,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/felinics/memoh/internal/littly/kernel"
-	"github.com/felinics/memoh/internal/littly/memory"
-	"github.com/felinics/memoh/internal/littly/social"
-	"github.com/felinics/memoh/internal/littly/store"
+	"github.com/tom6814/littly/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/memory"
+	"github.com/tom6814/littly/internal/littly/social"
+	"github.com/tom6814/littly/internal/littly/store"
 )
 
 type ImportResult struct {

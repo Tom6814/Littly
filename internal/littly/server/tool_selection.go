@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/tools"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/tools"
 )
 
 // lazyToolSelector keeps core self-state capability available while preventing

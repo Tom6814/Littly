@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/tools"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/tools"
 )
 
 func TestLazyToolSelectorKeepsPluginSchemasOutOfOrdinaryTurns(t *testing.T) {

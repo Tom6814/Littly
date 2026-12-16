@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/acp"
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/kernel"
-	"github.com/felinics/memoh/internal/littly/life"
-	"github.com/felinics/memoh/internal/littly/memory"
-	"github.com/felinics/memoh/internal/littly/persona"
-	"github.com/felinics/memoh/internal/littly/social"
-	"github.com/felinics/memoh/internal/littly/store"
+	"github.com/tom6814/littly/internal/littly/acp"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/life"
+	"github.com/tom6814/littly/internal/littly/memory"
+	"github.com/tom6814/littly/internal/littly/persona"
+	"github.com/tom6814/littly/internal/littly/social"
+	"github.com/tom6814/littly/internal/littly/store"
 )
 
 type captureChannel struct{ messages []brain.OutboundMessage }

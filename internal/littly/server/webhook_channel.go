@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/kernel"
 )
 
 // WebhookChannel is the generic outbound edge adapter for channels that can

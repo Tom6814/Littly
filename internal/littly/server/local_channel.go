@@ -4,8 +4,8 @@ import (
 	"context"
 	"sync"
 
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/kernel"
 )
 
 // LocalChannel is the minimal real channel adapter for the local web UI. It is

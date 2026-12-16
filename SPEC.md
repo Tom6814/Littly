@@ -71,16 +71,16 @@ internal/littly/
 └── server/     # HTTP/WS/API/auth/console
 ```
 
-依赖方向 MUST 单向：`server → life/brain/tools → memory/persona/social → store → kernel`。`kernel` MUST NOT import 其他 Littly 包。核心领域包 MUST NOT import Memoh 类型；Memoh 只能存在于边缘 adapter。
+依赖方向 MUST 单向：`server → life/brain/tools → memory/persona/social → store → kernel`。`kernel` MUST NOT import 其他 Littly 包。核心领域包 MUST NOT import 外部多 Bot 平台、宿主控制台或旧版运行时类型；这些概念不得存在于当前领域树。
 
 ### §2.3 基础设施策略
 
-v3 不是“物理删除一切 Memoh”，而是“Littly 领域内核脱离 Memoh”。
+v3 的当前实现 MUST 是独立产品树，而不是寄生在某个外部多 Bot 平台运行时之上的 adapter 集合。
 
-- 工作区容器、浏览器、渠道、MCP、审批等难重建能力 SHOULD 先作为 adapter 保留；
-- adapter MUST 隐藏在窄接口后；
-- 当替代实现达到 parity 后，adapter MAY 删除；
-- 新 Littly 内核代码 MUST NOT 依赖 Memoh 的多租户 bot/session/memory 概念。
+- 工作区、浏览器、渠道、MCP/ACP、审批等能力 SHOULD 由本项目以窄接口自行实现，或通过明确版本化的外部协议/服务接入；
+- 外部服务 MUST 隐藏在窄接口后，不得把其多租户 bot/session/memory 概念泄漏进 Littly domain core；
+- 当前源码树 MUST NOT 为了复用而保留旧平台控制台、宿主运行时、宿主工具总线或宿主记忆 provider；
+- 新 Littly 内核代码 MUST NOT 依赖任何多租户 bot/session/memory 概念。
 
 ### §2.4 Harness 工程
 
@@ -713,7 +713,7 @@ v2 `Person` 资料 MAY 在字段有效时迁移为 v3 People；channel account b
 仓库 MUST 有自动化检查至少覆盖：
 
 - `kernel` 无上游依赖；
-- core domain 不 import Memoh；
+- core domain 不 import 外部平台 runtime 或旧版宿主包；
 - `source_events` 无覆盖性 update/upsert；
 - mind/life/memory 逻辑不直接调用 wall clock；
 - prompt static prefix snapshot；

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/acp"
-	"github.com/felinics/memoh/internal/littly/store"
-	"github.com/felinics/memoh/internal/littly/tools"
+	"github.com/tom6814/littly/internal/littly/acp"
+	"github.com/tom6814/littly/internal/littly/store"
+	"github.com/tom6814/littly/internal/littly/tools"
 )
 
 // selfCapabilityManifest is the small reusable capability contract she may

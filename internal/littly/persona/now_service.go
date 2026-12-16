@@ -3,7 +3,7 @@ package persona
 import (
 	"context"
 
-	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/kernel"
 )
 
 // NowService is the narrow application operation behind an update_now tool.

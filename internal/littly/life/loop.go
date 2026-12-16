@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/felinics/memoh/internal/littly/kernel"
-	"github.com/felinics/memoh/internal/littly/store"
+	"github.com/tom6814/littly/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/store"
 )
 
 // ActRequest is the single committed action for one tick. InterruptAllowed is

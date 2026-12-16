@@ -1,3 +1,0 @@
-FROM node:24.22.1-alpine
-RUN npm install -g pnpm@10
-WORKDIR /workspace
