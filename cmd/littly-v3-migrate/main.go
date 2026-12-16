@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/tom6814/littly/internal/littly/kernel"
@@ -15,7 +16,6 @@ import (
 	"github.com/tom6814/littly/internal/littly/migration"
 	"github.com/tom6814/littly/internal/littly/social"
 	"github.com/tom6814/littly/internal/littly/store"
-	"path/filepath"
 )
 
 func main() {
