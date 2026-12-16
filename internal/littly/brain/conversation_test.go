@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -125,6 +126,119 @@ func TestConversationSameRequestKeyDoesNotDuplicateModelEventOrDelivery(t *testi
 	}
 	if len(events) != 2 {
 		t.Fatalf("expected exactly request+assistant events, got %d: %+v", len(events), events)
+	}
+}
+
+func TestConversationConcurrentSameRequestKeyWaitsForSingleExecution(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	model := &FakeChatModel{}
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliverySent}}}
+	service := newConversationService(eventStore, model, channel, testClock(), nil, nil)
+	input := incoming("req-concurrent-repeat", "并发重试只应执行一次")
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	model.Handler = func(ctx context.Context, req ChatRequest) (ChatResponse, error) {
+		startOnce.Do(func() { close(started) })
+		select {
+		case <-release:
+			return ChatResponse{Message: Message{Role: RoleAssistant, Content: "只生成一次。"}, FinishReason: "stop"}, nil
+		case <-ctx.Done():
+			return ChatResponse{}, ctx.Err()
+		}
+	}
+
+	const callers = 12
+	type outcome struct {
+		result ConversationResult
+		err    error
+	}
+	outcomes := make(chan outcome, callers)
+	go func() {
+		result, err := service.HandleMessage(ctx, input)
+		outcomes <- outcome{result: result, err: err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first model call did not start")
+	}
+	for index := 1; index < callers; index++ {
+		go func() {
+			result, err := service.HandleMessage(ctx, input)
+			outcomes <- outcome{result: result, err: err}
+		}()
+	}
+	close(release)
+
+	duplicates := 0
+	turnID := ""
+	for index := 0; index < callers; index++ {
+		out := <-outcomes
+		if out.err != nil {
+			t.Fatalf("concurrent duplicate returned error: %v", out.err)
+		}
+		if turnID == "" {
+			turnID = out.result.Turn.TurnID
+		} else if out.result.Turn.TurnID != turnID {
+			t.Fatalf("concurrent duplicates used different turns: %q vs %q", turnID, out.result.Turn.TurnID)
+		}
+		if out.result.Duplicate {
+			duplicates++
+		}
+	}
+	if duplicates != callers-1 {
+		t.Fatalf("expected %d waiting duplicates, got %d", callers-1, duplicates)
+	}
+	if model.CallCount() != 1 || len(channel.Sent) != 1 {
+		t.Fatalf("concurrent retry duplicated work: model=%d sends=%d", model.CallCount(), len(channel.Sent))
+	}
+	events, err := eventStore.CurrentEvents(ctx, store.EventQuery{PersonID: "littly", ConversationID: "conv-a"})
+	if err != nil {
+		t.Fatalf("query events: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected exactly request+assistant events, got %d: %+v", len(events), events)
+	}
+}
+
+func TestConversationConcurrentConflictingRequestKeyRejected(t *testing.T) {
+	ctx := context.Background()
+	eventStore := openConversationStore(t)
+	model := &FakeChatModel{}
+	channel := &FakeChannel{Receipts: []DeliveryReceipt{{State: ChannelDeliverySent}}}
+	service := newConversationService(eventStore, model, channel, testClock(), nil, nil)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	model.Handler = func(ctx context.Context, req ChatRequest) (ChatResponse, error) {
+		startOnce.Do(func() { close(started) })
+		<-release
+		return ChatResponse{Message: Message{Role: RoleAssistant, Content: "原始请求。"}, FinishReason: "stop"}, nil
+	}
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := service.HandleMessage(ctx, incoming("req-conflict-race", "原始内容"))
+		firstDone <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first model call did not start")
+	}
+	_, err := service.HandleMessage(ctx, incoming("req-conflict-race", "不同内容"))
+	if !errors.Is(err, store.ErrEventConflict) {
+		t.Fatalf("conflicting concurrent request did not fail as conflict: %v", err)
+	}
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first request failed: %v", err)
+	}
+	if model.CallCount() != 1 {
+		t.Fatalf("conflicting retry reached the model: %d", model.CallCount())
 	}
 }
 
