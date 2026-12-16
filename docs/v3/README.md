@@ -13,7 +13,7 @@ v3 的目标不是给聊天机器人增加功能，而是把 Littly 重写为一
 
 第一阶段 v3 可运行产品已经形成：
 
-- `cmd/littly-v3` 是当前本地产品入口，不是旧 `cmd/littly`。
+- `cmd/littly-v3` 是当前本地产品入口。
 - `littly-ui` 是当前 Web 界面；首次初始化覆盖模型验证、Identity Profile、Identity Seed 编译/确认和进入对话。
 - Store 以 append-only SourceEvent 为真源，SQLite 默认、PostgreSQL contract 可测。
 - Conversation fast path 与 Life slow loop 分离；Dream/Growth 不是另一个长期 Agent。
@@ -24,7 +24,7 @@ v3 的目标不是给聊天机器人增加功能，而是把 Littly 重写为一
 
 ## 已确认的默认决策
 
-1. **领域内核脱离 Memoh，基础设施先经窄接口保留**。不一上来物理重写工作区/渠道/MCP/审批。
+1. **领域内核与基础设施都由当前项目独立拥有**。工作区、渠道、MCP/ACP 等能力通过本项目窄接口实现或接入，不保留旧平台宿主运行时。
 2. **本地默认 SQLite，服务器 PostgreSQL，同一 Store contract**。JSONL 只做导出/审计，不做主查询存储。
 3. **SourceEvent 真正 append-only**。编辑/删除以 revision/tombstone 追加，不原地覆盖。
 4. **对话 fast path 与生命 slow loop 分离**。后台循环不得抢全局聊天锁。

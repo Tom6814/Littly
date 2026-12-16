@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/felinics/memoh/internal/littly/memory"
-	"github.com/felinics/memoh/internal/littly/social"
+	"github.com/tom6814/littly/internal/littly/memory"
+	"github.com/tom6814/littly/internal/littly/social"
 )
 
 // aliasingRecaller applies verified account bindings at read time. Historical

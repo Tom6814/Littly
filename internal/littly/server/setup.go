@@ -12,12 +12,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/config"
-	"github.com/felinics/memoh/internal/littly/llm"
-	"github.com/felinics/memoh/internal/littly/persona"
-	"github.com/felinics/memoh/internal/littly/social"
-	"github.com/felinics/memoh/internal/littly/store"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/config"
+	"github.com/tom6814/littly/internal/littly/llm"
+	"github.com/tom6814/littly/internal/littly/persona"
+	"github.com/tom6814/littly/internal/littly/social"
+	"github.com/tom6814/littly/internal/littly/store"
 )
 
 // SwappableModel wraps a brain.ChatModel so First-Run Onboarding and Settings

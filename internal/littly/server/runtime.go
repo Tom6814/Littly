@@ -13,17 +13,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/acp"
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/kernel"
-	"github.com/felinics/memoh/internal/littly/life"
-	"github.com/felinics/memoh/internal/littly/llm"
-	"github.com/felinics/memoh/internal/littly/memory"
-	"github.com/felinics/memoh/internal/littly/observability"
-	"github.com/felinics/memoh/internal/littly/persona"
-	"github.com/felinics/memoh/internal/littly/social"
-	"github.com/felinics/memoh/internal/littly/store"
-	"github.com/felinics/memoh/internal/littly/tools"
+	"github.com/tom6814/littly/internal/littly/acp"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/life"
+	"github.com/tom6814/littly/internal/littly/llm"
+	"github.com/tom6814/littly/internal/littly/memory"
+	"github.com/tom6814/littly/internal/littly/observability"
+	"github.com/tom6814/littly/internal/littly/persona"
+	"github.com/tom6814/littly/internal/littly/social"
+	"github.com/tom6814/littly/internal/littly/store"
+	"github.com/tom6814/littly/internal/littly/tools"
 )
 
 type MCPServerBinding struct {

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/kernel"
 )
 
 type RiskTier string

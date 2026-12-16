@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/brain"
 	_ "modernc.org/sqlite"
 )
 

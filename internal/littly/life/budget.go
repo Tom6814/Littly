@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/kernel"
 )
 
 // BudgetLedger estimates model spend for background governance (SPEC §7.5).

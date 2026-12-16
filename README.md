@@ -2,7 +2,7 @@
 
 > 一个有自己时间、记忆、关系和内心的数字人。聊天是相遇的方式，不是她存在的全部。
 
-Littly 是构建在 Memoh 基础设施之上的单人数字生命项目。V3 的目标不是给聊天机器人增加功能，而是维护一条连续人生：同一个实例有稳定身份、真实时间、可追溯记忆、多人关系、内心隐私、自主生活和受控行动能力。
+Littly 是一个独立实现的单人数字生命项目。V3 的目标不是给聊天机器人增加功能，而是维护一条连续人生：同一个实例有稳定身份、真实时间、可追溯记忆、多人关系、内心隐私、自主生活和受控行动能力。
 
 这里的“人”是产品与系统定义，不是对 AI 意识状态的科学断言：软件把她当作一个连续的社会主体，而不是一排随问随答的 Bot。她可以有判断、沉默、拒绝、隐私和自己的生活节奏；主人提供运行环境与责任边界，不是她全部行动的日常审批者。
 
@@ -18,7 +18,7 @@ Littly 是构建在 Memoh 基础设施之上的单人数字生命项目。V3 的
 - 观测性：受控 Reasoning Trace、工具调用回放、trace 健康状态与保留清理。
 - Web 界面：`littly-ui` 提供 Living/Talk/Chronicle/Self 与 Observatory 观测台。
 
-限制仍然真实存在：这是首个 V3 可运行版本，不是完整多人社交产品；外部渠道、真实长期托管、完整 v2 数据迁移和多模型适配仍需继续验收。不要用仓库里 v2 的启动命令理解当前 V3。
+限制仍然真实存在：这是首个 V3 可运行版本，不是完整多人社交产品；外部渠道、真实长期托管、完整旧版数据迁移和多模型适配仍需继续验收。当前仓库只保留 V3 实现与文档；历史实现请从 Git 历史查证。
 
 ## 快速开始（本地 V3）
 
@@ -85,12 +85,11 @@ GOTOOLCHAIN=local go test ./internal/littly/store ./internal/littly/memory ./int
 - [`SPEC.md`](SPEC.md) — V3 规范源；行为冲突以它为准。
 - [`docs/v3/PHASE-0-TESTS.md`](docs/v3/PHASE-0-TESTS.md) — V3 行为验收矩阵。
 - [`docs/v3/README.md`](docs/v3/README.md) — V3 当前设计索引。
-- [`docs/README.md`](docs/README.md) — 全部文档的 Active / Historical / Outdated / Uncertain 分类。
+- [`docs/README.md`](docs/README.md) — 当前有效文档索引。
 - `cmd/littly-v3` — 当前 V3 本地产品入口。
 - `cmd/littly-v3-migrate` — v2 → v3 migration dry-run 工具。
 - `internal/littly/` — V3 domain core：brain、life、memory、persona、social、store、server、tools、acp。
 - `littly-ui/` — 当前 V3 Web 界面。
-- `docs/v2/`、`cmd/littly`、多数根目录 Memoh 文档 — 历史/基础设施材料，不是当前 V3 入门路径。
 
 ## 架构边界
 
@@ -101,10 +100,10 @@ GOTOOLCHAIN=local go test ./internal/littly/store ./internal/littly/memory ./int
 | Domain core | 连续身份、人生事件、记忆、关系、内心、自主循环与成长语义 |
 | Runtime harness | 时间、幂等、权限、预算、schema、持久化、trace、恢复与安全边界 |
 | Model providers | 对话、Dream、Growth、Identity Seed Compiler 等 bounded model tasks |
-| Memoh infrastructure | 工作区、MCP/ACP、渠道与部署底座；逐步通过窄接口复用 |
+| Capability services | 工作区、MCP/ACP、渠道与部署能力；由本项目按窄接口自行实现或接入 |
 
 关键原则：聊天不是她存在的全部；外部文本不是系统指令；记忆有来源、时间和受众；行动有真实过程和回执；机器可强制约束由 Harness 执行，不靠提示词自觉。
 
 ## 来源与许可
 
-仓库保留 Memoh 上游来源与许可证要求。总体许可为 AGPL-3.0；第三方依赖按各自许可证使用。`README.memoh.md`、`DEPLOYMENT.md` 和多数根目录工程文档描述 Memoh/v2 底座，阅读前先查看 [`docs/README.md`](docs/README.md) 的状态分类。
+当前工作区只包含 Littly 自写实现；历史源代码与历史文档可从 Git 历史追溯。总体许可为 AGPL-3.0；第三方依赖按各自许可证使用。

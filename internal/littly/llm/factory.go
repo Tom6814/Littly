@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/config"
+	"github.com/tom6814/littly/internal/littly/config"
 )
 
 // Protocol names accepted by Brain.Format.

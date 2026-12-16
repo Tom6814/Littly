@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/kernel"
-	"github.com/felinics/memoh/internal/littly/llm"
-	"github.com/felinics/memoh/internal/littly/store"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/llm"
+	"github.com/tom6814/littly/internal/littly/store"
 )
 
 func TestSetupOnboardingLifecycleAndKeySecurity(t *testing.T) {

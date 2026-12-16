@@ -19,7 +19,7 @@ Phase 0 完成的最低条件：
 - `go test ./internal/littly/...` 可运行；
 - 本文档中 P0 测试均有实现或被明确标记为 blocked，并记录原因；
 - architecture fitness tests 能阻止至少以下回归：
-  - core domain import Memoh；
+  - core domain import 外部平台 runtime 或旧版宿主包；
   - `source_events` 被覆盖性 update；
   - life/memory 逻辑直接读 wall clock；
   - prompt 静态前缀被动态时间污染；
@@ -100,7 +100,7 @@ Phase 0 完成的最低条件：
 - [ ] group-shared memory 只对该 group scope 可见；
 - [ ] agent-private whisper 不进入普通聊天 prompt；
 - [ ] owner-visible 不自动等价于 public-safe；
-- [ ] Memoh/adapter 路径也必须绑定 viewer，缺 viewer 时 fail closed；
+- [ ] 所有外部接入路径也必须绑定 viewer，缺 viewer 时 fail closed；
 - [ ] 私密证据生成的 SELF public-safe addendum 不泄露具体私密事实。
 
 ### 3.4 双节奏与后台让位
@@ -323,7 +323,7 @@ Phase 0 完成的最低条件：
 建议新增 `internal/littly/archtest` 或 `scripts/check-v3-arch`：
 
 - [ ] `kernel` 不 import `internal/littly` 其他包；
-- [ ] `memory/persona/social/life/brain` 不 import `internal/agent`、`internal/bots`、`internal/memory` 等 Memoh core；
+- [ ] `memory/persona/social/life/brain` 不 import 外部平台 runtime、旧版宿主包或多 Bot session/memory 概念；
 - [ ] `server` 是唯一允许组合 HTTP/auth 的地方；
 - [ ] `store` 不 import model/prompt/tool 包；
 - [ ] 禁止新增 import cycle；
@@ -365,7 +365,7 @@ Phase 0 完成的最低条件：
 - 不接入真实渠道；
 - 不实现完整 Dream/Growth；
 - 不做 ACP 实际委托；
-- 不删除 Memoh adapter；
+- 不重新引入旧平台宿主 adapter；
 - 不追求 UI 完整。
 
 Phase 0 的产出是“未来重写不会瞎”的测试和规范地基，不是用户可见新功能。

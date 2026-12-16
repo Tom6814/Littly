@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/brain"
-	"github.com/felinics/memoh/internal/littly/tools"
+	"github.com/tom6814/littly/internal/littly/brain"
+	"github.com/tom6814/littly/internal/littly/tools"
 )
 
 // TracingModel records every bounded model invocation without changing model

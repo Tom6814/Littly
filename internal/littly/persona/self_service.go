@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/felinics/memoh/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/kernel"
 )
 
 // SelfService owns the only write path for versioned self-text. It is small on

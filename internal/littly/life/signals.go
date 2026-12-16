@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/tom6814/littly/internal/littly/persona"
 )
 
 // SignalType is the typed vocabulary by which outside facts may wake the

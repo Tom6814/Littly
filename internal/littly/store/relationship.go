@@ -153,15 +153,15 @@ type HeartTrace struct {
 // Saving is silent by construction: the service that creates a card has no way
 // to send a message. Sharing is a separate, explicit act.
 type InsightCard struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Body      string    `json:"body"`
-	PeopleIDs []string  `json:"people_ids,omitempty"`
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	Body      string   `json:"body"`
+	PeopleIDs []string `json:"people_ids,omitempty"`
 	// EvidenceIDs are the archive events the conclusion rests on. A summary or
 	// a restatement is not independent evidence.
 	EvidenceIDs []string `json:"evidence_ids,omitempty"`
 	// Status is saved|shared|dismissed.
-	Status     string     `json:"status"`
-	CreatedAt  time.Time  `json:"created_at"`
-	SharedAt   *time.Time `json:"shared_at,omitempty"`
+	Status    string     `json:"status"`
+	CreatedAt time.Time  `json:"created_at"`
+	SharedAt  *time.Time `json:"shared_at,omitempty"`
 }

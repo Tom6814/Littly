@@ -22,9 +22,9 @@ type googleClient struct{ cfg wireConfig }
 func (c *googleClient) Model() string { return c.cfg.model }
 
 type googleRequest struct {
-	SystemInstruction *googleContent `json:"systemInstruction,omitempty"`
-	Contents          []googleContent `json:"contents"`
-	Tools             []googleTool    `json:"tools,omitempty"`
+	SystemInstruction *googleContent   `json:"systemInstruction,omitempty"`
+	Contents          []googleContent  `json:"contents"`
+	Tools             []googleTool     `json:"tools,omitempty"`
 	GenerationConfig  *googleGenConfig `json:"generationConfig,omitempty"`
 }
 
@@ -34,8 +34,8 @@ type googleContent struct {
 }
 
 type googlePart struct {
-	Text             string            `json:"text,omitempty"`
-	FunctionCall     *googleFunctionCall `json:"functionCall,omitempty"`
+	Text             string                  `json:"text,omitempty"`
+	FunctionCall     *googleFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *googleFunctionResponse `json:"functionResponse,omitempty"`
 }
 

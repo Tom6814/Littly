@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/felinics/memoh/internal/littly/persona"
+	"github.com/tom6814/littly/internal/littly/persona"
 )
 
 type identityProfileRequest struct {

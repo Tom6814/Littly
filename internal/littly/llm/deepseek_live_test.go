@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/config"
+	"github.com/tom6814/littly/internal/littly/config"
 )
 
 // TestDeepSeekLiveThinkingProtocol is opt-in because it spends real provider

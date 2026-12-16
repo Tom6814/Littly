@@ -8,14 +8,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
-	"github.com/felinics/memoh/internal/littly/kernel"
-	"github.com/felinics/memoh/internal/littly/memory"
-	"github.com/felinics/memoh/internal/littly/migration"
-	"github.com/felinics/memoh/internal/littly/social"
-	"github.com/felinics/memoh/internal/littly/store"
-	"path/filepath"
+	"github.com/tom6814/littly/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/memory"
+	"github.com/tom6814/littly/internal/littly/migration"
+	"github.com/tom6814/littly/internal/littly/social"
+	"github.com/tom6814/littly/internal/littly/store"
 )
 
 func main() {

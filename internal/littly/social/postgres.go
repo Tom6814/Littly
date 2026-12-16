@@ -10,7 +10,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/felinics/memoh/internal/littly/storeutil"
+	"github.com/tom6814/littly/internal/littly/storeutil"
 )
 
 type PostgresStore struct {

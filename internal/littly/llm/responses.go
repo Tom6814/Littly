@@ -50,11 +50,11 @@ type responsesRequest struct {
 type responsesResponse struct {
 	Model  string `json:"model"`
 	Output []struct {
-		Type    string `json:"type"`
-		CallID  string `json:"call_id"`
-		Name    string `json:"name"`
+		Type      string `json:"type"`
+		CallID    string `json:"call_id"`
+		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
-		Content []struct {
+		Content   []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
@@ -82,7 +82,7 @@ func (c *responsesClient) Chat(ctx context.Context, req Request) (Response, erro
 		case RoleAssistant:
 			if strings.TrimSpace(m.Content) != "" {
 				input = append(input, responsesItem{
-					Role: "assistant",
+					Role:    "assistant",
 					Content: []map[string]any{{"type": "output_text", "text": m.Content}},
 				})
 			}
@@ -94,7 +94,7 @@ func (c *responsesClient) Chat(ctx context.Context, req Request) (Response, erro
 			}
 		default:
 			input = append(input, responsesItem{
-				Role: "user",
+				Role:    "user",
 				Content: []map[string]any{{"type": "input_text", "text": m.Content}},
 			})
 		}
