@@ -397,3 +397,20 @@ func TestDreamTranscriptKeepsUnknownTimeUnknown(t *testing.T) {
 		t.Fatalf("unknown event time was falsified: %s", text)
 	}
 }
+
+func TestDreamArtifactParserIgnoresUnusedNonEvidenceArrays(t *testing.T) {
+	raw := `{"memories":["一段回忆文本"],"initiatives":["一个意愿"],"relationships":["一段关系"],"diary":"今天发生的事我还记得。","whisper":"我想再确认一次。"}`
+	output, err := parseDreamOutputForJob(raw, "artifacts")
+	if err != nil {
+		t.Fatalf("artifact output rejected because unused arrays were model-noisy: %v", err)
+	}
+	if output.Diary == "" || output.Whisper == "" {
+		t.Fatalf("artifact fields missing: %+v", output)
+	}
+	if len(output.Memories) != 0 || len(output.Initiatives) != 0 || len(output.Relationships) != 0 {
+		t.Fatalf("artifact job imported fields it does not own: %+v", output)
+	}
+	if _, err := parseDreamOutputForJob(raw, "consolidator"); err == nil {
+		t.Fatal("consolidator accepted memory rows without structured evidence refs")
+	}
+}

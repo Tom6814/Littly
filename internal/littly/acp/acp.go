@@ -176,6 +176,40 @@ func (c *Coordinator) Approve(ctx context.Context, taskID string) (store.WorkCon
 	return contract, err
 }
 
+// FailIfExhausted closes a non-terminal contract before a caller spends more
+// model or executor cost on it. It returns a non-empty reason only when the
+// contract is terminal or has just been failed by the step/token ledger.
+func (c *Coordinator) FailIfExhausted(ctx context.Context, taskID string) (store.WorkContract, string, error) {
+	contract, found, err := c.events.WorkContract(ctx, taskID)
+	if err != nil {
+		return store.WorkContract{}, "", err
+	}
+	if !found {
+		return store.WorkContract{}, "", fmt.Errorf("acp task %q not found", taskID)
+	}
+	if contract.Status == store.WorkSucceeded || contract.Status == store.WorkFailed {
+		return contract, "terminal", nil
+	}
+	steps := metadataInt(contract.Metadata, "steps")
+	if steps > contract.RetryCap {
+		contract.Status = store.WorkFailed
+		contract.Escalation = "safety_review"
+		if err := c.finish(ctx, contract, StepResult{}, "step cap exceeded", nil); err != nil {
+			return contract, "", err
+		}
+		return contract, "step cap exceeded", nil
+	}
+	tokens := metadataInt64(contract.Metadata, "tokens_used")
+	if tokens >= contract.BudgetTokens {
+		contract.Status = store.WorkFailed
+		if err := c.finish(ctx, contract, StepResult{}, "token budget exhausted", nil); err != nil {
+			return contract, "", err
+		}
+		return contract, "token budget exhausted", nil
+	}
+	return contract, "", nil
+}
+
 // Step executes exactly one bounded step. It never loops hidden inside the
 // model: step count, retries, budget and escalation are ledger facts.
 func (c *Coordinator) Step(ctx context.Context, taskID string, action Action) (store.WorkContract, StepResult, error) {
@@ -218,7 +252,16 @@ func (c *Coordinator) Step(ctx context.Context, taskID string, action Action) (s
 	contract.Metadata["steps"] = steps + 1
 	contract.Status = store.WorkRunning
 	contract.UpdatedAt = c.clock.Now()
-	result, execErr := c.executor.ExecuteStep(ctx, contract, action)
+	var result StepResult
+	var execErr error
+	if action.Kind == "planner_error" {
+		result = StepResult{Evidence: strings.TrimSpace(action.Parameters["evidence"])}
+		if result.Evidence == "" {
+			result.Evidence = "planner chose an invalid action"
+		}
+	} else {
+		result, execErr = c.executor.ExecuteStep(ctx, contract, action)
+	}
 	if raw := strings.TrimSpace(action.Parameters["planner_tokens"]); raw != "" {
 		if plannerTokens, parseErr := strconv.ParseInt(raw, 10, 64); parseErr == nil && plannerTokens > 0 {
 			result.Tokens += plannerTokens
@@ -356,6 +399,9 @@ func acpActivityEvent(contract store.WorkContract, result StepResult, failure st
 	}
 	content := fmt.Sprintf("%s%s：%s", status, noun, compactAuditText(contract.Goal, 90))
 	id := fmt.Sprintf("evt_%s_step_%d", contract.ID, step)
+	if terminal {
+		id += "_terminal"
+	}
 	sum := sha256.Sum256([]byte(result.Evidence))
 	now := contract.UpdatedAt
 	if now.IsZero() {

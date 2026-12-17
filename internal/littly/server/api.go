@@ -638,6 +638,11 @@ func (a *API) handleGrowth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Triggering Growth through the owner console may reveal that a revision
+	// happened, but it does not turn her private notes into owner-readable
+	// material. The stored proposal remains complete for audit/replay; only the
+	// API representation is masked, exactly like the proposals list.
+	result.Proposal.PrivateNotes = ""
 	writeJSON(w, http.StatusOK, result)
 }
 

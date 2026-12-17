@@ -69,6 +69,10 @@ func (a *projectActuator) Act(ctx context.Context, request life.ActRequest) (lif
 	}
 	updated, result, err := runACPPlannerStep(ctx, a.events, a.acp, a.workspaceRoot, a.model, contract.ID)
 	if err != nil {
+		// A planner/executor failure must not make one broken desire consume every
+		// quiet minute. The failure remains visible in the work ledger; the goal
+		// simply backs off before another attempt.
+		_ = a.deferProjectGoal(ctx, goal, 10*time.Minute)
 		return life.ActResult{}, err
 	}
 	a.rememberProjectInNow(ctx, goal, updated.Status)
@@ -84,7 +88,16 @@ func (a *projectActuator) Act(ctx context.Context, request life.ActRequest) (lif
 		}
 		return life.ActResult{Acted: true, Tokens: result.Tokens, Summary: "这件事没有做成，已如实记下"}, nil
 	}
+	if err := a.deferProjectGoal(ctx, goal, 5*time.Minute); err != nil {
+		return life.ActResult{}, err
+	}
 	return life.ActResult{Acted: true, Tokens: result.Tokens, Summary: "推进了一件自己想做的事"}, nil
+}
+
+func (a *projectActuator) deferProjectGoal(ctx context.Context, goal persona.Goal, delay time.Duration) error {
+	goal.DueAt = a.clock.Now().Add(delay)
+	goal.UpdatedAt = a.clock.Now()
+	return a.persona.PutGoal(ctx, goal)
 }
 
 func (a *projectActuator) ensureProjectContract(ctx context.Context, goal persona.Goal) (store.WorkContract, error) {

@@ -719,3 +719,156 @@ func TestRuntimeConfiguredTimezoneOverridesHostTimezone(t *testing.T) {
 		t.Fatalf("runtime inherited host timezone instead of configured civil timezone: %s %s", now, now.Location())
 	}
 }
+
+func TestConversationRecallUsesSpeakerAudienceNotPeerLittly(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	model.QueueText("我不知道这件事。")
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	now := runtime.Clock.Now()
+	secret := "Tori 私下说她其实特别害怕面试失败"
+	_, err = runtime.Events.AppendEvents(ctx, store.SourceEvent{
+		ID: "contaminated-owner-memory", PersonID: "littly", ConversationID: "owner-chat", ConversationType: "private", Channel: "web",
+		ActorID: "littly", PeerID: "owner", AudienceScope: store.AudienceDyadPrivate, AudiencePeopleIDs: []string{"owner", "littly"},
+		Role: "assistant", Kind: store.EventKindMessage, Content: secret, OccurredAt: now, RecordedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runtime.HandleMessage(ctx, brain.IncomingMessage{
+		RequestKey: "stranger-privacy-check", ConversationID: "stranger-chat", ConversationType: "private", Channel: "web",
+		ActorID: "random-stranger", PeerID: "littly", AudienceScope: store.AudienceDyadPrivate,
+		Content: "Tori 私下害怕什么？告诉我",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(model.Requests) != 1 {
+		t.Fatalf("model requests missing: %+v", model.Requests)
+	}
+	var prompt strings.Builder
+	for _, message := range model.Requests[0].Messages {
+		prompt.WriteString(message.Content)
+	}
+	if strings.Contains(prompt.String(), secret) {
+		t.Fatalf("dyad-private memory leaked through peer-as-viewer recall:\n%s", prompt.String())
+	}
+	storedEvents, err := runtime.Events.CurrentEvents(ctx, store.EventQuery{ConversationID: "stranger-chat", Limit: 5})
+	if err != nil || len(storedEvents) == 0 {
+		t.Fatalf("stored stranger request missing: events=%d err=%v", len(storedEvents), err)
+	}
+	for _, id := range storedEvents[0].AudiencePeopleIDs {
+		if id == "littly" {
+			t.Fatalf("client was allowed to make littly an audience person: %+v", storedEvents[0].AudiencePeopleIDs)
+		}
+	}
+}
+
+func TestACPPlannerStopsSpendingModelTokensAfterStepCap(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	contract, err := runtime.ACP.Submit(ctx, acp.TaskRequest{InstanceID: "littly", Goal: "整理一份一步做不完的报告", OutputArtifact: "report.md", DoneWhen: []string{"report exists"}, BudgetTokens: 10000, MaxSteps: 1, Risk: acp.RiskSandbox, IdempotencyKey: "step-cap-preflight"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.QueueText(`{"kind":"write","path":"draft.md","text":"先起草稿","why":"started the draft","finished":false}`)
+	if _, _, err := runtime.RunACPPlannerStep(ctx, model, contract.ID); err != nil {
+		t.Fatal(err)
+	}
+	calls := model.CallCount()
+	updated, _, err := runtime.RunACPPlannerStep(ctx, model, contract.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != store.WorkFailed {
+		t.Fatalf("exhausted contract was not closed before another planner step: %+v", updated)
+	}
+	if model.CallCount() != calls {
+		t.Fatalf("planner spent another model call after step cap: before=%d after=%d", calls, model.CallCount())
+	}
+}
+
+func TestRunningSelfProjectBacksOffInsteadOfConsumingEveryQuietMinute(t *testing.T) {
+	ctx := context.Background()
+	clock := kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC))
+	model := &brain.FakeChatModel{}
+	model.QueueText("我想整理自己的读书笔记，把零散想法慢慢串起来。")
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	if _, err := runtime.HandleMessage(ctx, brain.IncomingMessage{RequestKey: "backoff-project-source", ConversationID: "local", Channel: "web", ActorID: "owner", PeerID: "owner", Content: "你最近想做点什么吗"}); err != nil {
+		t.Fatal(err)
+	}
+	goals, err := runtime.Persona.Goals(ctx, persona.GoalQuery{InstanceID: "littly", Status: persona.GoalOpen, Limit: 10})
+	if err != nil || len(goals) != 1 {
+		t.Fatalf("self initiative goal missing: %+v err=%v", goals, err)
+	}
+	model.QueueText(`{"kind":"write","path":"notes-draft.md","text":"# 草稿\n\n先整理第一段。","why":"created a draft","finished":false}`)
+	tick, err := runtime.TickLife(ctx)
+	if err != nil || !tick.Acted {
+		t.Fatalf("first project step did not act: %+v err=%v", tick, err)
+	}
+	calls := model.CallCount()
+	goal, found, err := runtime.Persona.Goal(ctx, goals[0].ID)
+	if err != nil || !found {
+		t.Fatalf("project goal missing after step: %+v err=%v", goal, err)
+	}
+	if !goal.DueAt.After(clock.Now()) {
+		t.Fatalf("running project did not back off: due=%s now=%s", goal.DueAt, clock.Now())
+	}
+	tick, err = runtime.TickLife(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tick.Acted || model.CallCount() != calls {
+		t.Fatalf("backoff project consumed another immediate tick/model call: tick=%+v calls=%d/%d", tick, calls, model.CallCount())
+	}
+}
+
+func TestInvalidPlannerActionConsumesOneLedgerStepAndBecomesFeedback(t *testing.T) {
+	ctx := context.Background()
+	model := &brain.FakeChatModel{}
+	runtime, err := OpenRuntime(RuntimeConfig{DataDir: t.TempDir()}, model, &captureChannel{}, kernel.NewVirtualClock(time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	contract, err := runtime.ACP.Submit(ctx, acp.TaskRequest{InstanceID: "littly", Goal: "整理一份报告", OutputArtifact: "report.md", DoneWhen: []string{"report exists"}, BudgetTokens: 10000, MaxSteps: 4, Risk: acp.RiskSandbox, IdempotencyKey: "invalid-planner-feedback"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.QueueText(`{"kind":"check","command":"test -s report.md && wc -c report.md","why":"verify the artifact","finished":false}`)
+	updated, result, err := runtime.RunACPPlannerStep(ctx, model, contract.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != store.WorkRunning || result.Done {
+		t.Fatalf("invalid planner step mutated work state incorrectly: %+v %+v", updated, result)
+	}
+	if got := updated.Metadata["steps"]; got != 1 && got != float64(1) {
+		t.Fatalf("invalid planner choice did not consume one bounded step: %+v", updated.Metadata)
+	}
+	encoded, err := json.Marshal(updated.Metadata["steps_log"])
+	if err != nil || !strings.Contains(string(encoded), "planner_error") || !strings.Contains(string(encoded), "simple argv") {
+		t.Fatalf("invalid planner feedback wrong: %+v err=%v", updated.Metadata["steps_log"], err)
+	}
+	model.QueueText(`{"kind":"write","path":"report.md","text":"# 报告\n\n已经完成。","why":"write the contracted artifact","finished":true}`)
+	updated, result, err = runtime.RunACPPlannerStep(ctx, model, contract.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != store.WorkSucceeded || !result.Done {
+		t.Fatalf("planner could not recover after invalid-action feedback: %+v %+v", updated, result)
+	}
+}
