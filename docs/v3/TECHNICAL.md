@@ -32,6 +32,11 @@ V3 目前包含：
 - `POST /v3/card/avatar` — owner 上传 PNG/JPEG/WebP 头像，最大 2 MiB。
 - `DELETE /v3/card/avatar` — owner 移除头像。
 
+后台设置中心位于 `/space/settings`，分为名片、消息渠道、模型和运行。消息渠道设置会写入本地 connector registry，并把已配置渠道的账户名/二维码同步为名片联系方式；公开展示仍由 visible 开关决定。
+
+- `GET /v3/gateway/plugins/settings` — owner 读取 connector registry；密钥只返回 `secret_set`，不回显明文。
+- `PUT /v3/gateway/plugins/settings` — owner 原子替换 connector registry，验证渠道冲突后热更新 Router，并持久化到实例数据目录的 0600 JSON 文件。
+
 联系方式是开放结构：`channel` 可填写 `wechat`、`qq`、`email` 或未来新增渠道，`account` 与 `qr_text` 至少保留一个。二维码内容只在对应联系方式公开后展示。
 
 ## 运行配置
@@ -67,7 +72,7 @@ go run ./cmd/littly-v3 -serve -addr 127.0.0.1:18080
 | `LITTLY_V3_TIMEZONE` / `-timezone` | 安静时段、Dream/Growth 判断所用 IANA 时区 | 主机本地时区 |
 | `LITTLY_V3_TRACE_RETENTION_DAYS` | Reasoning Trace 保留天数；负数不自动清理 | `30` |
 | `LITTLY_FORMAT` / `LITTLY_MODEL` / `LITTLY_BASE_URL` | 可选的启动时模型预配置；通常由 Onboarding 保存 | OpenAI 兼容默认 |
-| `LITTLY_V3_CHANNEL_PLUGINS` / `-channel-plugins` | 外部渠道 connector registry JSON | 空 |
+| `LITTLY_V3_CHANNEL_PLUGINS` / `-channel-plugins` | 外部渠道 connector registry JSON | 实例数据目录 `channel-plugins.json` |
 
 外部渠道部署、密钥边界、connector 命令和验收限制见 [CHANNELS.md](CHANNELS.md)。
 

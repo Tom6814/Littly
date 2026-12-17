@@ -35,14 +35,15 @@ import (
 var localIndexHTML string
 
 type API struct {
-	runtime         *Runtime
-	model           brain.ChatModel
-	growthModel     brain.ChatModel
-	tokenMu         sync.RWMutex
-	ownerToken      string
-	ownerTokenStore *OwnerTokenStore
-	webhookSecret   string
-	setup           *SetupManager
+	runtime            *Runtime
+	model              brain.ChatModel
+	growthModel        brain.ChatModel
+	tokenMu            sync.RWMutex
+	ownerToken         string
+	ownerTokenStore    *OwnerTokenStore
+	webhookSecret      string
+	setup              *SetupManager
+	channelPluginsPath string
 }
 
 func littlyUIDistDir() string {
@@ -134,6 +135,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v3/webhook/inbound", a.handleInboundWebhook)
 	mux.HandleFunc("POST /v3/gateway/inbound", a.handleGatewayInbound)
 	mux.HandleFunc("GET /v3/gateway/plugins", a.withAuth(a.handleGatewayPlugins))
+	mux.HandleFunc("GET /v3/gateway/plugins/settings", a.withAuth(a.handleChannelPluginSettingsGet))
+	mux.HandleFunc("PUT /v3/gateway/plugins/settings", a.withAuth(a.handleChannelPluginSettingsPut))
 	mux.HandleFunc("GET /v3/now", a.withAuth(a.handleNow))
 	mux.HandleFunc("GET /v3/status", a.withAuth(a.handleStatus))
 	mux.HandleFunc("GET /v3/setup/status", a.withAuth(a.handleSetupStatus))

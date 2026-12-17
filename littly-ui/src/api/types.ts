@@ -196,6 +196,35 @@ export interface BudgetSnapshot {
 }
 
 
+export interface ChannelCardContactSetting {
+  account?: string
+  qr_text?: string
+  visible: boolean
+}
+
+export interface ChannelPluginSetting {
+  name: string
+  display_name?: string
+  channels: string[]
+  url: string
+  disabled?: boolean
+  capabilities?: {
+    text?: boolean
+    images?: boolean
+    reply?: boolean
+    group?: boolean
+    edit?: boolean
+    withdraw?: boolean
+    receipts?: boolean
+    rate_limit?: boolean
+    presence?: boolean
+  }
+  card_contact?: ChannelCardContactSetting | null
+  timeout_seconds?: number
+  secret?: string
+  secret_set?: boolean
+}
+
 export interface ChannelPluginHealth {
   name: string
   display_name?: string

@@ -797,7 +797,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 
 	return m.recordTest(SetupTestReport{
 		OK: true, TestedAt: time.Now().UTC(),
-		Summary: "连接成功，可以开始了。",
+		Summary: "这条连接是通的。",
 		Checks:  checks,
 	})
 }

@@ -23,9 +23,9 @@ function isActive(to: string, exact: boolean) {
     <header class="obs-header">
       <div class="obs-header-inner">
         <div class="obs-brand">
-          <RouterLink to="/space" class="back-pill">
+          <RouterLink to="/space/settings?section=runtime" class="back-pill">
             <ArrowLeft :size="15" />
-            <span>生活空间</span>
+            <span>设置</span>
           </RouterLink>
           <span class="obs-title">观测台</span>
         </div>

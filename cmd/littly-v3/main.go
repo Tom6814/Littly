@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -119,7 +120,13 @@ func main() {
 	if *serve {
 		localChannel := server.NewLocalChannel(kernel.RealClock{})
 		router := gateway.NewRouter(localChannel, kernel.RealClock{})
-		pluginConfigs, err := gateway.LoadPluginsFile(*channelPluginsPath)
+		if strings.TrimSpace(*channelPluginsPath) == "" {
+			*channelPluginsPath = filepath.Join(*dataDir, "channel-plugins.json")
+		}
+		var pluginConfigs []gateway.PluginConfig
+		if _, statErr := os.Stat(*channelPluginsPath); statErr == nil {
+			pluginConfigs, err = gateway.LoadPluginsFile(*channelPluginsPath)
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "load channel plugins: %v\n", err)
 			os.Exit(1)
@@ -168,7 +175,7 @@ func main() {
 			Stream:          streamMode,
 			TimeoutSeconds:  90,
 		})
-		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, resolvedOwnerToken).WithGrowthModel(growthModel).WithWebhookSecret(*webhookSecret).WithSetupManager(setupMgr).WithOwnerTokenStore(tokenStore).Handler()}
+		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, resolvedOwnerToken).WithGrowthModel(growthModel).WithWebhookSecret(*webhookSecret).WithSetupManager(setupMgr).WithOwnerTokenStore(tokenStore).WithChannelPluginStore(*channelPluginsPath).Handler()}
 		signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		go func() {

@@ -20,7 +20,15 @@ fake connector ─┘◀─ 签名 outbound delivery ─┘
 
 每个插件在 core 的 registry 中有独立名称、渠道、delivery URL、共享密钥和能力声明。不要把平台 API key 写进这个 registry；平台密钥只给对应 connector。
 
-## 1. 准备共享密钥
+## 1. 设置中心配置
+
+初始化完成后，打开后台“设置 → 消息渠道”。这里可以添加微信、QQ 或其他 connector，填写 delivery 地址、共享密钥、账户名和二维码内容。保存后 core 会原子更新 registry，并把对应联系方式同步到名片；名片是否公开仍由“写到名片上”开关控制。
+
+设置接口不会回显共享密钥明文。registry 默认保存在实例数据目录的 `channel-plugins.json`，权限是 0600。这里保存的是 core 与本地 connector 之间的共享密钥，不是微信或 QQ 的平台密钥。
+
+下面的手工文件方式仍然可用，适合脚本化部署或在不使用设置中心时准备 registry。
+
+## 2. 手工准备共享密钥
 
 为每个 connector 生成不同的本地随机密钥，例如：
 
@@ -38,7 +46,7 @@ chmod 600 "$HOME/.config/littly/channel-plugins.json"
 
 编辑文件，替换所有 `secret`。不要提交真实文件。
 
-## 2. 启动 Littly core
+## 3. 启动 Littly core
 
 ```bash
 cd littly-ui && pnpm install --frozen-lockfile && pnpm build && cd ..
@@ -52,7 +60,7 @@ go run ./cmd/littly-v3 \
 
 Observatory 的“外部社交连接”会显示每个 connector 的收信、发信和最近错误。该接口不会暴露共享密钥或平台密钥。
 
-## 3. fake connector：先验证网关
+## 4. fake connector：先验证网关
 
 fake connector 不接真实平台，只验证端到端协议、签名、幂等和投递路径。
 
@@ -85,11 +93,11 @@ curl -sS http://127.0.0.1:18200/messages
 
 重复发送同一个 `request_key` 应被识别为重复，不应重复调用模型或重复投递。
 
-## 4. 微信：OpeniLink Hub connector
+## 5. 微信：OpeniLink Hub connector
 
 微信第一阶段使用 [OpeniLink Hub](https://github.com/openilink/openilink-hub) 的 Channel API。Hub 负责扫码绑定、平台会话和微信协议细节；Littly connector 只把 Hub 消息翻译成 Gateway canonical envelope。
 
-### 4.1 准备 Hub
+### 5.1 准备 Hub
 
 按 OpeniLink Hub 自己的文档安装并启动，例如：
 
@@ -99,7 +107,7 @@ docker run -d -p 9800:9800 openilink/openilink-hub:latest
 
 打开 Hub 页面，注册账号，扫码绑定微信，并为这个 bot 创建一个 Channel。复制该 Channel 的 API key。这个 key 是平台侧凭据，只放进 connector 环境，不放进 Littly core。
 
-### 4.2 启动 connector
+### 5.2 启动 connector
 
 ```bash
 export LITTLY_CHANNEL_PLUGIN_SECRET='registry 中 wechat-openilink 的 secret'
@@ -116,22 +124,22 @@ connector 会连接 `GET /api/v1/channels/connect?key=...` 接收消息，并通
 
 当前第一阶段只保证文本链路。带文字的图片/语音等混合消息会提取文字，并把未支持的 item 类型保留在 metadata；完全没有可读文字的消息暂时不会进入她的记忆。群聊 envelope 已保留 `group_id` 和群聊类型，但真实微信群的主动发送仍需要用真实账号验收后才能视为能力完成。
 
-### 4.3 微信会话命名
+### 5.3 微信会话命名
 
 - 私聊：`wechat-private-<sender>`
 - 群聊：`wechat-group-<group_id>`
 
 connector 会按这个规则把回复路由回 sender 或 group。后续如果需要跨平台合并同一个人，必须在 People 中创建 verified account binding；不能因为微信 ID 恰好等于 `owner` 就自动当作主人。
 
-## 5. QQ：OneBot v11 connector
+## 6. QQ：OneBot v11 connector
 
 QQ connector 连接任何兼容 OneBot v11 的上游服务，例如 SnowLuma、NapCat 或其他实现。扫码、封号风险和账号会话由该上游服务承担。
 
-### 5.1 准备 OneBot
+### 6.1 准备 OneBot
 
 在上游服务中完成 QQ 扫码登录，开启正向 WebSocket，并确认地址和 access token。 connector 支持把 access token 作为 `access_token` query 传给上游。
 
-### 5.2 启动 connector
+### 6.2 启动 connector
 
 ```bash
 export LITTLY_CHANNEL_PLUGIN_SECRET='registry 中 qq-onebot 的 secret'
@@ -144,19 +152,19 @@ go run ./cmd/littly-channel-qq \
   -plugin qq-onebot
 ```
 
-### 5.3 QQ 会话命名
+### 6.3 QQ 会话命名
 
 - 私聊：`qq-private-<user_id>`
 - 群聊：`qq-group-<group_id>`
 
 出站投递会映射到 OneBot `send_private_msg` / `send_group_msg`。当前第一阶段只发送文本；消息数组中的文本片段会被合并，CQ 图片等附件不会伪装成已读内容。
 
-## 6. 主动性与并行对话
+## 7. 主动性与并行对话
 
 Gateway 不会把外部渠道变成只响应主人命令的审批通道。她可以根据承诺、关系、自己的社交愿望和 ongoing conversation 主动向微信或 QQ 开口；多个 conversation 可以同时存在。 quiet hours、平台能力、速率、对方明确边界和预算仍由 runtime 执行。
 
 当前主动开口能到达外部渠道的前提是：目标 conversation 使用上面的命名规则，或者 outbound metadata 明确提供 recipient/user_id/group_id。后续产品化时还应让她从 People/account binding 自然选择目标，而不是要求调用方懂这些字符串。
 
-## 7. 验收边界
+## 8. 验收边界
 
 仓库内已有 fake connector、OpeniLink 协议转换、OneBot 协议转换、签名投递、真实 WebSocket fake upstream 和 Gateway API 的自动化测试。由于开发和 CI 环境没有真实微信/QQ 账号，真实扫码登录、真实收发、群聊行为和平台限流必须在部署后用真实账号单独验收，不能把协议测试写成真实平台验收。
