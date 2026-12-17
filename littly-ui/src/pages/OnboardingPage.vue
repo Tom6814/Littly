@@ -156,8 +156,11 @@ async function loadStatus() {
       // The runtime supplies a compatible Littly default even before the first
       // profile row exists; profile loading must not block model recovery.
     }
-    // If partially configured, resume smoothly at model/verify
-    if (st.state === 'in_progress' && step.value === 'welcome') {
+    const requestedStep = router.currentRoute.value.query.step
+    if (requestedStep === 'profile' && st.can_complete) {
+      step.value = 'profile'
+    } else if (st.state === 'in_progress' && step.value === 'welcome') {
+      // If partially configured, resume smoothly at model/verify.
       step.value = st.last_test ? 'verify' : 'model'
     }
   } catch (e) {
