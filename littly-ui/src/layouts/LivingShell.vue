@@ -53,7 +53,7 @@ const navItems = [
       </nav>
 
       <div class="rail-footer">
-        <RouterLink to="/setup" class="rail-util" title="模型与初始化设置">
+        <RouterLink to="/setup?step=profile" class="rail-util" title="设置">
           <SlidersHorizontal :size="18" />
         </RouterLink>
         <RouterLink to="/observatory" class="rail-util" title="观测台">
@@ -89,6 +89,9 @@ const navItems = [
         <span>Littly</span>
       </RouterLink>
       <div class="mobile-tools">
+        <RouterLink to="/setup?step=profile" class="rail-util" aria-label="设置">
+          <SlidersHorizontal :size="18" />
+        </RouterLink>
         <RouterLink to="/observatory" class="rail-util" aria-label="观测台">
           <Terminal :size="18" />
         </RouterLink>
