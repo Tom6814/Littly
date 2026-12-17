@@ -186,6 +186,13 @@ export const api = {
 
   channelPlugins: () =>
     request<{ plugins: ChannelPluginHealth[] }>('/v3/gateway/plugins').then((r) => r.plugins || []),
+  channelPluginSettings: () =>
+    request<{ plugins: import('./types').ChannelPluginSetting[] }>('/v3/gateway/plugins/settings').then((r) => r.plugins || []),
+  saveChannelPluginSettings: (plugins: import('./types').ChannelPluginSetting[]) =>
+    request<{ plugins: import('./types').ChannelPluginSetting[] }>('/v3/gateway/plugins/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ plugins }),
+    }).then((r) => r.plugins || []),
 
   activities: (limit = 20) =>
     request<{ activities: SourceEvent[] }>(`/v3/activities?limit=${limit}`).then((r) => r.activities || []),

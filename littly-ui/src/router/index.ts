@@ -61,6 +61,12 @@ export const router = createRouter({
           component: () => import('@/pages/SelfPage.vue'),
           meta: { title: '她自己 · Littly' },
         },
+        {
+          path: 'settings',
+          name: 'settings',
+          component: () => import('@/pages/SettingsPage.vue'),
+          meta: { title: '设置 · Littly' },
+        },
       ],
     },
     {

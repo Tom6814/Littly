@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,12 +37,44 @@ type PluginConfig struct {
 	Secret       string                    `json:"secret"`
 	Disabled     bool                      `json:"disabled,omitempty"`
 	Capabilities brain.ChannelCapabilities `json:"capabilities"`
+	CardContact  *ChannelCardContact       `json:"card_contact,omitempty"`
 	Timeout      time.Duration             `json:"-"`
 	TimeoutSecs  int                       `json:"timeout_seconds,omitempty"`
 }
 
+// ChannelCardContact is the owner-controlled public representation of a
+// configured social channel. It is configuration evidence for the personal
+// card, while delivery credentials remain inside the connector boundary.
+type ChannelCardContact struct {
+	Account string `json:"account,omitempty"`
+	QRText  string `json:"qr_text,omitempty"`
+	Visible bool   `json:"visible"`
+}
+
 type registryFile struct {
 	Plugins []PluginConfig `json:"plugins"`
+}
+
+func WritePluginsFile(path string, plugins []PluginConfig) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("channel plugin registry path is required")
+	}
+	raw, err := json.MarshalIndent(registryFile{Plugins: plugins}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(raw, byte('\n')), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func LoadPluginsFile(path string) ([]PluginConfig, error) {
@@ -209,6 +242,57 @@ func appendIfMissing(items []string, item string) []string {
 		}
 	}
 	return append(items, item)
+}
+
+func (r *Router) Configs() []PluginConfig {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	seen := map[string]bool{}
+	out := make([]PluginConfig, 0, len(r.order))
+	for _, name := range r.order {
+		if seen[name] {
+			continue
+		}
+		for _, plugin := range r.plugins {
+			if plugin.config.Name == name && !seen[name] {
+				out = append(out, plugin.config)
+				seen[name] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+// ReplacePlugins atomically swaps the whole registry after the caller has
+// validated the replacement. Runtime health counters reset with the registry;
+// delivery evidence remains in the append-only history.
+func (r *Router) ReplacePlugins(configs []PluginConfig) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.plugins = map[string]*pluginRuntime{}
+	r.order = nil
+	for _, config := range configs {
+		normalized := append([]string(nil), config.Channels...)
+		plugin := &pluginRuntime{config: config, health: PluginHealth{
+			Name: config.Name, DisplayName: config.DisplayName, Channels: append([]string(nil), normalized...),
+			URL: config.URL, Disabled: config.Disabled, Capabilities: config.Capabilities,
+		}}
+		for _, channel := range normalized {
+			r.plugins[channel] = plugin
+		}
+		r.order = appendIfMissing(r.order, config.Name)
+	}
+}
+
+func ValidatePluginConfigs(configs []PluginConfig) error {
+	probe := NewRouter(nil, nil)
+	for _, config := range configs {
+		if err := probe.RegisterPlugin(config); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func NormalizeChannel(channel string) string {

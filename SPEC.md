@@ -522,6 +522,8 @@ Channel adapter/connector MUST 实现统一 inbound/outbound 接口，并声明�
 
 平台 connector MUST 是独立插件包/插件进程，负责扫码登录、平台 API、SDK、WebSocket、重连、媒体格式和平台凭据。core MUST NOT import connector 实现、持有平台密钥或理解平台专有 API。Message Gateway 只提供统一协议、身份证据边界、幂等与投递治理；它 MUST NOT 剥夺她对真实渠道的认知。
 
+Owner 设置界面 MAY 管理本地 connector registry（名称、channel、delivery URL、共享密钥、能力声明和名片联系方式），但共享密钥 MUST 只保存在本地私有数据文件并以 0600 权限写入，status/config API MUST NOT 回显密钥明文。配置某个渠道后，系统 SHOULD 把它对应的公开联系方式同步到个人名片资料；是否公开由 owner 的 visible 开关决定。平台 API key、扫码会话和平台账号凭据仍 MUST 留在 connector 边界内，不得借设置中心进入 core。
+
 ### §13.2 Outbox
 
 所有主动 outbound 消息 SHOULD 经 Outbox。主动社交、承诺履行、自我发起的问候和多人并行对话 SHOULD 自主可行；quiet hours、渠道速率、对方明确边界、预算和平台能力 MAY 是硬约束，默认实现 MUST NOT 把对外开口设计成主人审批。Outbox MUST 有：
