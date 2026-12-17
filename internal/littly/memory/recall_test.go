@@ -161,3 +161,31 @@ func TestLexicalRecallAllowsEmptyResult(t *testing.T) {
 		t.Fatalf("empty recall was filled with irrelevant memories: %+v", items)
 	}
 }
+
+func TestLexicalRecallUsesRecentDyadEpisodesForSocialMemoryQuestions(t *testing.T) {
+	eventStore := openRecallStore(t)
+	seedAudienceEvents(t, eventStore)
+	recaller := NewLexicalRecaller(eventStore)
+	items, err := recaller.Recall(context.Background(), RecallQuery{
+		InstanceID: "littly",
+		Viewer:     Viewer{PeopleID: "person-a", ConversationID: "new-conv-a"},
+		Text:       "我是谁？你记得我之前说过什么吗？",
+		MinScore:   0.9,
+		Limit:      5,
+	})
+	if err != nil {
+		t.Fatalf("recall: %v", err)
+	}
+	found := false
+	for _, item := range items {
+		if item.SourceEventID == "a-private" {
+			found = true
+		}
+		if item.SourceEventID == "b-private" || item.SourceEventID == "whisper" {
+			t.Fatalf("social working memory leaked across audience: %+v", item)
+		}
+	}
+	if !found {
+		t.Fatalf("social memory question did not recall recent dyad episode: %+v", items)
+	}
+}

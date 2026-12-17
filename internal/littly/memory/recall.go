@@ -128,6 +128,8 @@ func (r *LexicalRecaller) Recall(ctx context.Context, query RecallQuery) ([]Reca
 		return nil, err
 	}
 	terms := lexicalTerms(query.Text)
+	socialRecall := episodicSocialRecallQuery(query.Text)
+	recentDyadSlots := 2
 	out := []RecallItem{}
 	for _, event := range events {
 		if !AudienceVisible(event, query.Viewer) {
@@ -135,7 +137,17 @@ func (r *LexicalRecaller) Recall(ctx context.Context, query RecallQuery) ([]Reca
 		}
 		score := lexicalScore(terms, event.Content)
 		if len(terms) > 0 && score < query.MinScore {
-			continue
+			// A question about who someone is, what they said, or what happened
+			// before is already episodic evidence of intent. In that narrow case,
+			// the latest audience-visible dyad episodes are legitimate working
+			// memory even when they do not share keywords with the question. This
+			// is not a semantic-memory bypass: the cue remains a cited raw episode,
+			// and unrelated queries still recall nothing instead of noise.
+			if !socialRecall || recentDyadSlots == 0 || event.AudienceScope != store.AudienceDyadPrivate || event.ConversationID == query.Viewer.ConversationID {
+				continue
+			}
+			recentDyadSlots--
+			score = 0.05
 		}
 		out = append(out, RecallItem{
 			SourceEventID: event.ID,
@@ -221,6 +233,19 @@ func lexicalTerms(text string) []string {
 	flushWord()
 	flushCJK()
 	return out
+}
+
+func episodicSocialRecallQuery(text string) bool {
+	text = strings.ToLower(strings.TrimSpace(text))
+	if text == "" {
+		return false
+	}
+	for _, marker := range []string{"我是谁", "你是谁", "名字", "记得", "昨天", "之前", "刚才", "上次", "说过", "聊过", "认识", "关系", "who am i", "remember", "what did i say"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func lexicalScore(terms []string, content string) float64 {
