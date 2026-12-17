@@ -21,9 +21,6 @@ function displayContactName(contact: { label?: string; channel: string }): strin
 
 <template>
   <main v-if="card?.initialized" class="card-page">
-    <RouterLink to="/setup?step=profile" class="card-edit">
-      编辑名片
-    </RouterLink>
     <RouterLink to="/space" class="card-enter" aria-label="进入生活空间">
       <ArrowRight :size="17" />
     </RouterLink>
@@ -277,24 +274,6 @@ h1 {
 }
 
 
-.card-edit {
-  position: fixed;
-  top: 28px;
-  left: 24px;
-  padding: 8px 13px;
-  border: 1px solid var(--md-outline-variant);
-  border-radius: var(--radius-pill);
-  color: var(--md-on-surface-variant);
-  font-size: var(--text-sm);
-  text-decoration: none;
-  transition: color var(--dur-fast) var(--ease-emphasized), border-color var(--dur-fast) var(--ease-emphasized);
-}
-
-.card-edit:hover {
-  color: var(--md-primary);
-  border-color: var(--md-primary);
-}
-
 .card-enter {
   position: fixed;
   top: 24px;
@@ -406,7 +385,8 @@ h1 {
   bottom: 18px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
+  gap: 7px;
   color: var(--md-on-surface-variant);
   font-size: var(--text-sm);
   letter-spacing: 0.02em;
