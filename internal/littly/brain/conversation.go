@@ -441,10 +441,14 @@ func (s *ConversationService) normalizeIncoming(input IncomingMessage) IncomingM
 		}
 	}
 	if len(input.AudiencePeopleIDs) == 0 && input.AudienceScope == store.AudienceDyadPrivate {
-		input.AudiencePeopleIDs = []string{firstNonEmpty(input.PeerID, input.ActorID)}
+		input.AudiencePeopleIDs = []string{input.ActorID}
 	}
 	if len(input.ParticipantIDs) == 0 {
 		input.ParticipantIDs = []string{input.ActorID}
+	}
+	input.AudiencePeopleIDs = withoutAudienceSelf(input.AudiencePeopleIDs, input.PersonID)
+	if len(input.AudiencePeopleIDs) == 0 && input.AudienceScope == store.AudienceDyadPrivate && input.ActorID != input.PersonID {
+		input.AudiencePeopleIDs = []string{input.ActorID}
 	}
 	return input
 }
@@ -722,7 +726,7 @@ func (s *ConversationService) recallMemory(ctx context.Context, request store.So
 	}
 	return s.recall.Recall(ctx, memory.RecallQuery{
 		InstanceID: request.PersonID,
-		Viewer:     memory.Viewer{PeopleID: request.PeerID, ConversationID: request.ConversationID},
+		Viewer:     memory.Viewer{PeopleID: request.ActorID, ConversationID: request.ConversationID},
 		Text:       request.Content,
 		Limit:      s.config.RecallLimit,
 	})
@@ -734,7 +738,7 @@ func (s *ConversationService) recallKnowledge(ctx context.Context, request store
 	}
 	return s.knowledgeStore.QueryKnowledge(ctx, memory.KnowledgeQuery{
 		InstanceID: request.PersonID,
-		Viewer:     memory.Viewer{PeopleID: request.PeerID, ConversationID: request.ConversationID},
+		Viewer:     memory.Viewer{PeopleID: request.ActorID, ConversationID: request.ConversationID},
 		Text:       request.Content,
 		Limit:      s.config.RecallLimit,
 	})
@@ -900,6 +904,23 @@ func inputTurnID(input IncomingMessage) string {
 func stableID(prefix, key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return fmt.Sprintf("%s_%x", prefix, sum[:12])
+}
+
+// withoutAudienceSelf keeps the agent herself out of the list of people a
+// dyad-private memory is shared with. Audience people are social counterparts;
+// letting a client add "littly" would make her own utterances a confused
+// visibility token rather than evidence controlled by the actual counterpart.
+func withoutAudienceSelf(ids []string, instanceID string) []string {
+	if strings.TrimSpace(instanceID) == "" {
+		return ids
+	}
+	out := []string{}
+	for _, id := range ids {
+		if id != instanceID {
+			out = appendUnique(out, id)
+		}
+	}
+	return out
 }
 
 func normalizeIDs(ids []string) []string {

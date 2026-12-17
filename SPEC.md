@@ -86,7 +86,7 @@ v3 的当前实现 MUST 是独立产品树，而不是寄生在某个外部多 B
 
 Littly v3 MUST 被设计为模型外面的 harness，而不是一组越来越长的提示词。Brain（模型推理）、Hands（工具/沙箱执行）、History（append-only 事实与审计记录）MUST 分离；模型可以提出动作，但只有 harness 能授权、执行、验证和记账。
 
-Dream、Growth、ACP、插件任务等会长程运行或产生外部副作用的工作单元 MUST 先收敛为有边界的工作契约，至少包含：目标、输入、预期产物、约束、完成条件、预算、重试上限和升级/中止路径。模型 MAY 决定如何修复局部失败；harness MUST 决定是否还允许下一次尝试。
+Dream、Growth、ACP、插件任务等会长程运行或产生外部副作用的工作单元 MUST 先收敛为有边界的工作契约，至少包含：目标、输入、预期产物、约束、完成条件、预算、重试上限和升级/中止路径。模型 MAY 决定如何修复局部失败；harness MUST 决定是否还允许下一次尝试。预算、步数和无效 planner 动作 MUST 在下一次模型调用前进入同一本账；harness MUST NOT 让无效动作成为不可见的零成本重试，也 MUST NOT 在步数或 token 已经耗尽后再花一次模型成本才发现。
 
 重要规则 SHOULD 同时以两种形式存在： agent 可读的指导，以及 agent 无法绕过的机械检查（测试、schema validator、权限 gate、architecture fitness check）。
 
@@ -203,7 +203,7 @@ People 中的关系分层、亲密程度和关系描述 MUST 被视为她脑中�
 - owner-visible：Owner 控制台可见；
 - public-safe：可公开表达。
 
-检索 API MUST 在服务端强制 viewer scope，MUST NOT 依赖 prompt 提醒模型保密。
+检索 API MUST 在服务端强制 viewer scope，MUST NOT 依赖 prompt 提醒模型保密。viewer MUST 是实际说话/查看的人，不得用“她”或 conversation peer 代替；`littly` 自身 MUST NOT 被当作 dyad-private 的社会受众人名。客户端也不能通过把自己写进 audience list 来扩大可见性。
 
 ### §5.3 内心隐私
 
@@ -387,6 +387,8 @@ Prompt Composer MUST 是确定性的纯组装器：给定 Task ID、模块版本
 ---
 
 ## §10 — 记忆本体与检索
+
+已验证的人物档案和明确注册的关系语义是她“当下知道谁”的即时社会知识，SHOULD 直接进入对话情境；它们 MUST NOT 等待夜间 Dream 才首次生效。Dream 形成的是更深层、可修订的关系理解，不是人物是否存在的唯一来源。
 
 ### §10.1 本体边界
 
@@ -588,7 +590,7 @@ ACP/外部 coding agent 是高风险能力。默认规则：
 
 系统 SHOULD 从她自己成功送达的发言、日记或内心片段中识别明确的第一人称项目（例如“我想整理……”“我打算研究……”），并形成有 source event provenance 的 `self_project` goal。Dream MAY 从多个事件的综合证据中提炼项目，但每个项目 MUST 引用至少一个真实 source event，且文本仍必须是第一人称自我项目。系统 MUST NOT 仅从别人的指令或愿望推断她自己想要做这件事；服务性承诺（“我帮你/我提醒你”）MUST 进入 commitment 路径，不得伪装成自主项目。
 
-`self_project` 不消耗打扰预算；只有它另外产生外向消息时，Gate 2 才决定能否打断人。ACP planner MAY 分多步选择读写/命令动作，但每步 MUST 经 action schema、workspace path、命令边界、资源限制、预算和步数机械校验；沙盒内 SHOULD 允许常见本地构建/脚本工具（如 Go、Python、Node、make），使她能真实制作和验证自己的小型能力，而不是只能写说明文档；模型声明 done 时，约定产物 MUST 已真实存在或在当前写入动作中产生。
+`self_project` 不消耗打扰预算；只有它另外产生外向消息时，Gate 2 才决定能否打断人。未完成的 self_project SHOULD 在两次推进之间退避，MUST NOT 每分钟无意义地重复烧钱。ACP planner MAY 分多步选择读写/命令动作，但每步 MUST 经 action schema、workspace path、命令边界、资源限制、预算和步数机械校验；重复观察 MUST 作为紧凑反馈呈现，避免模型原地重读同一材料。沙盒内 SHOULD 允许常见本地构建/脚本工具（如 Go、Python、Node、make），使她能真实制作和验证自己的小型能力，而不是只能写说明文档；模型声明 done 时，约定产物 MUST 已真实存在或在当前写入动作中产生。
 
 
 ### §14.6 MCP 执行边界

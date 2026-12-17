@@ -38,7 +38,7 @@ func ExtractSelfInitiatives(text string) []InitiativeCandidate {
 		// “我想帮你/提醒你……” is social obligation extraction territory, not an
 		// autonomous project. Keeping those apart preserves the difference
 		// between a promise and a life she chooses for herself.
-		if containsAny(segment, otherServiceMarkers) {
+		if containsAny(segment, otherServiceMarkers) || isInterrogativeUtterance(segment) {
 			continue
 		}
 		candidate := NormalizeSelfInitiativeText(segment)
@@ -48,6 +48,21 @@ func ExtractSelfInitiatives(text string) []InitiativeCandidate {
 		}
 	}
 	return out
+}
+
+// isInterrogativeUtterance keeps clarifying questions out of the project
+// ledger. “我想问清楚……什么时候开始” is part of the current conversation,
+// not evidence that she chose a long-term project about time.
+func isInterrogativeUtterance(text string) bool {
+	if strings.ContainsAny(text, "？?") {
+		return true
+	}
+	for _, marker := range []string{"我想问", "想问", "问清楚", "什么时候", "何时", "为什么", "怎么办", "怎么会", "什么是", "吗", "呢"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsAny(text string, markers []string) bool {
@@ -76,7 +91,7 @@ func NormalizeSelfInitiativeText(text string) string {
 	if text == "" || !containsAny(text, initiativeMarkers) || !containsAny(text, initiativeActionMarkers) {
 		return ""
 	}
-	if containsAny(text, otherServiceMarkers) {
+	if containsAny(text, otherServiceMarkers) || isInterrogativeUtterance(text) {
 		return ""
 	}
 	return trimInitiative(text)

@@ -43,6 +43,17 @@ func (p socialSituationProvider) Situation(ctx context.Context, input brain.Inco
 				default:
 					out = append(out, fmt.Sprintf("在你的理解里，%s 是%s：%s。", person.DisplayName, person.Relationship, latest.Summary))
 				}
+			} else if person.Relationship != "" {
+				label := person.DisplayName
+				if person.Nickname != "" {
+					label = person.Nickname
+				}
+				// Registered social identity is immediate knowledge, not something that
+				// must wait for nightly Dream. Without this floor she can meet a
+				// verified owner or close person and still act as if they were nobody.
+				out = append(out, fmt.Sprintf("正在和你说话的是 %s；你目前把ta理解为%s。", label, person.Relationship))
+			} else if person.Tier != "" && person.Tier != social.TierStranger {
+				out = append(out, fmt.Sprintf("正在和你说话的是 %s；这个人对你来说不是完全陌生的人。", person.DisplayName))
 			}
 			if person.Timezone != "" {
 				out = append(out, fmt.Sprintf("%s 的明确时区是 %s；涉及ta说出的自然语言时间时，系统会把这个作为人的时区线索，而不是猜测。", person.DisplayName, person.Timezone))

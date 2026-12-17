@@ -228,3 +228,14 @@ func TestRenderIdentitySeedIsDescriptiveNotCommanded(t *testing.T) {
 		t.Fatalf("unexpected seed rendering: %q", rendered)
 	}
 }
+
+func TestExtractSelfInitiativesRejectsClarifyingQuestionAsProject(t *testing.T) {
+	items := ExtractSelfInitiatives("所以我想问清楚：你说的“很久”，是从什么时候开始的？有没有什么是我能对上号的？我不想假装记得。")
+	if len(items) != 0 {
+		t.Fatalf("clarifying question became a self project: %+v", items)
+	}
+	items = ExtractSelfInitiatives("我想整理自己的读书笔记。")
+	if len(items) != 1 {
+		t.Fatalf("real first-person project was rejected: %+v", items)
+	}
+}

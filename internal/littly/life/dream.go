@@ -366,7 +366,7 @@ func (r *DreamRunner) runDreamJobs(ctx context.Context, batch []store.SourceEven
 			return dreamOutput{}, cost, err
 		}
 		cost += response.Usage.TotalTokens
-		output, err := parseDreamOutput(response.Message.Content)
+		output, err := parseDreamOutputForJob(response.Message.Content, job.name)
 		if err != nil {
 			return dreamOutput{}, cost, fmt.Errorf("dream %s output: %w", job.name, err)
 		}
@@ -473,15 +473,63 @@ func dreamSpeakerLabel(event store.SourceEvent) string {
 }
 
 func parseDreamOutput(raw string) (dreamOutput, error) {
+	return parseDreamOutputForJob(raw, "")
+}
+
+// parseDreamOutputForJob keeps each dream job strict about the fields it owns
+// without letting unused placeholder fields poison the whole batch. Models
+// often fill the unused arrays in the shared example with strings when writing
+// diary artifacts; those arrays are not evidence for this job and must not
+// destroy an otherwise valid diary. The fields a job does own remain strictly
+// typed because memory, initiative and relationship claims require evidence.
+func parseDreamOutputForJob(raw string, job string) (dreamOutput, error) {
 	raw = strings.TrimSpace(strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(raw), "```"), "```json"))
 	start := strings.Index(raw, "{")
 	end := strings.LastIndex(raw, "}")
 	if start < 0 || end <= start {
 		return dreamOutput{}, fmt.Errorf("dream output is not JSON")
 	}
-	var output dreamOutput
-	if err := json.Unmarshal([]byte(raw[start:end+1]), &output); err != nil {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw[start:end+1]), &envelope); err != nil {
 		return dreamOutput{}, fmt.Errorf("dream output JSON: %w", err)
+	}
+	var output dreamOutput
+	decode := func(key string, target any) error {
+		rawField, ok := envelope[key]
+		if !ok || string(rawField) == "null" {
+			return nil
+		}
+		if err := json.Unmarshal(rawField, target); err != nil {
+			return fmt.Errorf("dream output field %s: %w", key, err)
+		}
+		return nil
+	}
+	var err error
+	switch job {
+	case "consolidator":
+		err = decode("memories", &output.Memories)
+	case "reflection":
+		if err = decode("initiatives", &output.Initiatives); err == nil {
+			err = decode("relationships", &output.Relationships)
+		}
+	case "artifacts":
+		if err = decode("diary", &output.Diary); err == nil {
+			err = decode("whisper", &output.Whisper)
+		}
+	default:
+		// Tests and lower-level callers still use the whole strict shape.
+		if err = decode("memories", &output.Memories); err == nil {
+			if err = decode("initiatives", &output.Initiatives); err == nil {
+				if err = decode("relationships", &output.Relationships); err == nil {
+					if err = decode("diary", &output.Diary); err == nil {
+						err = decode("whisper", &output.Whisper)
+					}
+				}
+			}
+		}
+	}
+	if err != nil {
+		return dreamOutput{}, err
 	}
 	return output, nil
 }

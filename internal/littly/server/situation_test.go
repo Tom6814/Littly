@@ -43,3 +43,24 @@ func TestSituationIncludesMultipleSocialParticipantsWithoutFlatteningThem(t *tes
 		t.Fatalf("situation flattened littly into a participant: %+v", items)
 	}
 }
+
+func TestSituationIncludesRegisteredPersonBeforeDreamAssessmentExists(t *testing.T) {
+	store, err := social.OpenSQLiteStore(filepath.Join(t.TempDir(), "social.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Date(2026, 4, 4, 20, 0, 0, 0, time.UTC)
+	if err := store.PutPerson(context.Background(), social.Person{ID: "owner", InstanceID: "littly", DisplayName: "Tori", Nickname: "Tori", Tier: social.TierIntimate, Relationship: "很亲近的人", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	provider := socialSituationProvider{social: store, clock: kernel.NewVirtualClock(now)}
+	items, err := provider.Situation(context.Background(), brain.IncomingMessage{PersonID: "littly", Channel: "web", ConversationID: "local", ActorID: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(items, "\n")
+	if !strings.Contains(joined, "Tori") || !strings.Contains(joined, "很亲近的人") {
+		t.Fatalf("registered person invisible before dream assessment: %+v", items)
+	}
+}
