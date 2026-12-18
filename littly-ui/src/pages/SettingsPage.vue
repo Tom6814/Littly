@@ -179,7 +179,7 @@ async function saveModel(testAfterSave = false) {
   errorMsg.value = ''
   noticeMsg.value = ''
   try {
-    setup.value = await api.saveSetupConfig({
+    const saved = await api.saveSetupConfig({
       main_model: {
         format: setup.value.main_model.format,
         base_url: setup.value.main_model.base_url,
@@ -204,8 +204,11 @@ async function saveModel(testAfterSave = false) {
     growthApiKey.value = ''
     clearMainKey.value = false
     clearGrowthKey.value = false
-    testReport.value = null
-    noticeMsg.value = '模型连接已经记下。改动后要重新检查一次，确认她真的能说话。'
+    setup.value = saved
+    testReport.value = saved.last_test || null
+    noticeMsg.value = saved.verification_stale
+      ? '模型配置有改动，需要重新检查一次，确认她真的能说话。'
+      : '模型连接已经记下。'
     if (testAfterSave) await testModel()
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : '模型保存失败'
@@ -220,6 +223,10 @@ async function testModel() {
   errorMsg.value = ''
   try {
     testReport.value = await api.testSetupConnection(false)
+    if (setup.value) {
+      setup.value.last_test = testReport.value
+      if (testReport.value.ok) setup.value.verification_stale = false
+    }
     noticeMsg.value = testReport.value.ok ? '这条连接是通的。' : '这条连接暂时还走不通。'
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : '连接检查失败'
