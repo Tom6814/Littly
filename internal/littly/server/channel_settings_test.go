@@ -413,3 +413,115 @@ func TestChannelPluginReconcilePreservesOwnerHiddenVisibility(t *testing.T) {
 	}
 
 }
+
+func TestChannelPluginFirstBindDoesNotPublishNewDetailsThroughManualContact(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	router := gateway.NewRouter(&captureChannel{}, kernel.RealClock{})
+	runtime := openGoldenRuntime(t, model, router)
+	registryPath := filepath.Join(runtime.DataDir, "channel-plugins.json")
+	api := NewAPI(runtime, model, "").WithChannelPluginStore(registryPath)
+	server := httptest.NewServer(api.Handler())
+	defer server.Close()
+
+	profile, err := api.cardProfile(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.Contacts = append(profile.Contacts, persona.CardContactMethod{ID: "manual-qq", Channel: "qq", Label: "QQ", Account: "manual-account", Visible: true})
+	if err := runtime.Persona.PutCardProfile(context.Background(), profile); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"plugins":[{"name":"qq-onebot","display_name":"QQ","channels":["qq"],"url":"http://127.0.0.1:18211/deliver","secret":"qq-secret","timeout_seconds":10,"capabilities":{"text":true},"card_contact":{"account":"new-private-account","visible":false}}]}`)
+	req, err := http.NewRequest(http.MethodPut, server.URL+"/v3/gateway/plugins/settings", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("save channel settings status=%d", resp.StatusCode)
+	}
+
+	resp, err = http.Get(server.URL + "/v3/card")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var publicCard struct {
+		Contacts []struct {
+			Channel string `json:"channel"`
+			Account string `json:"account"`
+		} `json:"contacts"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&publicCard); err != nil {
+		t.Fatal(err)
+	}
+	for _, contact := range publicCard.Contacts {
+		if contact.Account == "new-private-account" {
+			t.Fatalf("unchecked initial connector details became public through manual contact: %+v", publicCard.Contacts)
+		}
+	}
+	profile, _, err = runtime.Persona.CardProfile(context.Background(), runtime.InstanceID)
+	if err != nil || len(profile.Contacts) != 1 {
+		t.Fatalf("manual contact was not bound exactly once: %+v err=%v", profile.Contacts, err)
+	}
+	if profile.Contacts[0].ID != "channel-qq" || profile.Contacts[0].Visible {
+		t.Fatalf("bound contact did not use generated id and initial visibility: %+v", profile.Contacts[0])
+	}
+}
+
+func TestChannelPluginSettingsMigratesLegacyWebhookSecret(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	router := gateway.NewRouter(&captureChannel{}, kernel.RealClock{})
+	legacy := gateway.PluginConfig{
+		Name: "legacy-webhook", DisplayName: "Generic Webhook", Channels: []string{"*"},
+		URL: "http://127.0.0.1:18212/deliver", Secret: "legacy-secret", TimeoutSecs: 10,
+		Capabilities: brain.ChannelCapabilities{Text: true},
+	}
+	if err := router.RegisterPlugin(legacy); err != nil {
+		t.Fatal(err)
+	}
+	runtime := openGoldenRuntime(t, model, router)
+	registryPath := filepath.Join(runtime.DataDir, "channel-plugins.json")
+	registryPlugin := gateway.PluginConfig{
+		Name: "wechat-openilink", Channels: []string{"wechat"}, URL: "http://127.0.0.1:18210/deliver", Secret: "registry-secret", TimeoutSecs: 10,
+		Capabilities: brain.ChannelCapabilities{Text: true},
+	}
+	if err := gateway.WritePluginsFile(registryPath, []gateway.PluginConfig{registryPlugin}); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.RegisterPlugin(registryPlugin); err != nil {
+		t.Fatal(err)
+	}
+	api := NewAPI(runtime, model, "").WithChannelPluginStore(registryPath)
+	server := httptest.NewServer(api.Handler())
+	defer server.Close()
+
+	body := []byte(`{"plugins":[{"name":"legacy-webhook","display_name":"Generic Webhook","channels":["*"],"url":"http://127.0.0.1:18212/deliver","timeout_seconds":10,"capabilities":{"text":true}},{"name":"wechat-openilink","channels":["wechat"],"url":"http://127.0.0.1:18210/deliver","timeout_seconds":10,"capabilities":{"text":true}}]}`)
+	req, err := http.NewRequest(http.MethodPut, server.URL+"/v3/gateway/plugins/settings", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("legacy webhook save status=%d", resp.StatusCode)
+	}
+	loaded, err := gateway.LoadPluginsFile(registryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := map[string]string{}
+	for _, config := range loaded {
+		secrets[config.Name] = config.Secret
+	}
+	if secrets["legacy-webhook"] != "legacy-secret" || secrets["wechat-openilink"] != "registry-secret" {
+		t.Fatalf("legacy or registry secrets were not preserved: %+v", secrets)
+	}
+}

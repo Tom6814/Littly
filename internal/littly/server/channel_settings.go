@@ -64,7 +64,6 @@ func (a *API) handleChannelPluginSettingsPut(w http.ResponseWriter, r *http.Requ
 	}
 	var backup []byte
 	backupExists := false
-	previousConfigs := router.Configs()
 	if a.channelPluginsPath != "" {
 		var backupErr error
 		backup, backupErr = os.ReadFile(a.channelPluginsPath)
@@ -73,18 +72,23 @@ func (a *API) handleChannelPluginSettingsPut(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusInternalServerError, "read channel plugin registry backup: "+backupErr.Error())
 			return
 		}
-		if backupExists {
-			var disk struct {
-				Plugins []gateway.PluginConfig `json:"plugins"`
-			}
-			if json.Unmarshal(backup, &disk) == nil {
-				previousConfigs = disk.Plugins
-			}
-		}
 	}
 	existing := map[string]gateway.PluginConfig{}
-	for _, config := range previousConfigs {
+	// Runtime-only legacy webhook connectors are not in the registry yet. Keep
+	// their local secrets long enough for the first settings save to migrate
+	// them; for registry-backed names the file remains the source of truth.
+	for _, config := range router.Configs() {
 		existing[config.Name] = config
+	}
+	if backupExists {
+		var disk struct {
+			Plugins []gateway.PluginConfig `json:"plugins"`
+		}
+		if json.Unmarshal(backup, &disk) == nil {
+			for _, config := range disk.Plugins {
+				existing[config.Name] = config
+			}
+		}
 	}
 	configs := make([]gateway.PluginConfig, 0, len(req.Plugins))
 	for _, item := range req.Plugins {
@@ -242,10 +246,12 @@ func (a *API) syncConfiguredChannelContacts(ctx context.Context, configs []gatew
 				contact.Visible = contacts[idx].Visible
 				contacts[idx] = contact
 			} else if idx, found := byChannel[channel]; found {
-				contact.ID = contacts[idx].ID
-				contact.Visible = contacts[idx].Visible
+				// Binding a manually entered contact must not treat its existing
+				// public visibility as consent to publish fresh connector account
+				// or QR details. Use the registry's initial visibility once; the
+				// stable generated id makes later reconciliation card-controlled.
 				contacts[idx] = contact
-				byID[contact.ID] = idx
+				byID[id] = idx
 			} else {
 				byID[id] = len(contacts)
 				byChannel[channel] = len(contacts)
