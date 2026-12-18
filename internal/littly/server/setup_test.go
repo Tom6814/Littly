@@ -372,3 +372,64 @@ func TestSetupConfigInvalidGrowthDoesNotMutateMainModel(t *testing.T) {
 		t.Fatalf("invalid growth save mutated main model in memory: %+v", st.MainModel)
 	}
 }
+
+func TestSetupModelEditRequiresFreshVerification(t *testing.T) {
+	dir := t.TempDir()
+	swap := NewSwappableModel(nil)
+	growthSwap := NewSwappableModel(nil)
+	rt, err := OpenRuntime(RuntimeConfig{DataDir: dir, InstanceID: "littly"}, swap, NewLocalChannel(kernel.RealClock{}), kernel.RealClock{})
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer rt.Close()
+	mgr := NewSetupManager(dir, rt, swap, growthSwap, StoredModelConfig{Format: llm.FormatLocal, Model: "local-dev"})
+	handler := NewAPI(rt, swap, "").WithGrowthModel(growthSwap).WithSetupManager(mgr).Handler()
+	post := func(path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("POST", path, bytes.NewBufferString(body)))
+		return rec
+	}
+	if rec := post("/v3/setup/config", `{"main_model":{"format":"local","model":"local-dev"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("save config: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post("/v3/setup/test", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("test config: %d %s", rec.Code, rec.Body.String())
+	}
+	st := mgr.Status()
+	if st.VerificationStale || st.LastTest == nil || !st.LastTest.OK {
+		t.Fatalf("successful local verification did not clear stale state: %+v", st)
+	}
+	if rec := post("/v3/setup/config", `{"main_model":{"format":"local","model":"local-dev"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("resave same config: %d %s", rec.Code, rec.Body.String())
+	}
+	st = mgr.Status()
+	if st.VerificationStale || st.LastTest == nil {
+		t.Fatalf("identical save erased verification: stale=%v last=%+v", st.VerificationStale, st.LastTest)
+	}
+	if rec := post("/v3/setup/config", `{"main_model":{"format":"local","model":"local-dev-edited"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("edit config: %d %s", rec.Code, rec.Body.String())
+	}
+	st = mgr.Status()
+	if !st.VerificationStale || st.LastTest != nil {
+		t.Fatalf("material edit did not require fresh verification: %+v", st)
+	}
+	foundChecklist := false
+	for _, item := range st.Checklist {
+		if item.ID == "connection_test" {
+			foundChecklist = true
+			if item.Status != "pending" || !strings.Contains(item.Detail, "重新验证") {
+				t.Fatalf("stale verification checklist wrong: %+v", item)
+			}
+		}
+	}
+	if !foundChecklist {
+		t.Fatal("connection checklist missing")
+	}
+	if rec := post("/v3/setup/test", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("retest edited config: %d %s", rec.Code, rec.Body.String())
+	}
+	st = mgr.Status()
+	if st.VerificationStale {
+		t.Fatalf("fresh successful verification did not clear stale state: %+v", st)
+	}
+}

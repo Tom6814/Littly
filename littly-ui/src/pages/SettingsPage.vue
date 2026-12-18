@@ -61,6 +61,9 @@ async function load() {
       card_contact: plugin.card_contact || { account: '', qr_text: '', visible: false },
     }))
     testReport.value = loadedSetup.last_test || null
+    if (loadedSetup.verification_stale) {
+      noticeMsg.value = '模型配置有改动，需要重新检查一次，确认她真的能说话。'
+    }
     clearMainKey.value = false
     enableGrowthModel.value = Boolean(loadedSetup.growth_model?.model)
     growthFormat.value = loadedSetup.growth_model?.format || loadedSetup.main_model.format || 'openai'
