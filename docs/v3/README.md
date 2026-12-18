@@ -20,7 +20,7 @@ v3 的目标不是给聊天机器人增加功能，而是把 Littly 重写为一
 - Prompt Architecture 使用共享原则模块、任务专属 prompt 与确定性 Composer；Conversation 的动态上下文仍由现有 `brain.PromptBuilder` 装配。
 - ACP 工作区执行有契约、回执、预算与 Linux namespace sandbox；观测 trace 与普通生命记忆分离。
 
-这仍不是完整终点：外部渠道、多模型适配、长期真实托管、完整 v2 数据迁移和多日无人值守验收需要继续推进。
+这仍不是完整终点：微信 OpeniLink 与 QQ OneBot 的第一阶段文本 connector 已实现，fake connector 可端到端验证网关；但真实账号扫码、真实收发、群聊行为和平台限流尚未验收。多模型 provider 已具备基础适配，长期真实托管、完整 v2 数据迁移演练和多日无人值守验收仍需继续推进。
 
 ## 已确认的默认决策
 
@@ -54,3 +54,4 @@ go run ./cmd/littly-v3 -serve -addr 127.0.0.1:18080 -data "$HOME/.local/share/li
 - [`0004-acp-first-backend.md`](adr/0004-acp-first-backend.md) — ACP 首个执行后端与边界。
 - [`0005-v2-account-binding-migration.md`](adr/0005-v2-account-binding-migration.md) — v2 联系人到多账号 Person bindings 的迁移。
 - [`0006-autonomy-without-owner-approval.md`](adr/0006-autonomy-without-owner-approval.md) — 自主、主动社交、MCP/ACP 与无主人审批边界。
+- [`0007-channel-gateway-plugin-boundary.md`](adr/0007-channel-gateway-plugin-boundary.md) — 渠道语义、Message Gateway 与插件边界。

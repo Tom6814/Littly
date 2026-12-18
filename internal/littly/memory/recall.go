@@ -18,9 +18,10 @@ import (
 // Dream/Growth/debug jobs acting as her own interior process; ordinary chat
 // must never mark itself internal merely to broaden recall.
 type Viewer struct {
-	PeopleID       string
-	ConversationID string
-	Internal       bool
+	PeopleID         string
+	ConversationID   string
+	ConversationType string
+	Internal         bool
 	// AliasIDs are verified external pseudo-identities already proven to belong
 	// to PeopleID. Unverified channel ids must never be inserted here.
 	AliasIDs []string
@@ -40,6 +41,12 @@ func audienceVisible(scope string, peopleIDs []string, conversationID string, vi
 	case store.AudienceAgentPublic:
 		return true
 	case store.AudienceDyadPrivate:
+		// A dyad is private even when one participant is currently speaking in a
+		// group. Otherwise the group prompt itself becomes a disclosure channel:
+		// other members can receive whatever the model inferred from that dyad.
+		if strings.EqualFold(viewer.ConversationType, "group") {
+			return false
+		}
 		if viewer.PeopleID == "" && len(viewer.AliasIDs) == 0 {
 			return false
 		}
@@ -240,9 +247,43 @@ func episodicSocialRecallQuery(text string) bool {
 	if text == "" {
 		return false
 	}
-	for _, marker := range []string{"我是谁", "你是谁", "名字", "记得", "昨天", "之前", "刚才", "上次", "说过", "聊过", "认识", "关系", "who am i", "remember", "what did i say"} {
-		if strings.Contains(text, marker) {
-			return true
+	containsAny := func(markers ...string) bool {
+		for _, marker := range markers {
+			if strings.Contains(text, marker) {
+				return true
+			}
+		}
+		return false
+	}
+	// Explicit first/second-person episodic questions. Time words alone are not
+	// enough: "昨天发生了什么天气变化" is a temporal/world question, not a
+	// request for what she remembers about this person or this conversation.
+	if containsAny(
+		"我是谁", "我叫什么", "我的名字", "你认识我", "认识我吗", "我们是什么关系", "我们的关系",
+		"记得我", "记得我们", "记得我说", "记得你说过", "我之前说", "我们之前说", "我们之前聊", "我们聊过",
+		"我刚才说", "我刚说", "你刚才说", "上次我们说", "上次聊到", "你上次说", "你之前说", "你说过",
+		"who am i", "what is my name", "do you remember me",
+		"what did i say", "what did you say", "what did we talk about",
+	) {
+		return true
+	}
+	remembering := containsAny("记得", "remember", "recall")
+	aboutPeople := containsAny("我", "我们") || containsEnglishToken(text, "i", "me", "my", "we", "us")
+	episodicVerb := containsAny("说过", "聊过", "提到", "告诉", "认识", "关系", "名字", "said", "talked", "told")
+	if remembering && aboutPeople {
+		return true
+	}
+	return aboutPeople && episodicVerb && containsAny("之前", "刚才", "上次", "昨天", "before", "earlier", "last time")
+}
+
+func containsEnglishToken(text string, tokens ...string) bool {
+	for _, field := range strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r)
+	}) {
+		for _, token := range tokens {
+			if field == token {
+				return true
+			}
 		}
 	}
 	return false

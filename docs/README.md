@@ -11,6 +11,8 @@
 | [`v3/README.md`](v3/README.md) | v3 当前实现状态、默认决策和 ADR 索引 |
 | [`v3/PHASE-0-TESTS.md`](v3/PHASE-0-TESTS.md) | v3 行为验收矩阵 |
 | [`v3/spec-map.md`](v3/spec-map.md) | SPEC 章节到当前实现入口的映射 |
+| [`v3/TECHNICAL.md`](v3/TECHNICAL.md) | 部署、配置、接口和工程质量说明 |
+| [`v3/CHANNELS.md`](v3/CHANNELS.md) | 外部社交渠道与 connector 使用说明 |
 | [`v3/adr/`](v3/adr/) | 已沉淀的架构决策记录 |
 
 ## 治理原则

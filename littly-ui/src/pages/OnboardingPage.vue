@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowLeft,
@@ -79,6 +79,55 @@ const identityRaw = ref('')
 const seedDraft = ref<IdentitySeed | null>(null)
 const parsingIdentity = ref(false)
 const confirmingSeed = ref(false)
+
+const IDENTITY_RAW_DRAFT_KEY = 'littly_onboarding_identity_raw'
+const IDENTITY_SEED_DRAFT_KEY = 'littly_onboarding_identity_seed'
+const ONBOARDING_STEP_DRAFT_KEY = 'littly_onboarding_step'
+
+function sessionGet(key: string): string {
+  try {
+    return sessionStorage.getItem(key) || ''
+  } catch {
+    return ''
+  }
+}
+
+function sessionSet(key: string, value: string) {
+  try {
+    if (value) sessionStorage.setItem(key, value)
+    else sessionStorage.removeItem(key)
+  } catch {
+    // ignore storage failures; the wizard still works in-memory
+  }
+}
+
+try {
+  identityRaw.value = sessionGet(IDENTITY_RAW_DRAFT_KEY)
+  const savedSeed = sessionGet(IDENTITY_SEED_DRAFT_KEY)
+  if (savedSeed) seedDraft.value = JSON.parse(savedSeed) as IdentitySeed
+  const savedStep = sessionGet(ONBOARDING_STEP_DRAFT_KEY) as Step
+  if (['model', 'verify', 'profile', 'identity', 'review'].includes(savedStep) && (savedStep !== 'review' || seedDraft.value)) {
+    step.value = savedStep
+  }
+} catch {
+  // A corrupted draft must never block first-run setup.
+}
+
+watch(identityRaw, (value) => sessionSet(IDENTITY_RAW_DRAFT_KEY, value))
+watch(seedDraft, (value) => sessionSet(IDENTITY_SEED_DRAFT_KEY, value ? JSON.stringify(value) : ''), { deep: true })
+watch(step, (value) => sessionSet(ONBOARDING_STEP_DRAFT_KEY, value === 'welcome' || value === 'ready' ? '' : value))
+
+function clearOnboardingDrafts() {
+  sessionSet(IDENTITY_RAW_DRAFT_KEY, '')
+  sessionSet(IDENTITY_SEED_DRAFT_KEY, '')
+  sessionSet(ONBOARDING_STEP_DRAFT_KEY, '')
+}
+
+function editModelConfig() {
+  errorMsg.value = ''
+  noticeMsg.value = ''
+  step.value = 'model'
+}
 
 const providers = computed<ProviderDescriptor[]>(() => status.value?.providers || [])
 const selectedProvider = computed(() =>
@@ -266,6 +315,7 @@ async function finishOnboarding() {
       saveOwnerToken(st.owner_token)
     }
     markSetupCompleted()
+    clearOnboardingDrafts()
     step.value = 'ready'
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : '初始化完成检查未通过'
@@ -712,7 +762,7 @@ onMounted(loadStatus)
                   当前配置：{{ status?.main_model.format }} · {{ status?.main_model.model }}<span v-if="status?.main_model.format !== 'local'"> · {{ status?.main_model.base_url }}</span>
                 </p>
               </div>
-              <button type="button" class="btn-secondary" @click="step = 'model'">
+              <button type="button" class="btn-secondary" @click="editModelConfig">
                 修改配置
               </button>
             </div>
@@ -787,7 +837,7 @@ onMounted(loadStatus)
           </div>
 
           <div class="action-row">
-            <button type="button" class="btn-secondary" @click="step = 'model'">
+            <button type="button" class="btn-secondary" @click="editModelConfig">
               <ArrowLeft :size="15" />
               返回模型配置
             </button>

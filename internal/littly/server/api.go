@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	_ "embed"
@@ -35,15 +36,17 @@ import (
 var localIndexHTML string
 
 type API struct {
-	runtime            *Runtime
-	model              brain.ChatModel
-	growthModel        brain.ChatModel
-	tokenMu            sync.RWMutex
-	ownerToken         string
-	ownerTokenStore    *OwnerTokenStore
-	webhookSecret      string
-	setup              *SetupManager
-	channelPluginsPath string
+	runtime             *Runtime
+	model               brain.ChatModel
+	growthModel         brain.ChatModel
+	tokenMu             sync.RWMutex
+	ownerToken          string
+	ownerTokenStore     *OwnerTokenStore
+	webhookSecret       string
+	setup               *SetupManager
+	channelPluginsPath  string
+	channelSettingsMu   sync.Mutex
+	syncChannelContacts func(ctx context.Context, configs []gateway.PluginConfig) error
 }
 
 func littlyUIDistDir() string {

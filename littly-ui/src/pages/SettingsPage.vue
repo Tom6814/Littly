@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CheckCircle2, Loader2, Plug, Plus, Save, Trash2, UserRound, BrainCircuit, Activity } from 'lucide-vue-next'
 import { api } from '@/api/client'
-import type { ChannelPluginSetting, IdentityProfile, SetupStatus, SetupTestReport } from '@/api/types'
+import type { CardContactMethod, ChannelPluginSetting, IdentityProfile, SetupStatus, SetupTestReport } from '@/api/types'
 import CardSettingsEditor from '@/components/CardSettingsEditor.vue'
 
 type Section = 'card' | 'channels' | 'model' | 'runtime'
@@ -20,12 +20,21 @@ const noticeMsg = ref('')
 const profile = ref<IdentityProfile | null>(null)
 const setup = ref<SetupStatus | null>(null)
 const plugins = ref<ChannelPluginSetting[]>([])
+const projectedChannels = ref<Set<string>>(new Set())
+const cardContacts = ref<CardContactMethod[]>([])
 const savingProfile = ref(false)
 const savingChannels = ref(false)
 const savingModel = ref(false)
 const testingModel = ref(false)
 const testReport = ref<SetupTestReport | null>(null)
 const modelApiKey = ref('')
+const clearMainKey = ref(false)
+const enableGrowthModel = ref(false)
+const growthFormat = ref('openai')
+const growthBaseUrl = ref('')
+const growthModelId = ref('')
+const growthApiKey = ref('')
+const clearGrowthKey = ref(false)
 
 const sections = [
   { id: 'card' as Section, label: '名片', icon: UserRound },
@@ -34,19 +43,45 @@ const sections = [
   { id: 'runtime' as Section, label: '运行', icon: Activity },
 ]
 
+function rememberProjectedContacts(contacts: CardContactMethod[]) {
+  cardContacts.value = contacts || []
+  projectedChannels.value = new Set((contacts || [])
+    .filter((contact) => contact.id.startsWith('channel-'))
+    .map((contact) => contact.channel))
+}
+
+async function refreshProjectedContacts() {
+  rememberProjectedContacts((await api.cardSettings()).contacts || [])
+}
+
+function pluginHasCardProjection(plugin: ChannelPluginSetting) {
+  const account = plugin.card_contact?.account?.trim() || ''
+  const qrText = plugin.card_contact?.qr_text?.trim() || ''
+  return plugin.channels.some((rawChannel) => {
+    const channel = rawChannel.trim().toLowerCase()
+    if (projectedChannels.value.has(channel)) return true
+    return Boolean((account || qrText) && cardContacts.value.some((contact) =>
+      contact.channel === channel && !contact.id.startsWith('channel-') &&
+      (contact.account || '') === account && (contact.qr_text || '') === qrText,
+    ))
+  })
+}
+
 function go(next: Section) {
   router.replace({ path: '/space/settings', query: { section: next } })
+  if (next === 'channels') void refreshProjectedContacts().catch(() => {})
 }
 
 async function load() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const [loadedProfile, loadedSetup, loadedPlugins] = await Promise.all([
-      api.getIdentityProfile(), api.setupStatus(), api.channelPluginSettings(),
+    const [loadedProfile, loadedSetup, loadedPlugins, loadedCard] = await Promise.all([
+      api.getIdentityProfile(), api.setupStatus(), api.channelPluginSettings(), api.cardSettings(),
     ])
     profile.value = loadedProfile
     setup.value = loadedSetup
+    rememberProjectedContacts(loadedCard.contacts || [])
     plugins.value = loadedPlugins.map((plugin) => ({
       ...plugin,
       channels: plugin.channels?.length ? plugin.channels : [''],
@@ -54,6 +89,16 @@ async function load() {
       card_contact: plugin.card_contact || { account: '', qr_text: '', visible: false },
     }))
     testReport.value = loadedSetup.last_test || null
+    if (loadedSetup.verification_stale) {
+      noticeMsg.value = '模型配置有改动，需要重新检查一次，确认她真的能说话。'
+    }
+    clearMainKey.value = false
+    enableGrowthModel.value = Boolean(loadedSetup.growth_model?.model)
+    growthFormat.value = loadedSetup.growth_model?.format || loadedSetup.main_model.format || 'openai'
+    growthBaseUrl.value = loadedSetup.growth_model?.base_url || ''
+    growthModelId.value = loadedSetup.growth_model?.model || ''
+    growthApiKey.value = ''
+    clearGrowthKey.value = false
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : '设置读取失败'
   } finally {
@@ -76,6 +121,12 @@ async function saveProfile() {
   } finally {
     savingProfile.value = false
   }
+}
+
+function keyStateText(model?: { has_api_key: boolean; api_key_source?: string; api_key_masked?: string } | null): string {
+  if (!model?.has_api_key) return '还没有保存密钥。'
+  if (model.api_key_source === 'saved') return `已有保存的密钥（${model.api_key_masked}）。`
+  return '运行环境里已经有可用密钥，但没有在这里另存。'
 }
 
 function channelLabel(channel: string) {
@@ -135,6 +186,7 @@ async function saveChannels() {
       capabilities: plugin.capabilities || { text: true },
       card_contact: plugin.card_contact || { account: '', qr_text: '', visible: false },
     }))
+    await refreshProjectedContacts()
     noticeMsg.value = '这些地方已经记下了。'
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : '消息渠道保存失败'
@@ -145,11 +197,24 @@ async function saveChannels() {
 
 async function saveModel(testAfterSave = false) {
   if (!setup.value || savingModel.value) return
+  errorMsg.value = ''
+  if (clearMainKey.value && modelApiKey.value.trim()) {
+    errorMsg.value = '删除密钥和更换密钥不能同时进行。'
+    return
+  }
+  if (clearGrowthKey.value && growthApiKey.value.trim()) {
+    errorMsg.value = '删除 Growth 密钥和更换 Growth 密钥不能同时进行。'
+    return
+  }
+  if (enableGrowthModel.value && !growthModelId.value.trim()) {
+    errorMsg.value = '要使用独立的 Growth 模型，请填写它的模型名称；不想用就关掉这个选项。'
+    return
+  }
   savingModel.value = true
   errorMsg.value = ''
   noticeMsg.value = ''
   try {
-    setup.value = await api.saveSetupConfig({
+    const saved = await api.saveSetupConfig({
       main_model: {
         format: setup.value.main_model.format,
         base_url: setup.value.main_model.base_url,
@@ -159,10 +224,26 @@ async function saveModel(testAfterSave = false) {
         reasoning_effort: setup.value.main_model.reasoning_effort,
         stream: setup.value.main_model.stream,
         timeout_seconds: setup.value.main_model.timeout_seconds,
+        clear_api_key: clearMainKey.value,
+      },
+      growth_model: {
+        enabled: enableGrowthModel.value,
+        format: growthFormat.value,
+        base_url: growthBaseUrl.value.trim(),
+        model: growthModelId.value.trim(),
+        api_key: growthApiKey.value.trim() || undefined,
+        clear_api_key: clearGrowthKey.value,
       },
     })
     modelApiKey.value = ''
-    noticeMsg.value = '模型连接已经记下。'
+    growthApiKey.value = ''
+    clearMainKey.value = false
+    clearGrowthKey.value = false
+    setup.value = saved
+    testReport.value = saved.last_test || null
+    noticeMsg.value = saved.verification_stale
+      ? '模型配置有改动，需要重新检查一次，确认她真的能说话。'
+      : '模型连接已经记下。'
     if (testAfterSave) await testModel()
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : '模型保存失败'
@@ -177,6 +258,12 @@ async function testModel() {
   errorMsg.value = ''
   try {
     testReport.value = await api.testSetupConnection(false)
+    // The server is the authority on whether this report matches the current
+    // config version, but the test does not save the form. Keep unsaved main
+    // model edits instead of replacing the draft with persisted values.
+    const draftMainModel = setup.value?.main_model
+    const fresh = await api.setupStatus()
+    setup.value = draftMainModel ? { ...fresh, main_model: draftMainModel } : fresh
     noticeMsg.value = testReport.value.ok ? '这条连接是通的。' : '这条连接暂时还走不通。'
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : '连接检查失败'
@@ -257,7 +344,8 @@ onMounted(load)
               <label><span>她的账号</span><input v-model="plugin.card_contact!.account" type="text" placeholder="她在那里的账号" /></label>
               <label><span>二维码里写什么</span><input v-model="plugin.card_contact!.qr_text" type="text" placeholder="可选" /></label>
             </div>
-            <label class="show-card"><input v-model="plugin.card_contact!.visible" type="checkbox" />把这个联系方式写到名片上</label>
+            <label v-if="pluginHasCardProjection(plugin)" class="show-card muted">联系方式已写入名片；是否展示在“名片”里调整。</label>
+            <label v-else class="show-card"><input v-model="plugin.card_contact!.visible" type="checkbox" />写入名片时先显示这个联系方式</label>
           </article>
         </section>
 
@@ -269,13 +357,42 @@ onMounted(load)
               <button type="button" class="primary" :disabled="savingModel" @click="saveModel(false)"><Save :size="15" />保存</button>
             </div>
           </div>
-          <div v-if="setup" class="model-grid">
-            <label><span>接口格式</span><select v-model="setup.main_model.format"><option v-for="provider in setup.providers" :key="provider.format" :value="provider.format">{{ provider.label }}</option></select></label>
-            <label><span>接口地址</span><input v-model="setup.main_model.base_url" type="url" /></label>
-            <label><span>模型</span><input v-model="setup.main_model.model" type="text" /></label>
-            <label><span>API Key</span><input v-model="modelApiKey" type="password" :placeholder="setup.main_model.has_api_key ? '已保存，输入可更换' : '填写 API Key'" /></label>
+          <div v-if="setup" class="model-stack">
+            <section class="model-card">
+              <h3>主模型</h3>
+              <div class="model-grid">
+                <label><span>接口格式</span><select v-model="setup.main_model.format"><option v-for="provider in setup.providers" :key="provider.format" :value="provider.format">{{ provider.label }}</option></select></label>
+                <label><span>接口地址</span><input v-model="setup.main_model.base_url" type="url" /></label>
+                <label><span>模型</span><input v-model="setup.main_model.model" type="text" /></label>
+                <label><span>API Key</span><input v-model="modelApiKey" type="password" autocomplete="off" :placeholder="setup.main_model.has_api_key ? '已保存，输入可更换' : '填写 API Key'" /></label>
+              </div>
+              <div class="key-row">
+                <span>{{ keyStateText(setup.main_model) }}</span>
+                <label v-if="setup.main_model.api_key_source === 'saved'" class="inline-check"><input v-model="clearMainKey" type="checkbox" />删除已保存密钥</label>
+              </div>
+            </section>
+
+            <section class="model-card">
+              <label class="inline-check growth-toggle"><input v-model="enableGrowthModel" type="checkbox" />让她在后台整理和成长时使用另一个模型</label>
+              <div v-if="enableGrowthModel" class="model-grid growth-grid">
+                <label><span>接口格式</span><select v-model="growthFormat"><option v-for="provider in setup.providers" :key="provider.format" :value="provider.format">{{ provider.label }}</option></select></label>
+                <label><span>接口地址</span><input v-model="growthBaseUrl" type="url" /></label>
+                <label><span>Growth 模型</span><input v-model="growthModelId" type="text" /></label>
+                <label><span>Growth API Key</span><input v-model="growthApiKey" type="password" autocomplete="off" :placeholder="setup.growth_model?.has_api_key ? '已保存，输入可更换' : '不需要独立密钥时留空'" /></label>
+              </div>
+              <div v-if="enableGrowthModel" class="key-row">
+                <span v-if="setup.growth_model?.has_api_key">{{ keyStateText(setup.growth_model) }}</span>
+                <span v-else>Growth 暂未保存独立密钥。</span>
+                <label v-if="setup.growth_model?.api_key_source === 'saved'" class="inline-check"><input v-model="clearGrowthKey" type="checkbox" />删除 Growth 密钥</label>
+              </div>
+            </section>
           </div>
-          <div v-if="testReport" class="test-report" :class="{ failed: !testReport.ok }">{{ testReport.summary }}</div>
+          <div v-if="testReport" class="test-report" :class="{ failed: !testReport.ok }">
+            <strong>{{ testReport.summary }}</strong>
+            <ul v-if="testReport.checks?.length">
+              <li v-for="check in testReport.checks" :key="check.id">{{ check.label }}：{{ check.detail }}</li>
+            </ul>
+          </div>
         </section>
 
         <section v-else class="panel-section">
@@ -323,7 +440,15 @@ button:disabled { opacity: .45; cursor: default; }
 .message.error { color: var(--md-error); }
 .message.ok { color: var(--md-primary); }
 .actions { display: flex; gap: 8px; }
+.model-stack { display: grid; gap: 16px; }
+.model-card { border: 1px solid var(--md-outline-variant); border-radius: 18px; background: var(--md-surface); padding: 16px; display: grid; gap: 13px; }
+.model-card h3 { margin: 0; font-size: 17px; }
+.key-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; color: var(--md-on-surface-variant); font-size: var(--text-sm); }
+.inline-check { display: inline-flex; align-items: center; gap: 7px; font-size: var(--text-sm); color: var(--md-on-surface-variant); }
+.inline-check input { width: auto; height: auto; }
+.growth-toggle { color: var(--md-on-surface); font-weight: 650; }
 .test-report { border-radius: 14px; padding: 12px 14px; background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.test-report ul { margin: 8px 0 0; padding-left: 18px; }
 .test-report.failed { background: var(--md-error-container); color: var(--md-on-error-container); }
 .runtime-links { display: flex; flex-wrap: wrap; gap: 10px; }
 .spin { animation: spin 1s linear infinite; }

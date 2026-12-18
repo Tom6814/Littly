@@ -125,10 +125,14 @@ func main() {
 		}
 		var pluginConfigs []gateway.PluginConfig
 		if _, statErr := os.Stat(*channelPluginsPath); statErr == nil {
-			pluginConfigs, err = gateway.LoadPluginsFile(*channelPluginsPath)
-		}
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "load channel plugins: %v\n", err)
+			loadedPlugins, loadErr := gateway.LoadPluginsFile(*channelPluginsPath)
+			if loadErr != nil {
+				fmt.Fprintf(os.Stderr, "load channel plugins: %v\n", loadErr)
+				os.Exit(1)
+			}
+			pluginConfigs = loadedPlugins
+		} else if !os.IsNotExist(statErr) {
+			fmt.Fprintf(os.Stderr, "stat channel plugins: %v\n", statErr)
 			os.Exit(1)
 		}
 		for _, plugin := range pluginConfigs {
@@ -139,7 +143,14 @@ func main() {
 		}
 		// Keep the legacy single-webhook configuration as one wildcard connector.
 		// New deployments should register named per-channel plugins instead.
-		if strings.TrimSpace(*webhookURL) != "" {
+		legacyInRegistry := false
+		for _, plugin := range pluginConfigs {
+			if plugin.Name == "legacy-webhook" {
+				legacyInRegistry = true
+				break
+			}
+		}
+		if strings.TrimSpace(*webhookURL) != "" && !legacyInRegistry {
 			if err := router.RegisterPlugin(gateway.PluginConfig{
 				Name: "legacy-webhook", DisplayName: "Generic Webhook", Channels: []string{"*"},
 				URL: *webhookURL, Secret: *webhookSecret, Timeout: 10 * time.Second,
@@ -175,7 +186,18 @@ func main() {
 			Stream:          streamMode,
 			TimeoutSeconds:  90,
 		})
-		server := &http.Server{Addr: *addr, Handler: server.NewAPI(runtime, model, resolvedOwnerToken).WithGrowthModel(growthModel).WithWebhookSecret(*webhookSecret).WithSetupManager(setupMgr).WithOwnerTokenStore(tokenStore).WithChannelPluginStore(*channelPluginsPath).Handler()}
+		api := server.NewAPI(runtime, model, resolvedOwnerToken).
+			WithGrowthModel(growthModel).
+			WithWebhookSecret(*webhookSecret).
+			WithSetupManager(setupMgr).
+			WithOwnerTokenStore(tokenStore).
+			WithChannelPluginStore(*channelPluginsPath)
+		if err := api.ReconcileChannelPluginContacts(ctx); err != nil {
+			// Channel contacts are a repairable projection of optional social
+			// places; a mismatch must not make her whole local life unavailable.
+			fmt.Fprintf(os.Stderr, "reconcile channel card contacts: %v (continuing without replaying projection)\n", err)
+		}
+		server := &http.Server{Addr: *addr, Handler: api.Handler()}
 		signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		go func() {

@@ -142,11 +142,12 @@ type SetupCheckItem struct {
 }
 
 type SetupTestReport struct {
-	OK        bool             `json:"ok"`
-	TestedAt  time.Time        `json:"tested_at"`
-	Summary   string           `json:"summary"`
-	ErrorCode string           `json:"error_code,omitempty"`
-	Checks    []SetupCheckItem `json:"checks"`
+	OK                 bool             `json:"ok"`
+	TestedAt           time.Time        `json:"tested_at"`
+	Summary            string           `json:"summary"`
+	ErrorCode          string           `json:"error_code,omitempty"`
+	Checks             []SetupCheckItem `json:"checks"`
+	ModelConfigVersion int              `json:"model_config_version,omitempty"`
 }
 
 type SetupChecklistItem struct {
@@ -158,23 +159,26 @@ type SetupChecklistItem struct {
 }
 
 type StoredSetup struct {
-	Initialized bool               `json:"initialized"`
-	MainModel   StoredModelConfig  `json:"main_model"`
-	GrowthModel *StoredModelConfig `json:"growth_model,omitempty"`
-	LastTest    *SetupTestReport   `json:"last_test,omitempty"`
-	UpdatedAt   time.Time          `json:"updated_at"`
+	Initialized       bool               `json:"initialized"`
+	MainModel         StoredModelConfig  `json:"main_model"`
+	GrowthModel       *StoredModelConfig `json:"growth_model,omitempty"`
+	LastTest          *SetupTestReport   `json:"last_test,omitempty"`
+	ConfigVersion     int                `json:"config_version,omitempty"`
+	VerificationStale bool               `json:"verification_stale,omitempty"`
+	UpdatedAt         time.Time          `json:"updated_at"`
 }
 
 type SetupStatusResponse struct {
-	State         string               `json:"state"` // "uninitialized" | "in_progress" | "ready" | "degraded"
-	Initialized   bool                 `json:"initialized"`
-	CanComplete   bool                 `json:"can_complete"`
-	MainModel     PublicModelConfig    `json:"main_model"`
-	GrowthModel   *PublicModelConfig   `json:"growth_model,omitempty"`
-	Providers     []ProviderDescriptor `json:"providers"`
-	RuntimeChecks []SetupCheckItem     `json:"runtime_checks"`
-	Checklist     []SetupChecklistItem `json:"checklist"`
-	LastTest      *SetupTestReport     `json:"last_test,omitempty"`
+	State             string               `json:"state"` // "uninitialized" | "in_progress" | "ready" | "degraded"
+	Initialized       bool                 `json:"initialized"`
+	CanComplete       bool                 `json:"can_complete"`
+	VerificationStale bool                 `json:"verification_stale"`
+	MainModel         PublicModelConfig    `json:"main_model"`
+	GrowthModel       *PublicModelConfig   `json:"growth_model,omitempty"`
+	Providers         []ProviderDescriptor `json:"providers"`
+	RuntimeChecks     []SetupCheckItem     `json:"runtime_checks"`
+	Checklist         []SetupChecklistItem `json:"checklist"`
+	LastTest          *SetupTestReport     `json:"last_test,omitempty"`
 }
 
 type SetupManager struct {
@@ -276,8 +280,8 @@ func envHasAnyKey(cfg StoredModelConfig) bool {
 	return false
 }
 
-func (m *SetupManager) effectiveMainLocked() StoredModelConfig {
-	out := m.envFallback
+func effectiveModelConfig(fallback, stored StoredModelConfig) StoredModelConfig {
+	out := fallback
 	if out.Format == "" {
 		out.Format = llm.FormatOpenAI
 	}
@@ -296,32 +300,42 @@ func (m *SetupManager) effectiveMainLocked() StoredModelConfig {
 	if out.TimeoutSeconds <= 0 {
 		out.TimeoutSeconds = 90
 	}
-	s := m.stored.MainModel
-	if s.Format != "" {
-		out.Format = s.Format
+	if stored.Format != "" {
+		out.Format = stored.Format
 	}
-	if s.BaseURL != "" {
-		out.BaseURL = s.BaseURL
+	if stored.BaseURL != "" {
+		out.BaseURL = stored.BaseURL
 	}
-	if s.Model != "" {
-		out.Model = s.Model
+	if stored.Model != "" {
+		out.Model = stored.Model
 	}
-	if s.APIKey != "" {
-		out.APIKey = s.APIKey
+	if stored.APIKey != "" {
+		out.APIKey = stored.APIKey
 	}
-	if s.Thinking != "" {
-		out.Thinking = s.Thinking
+	if stored.Thinking != "" {
+		out.Thinking = stored.Thinking
 	}
-	if s.ReasoningEffort != "" {
-		out.ReasoningEffort = s.ReasoningEffort
+	if stored.ReasoningEffort != "" {
+		out.ReasoningEffort = stored.ReasoningEffort
 	}
-	if s.Stream != "" {
-		out.Stream = s.Stream
+	if stored.Stream != "" {
+		out.Stream = stored.Stream
 	}
-	if s.TimeoutSeconds > 0 {
-		out.TimeoutSeconds = s.TimeoutSeconds
+	if stored.TimeoutSeconds > 0 {
+		out.TimeoutSeconds = stored.TimeoutSeconds
 	}
 	return out
+}
+
+func canonicalRuntimeModel(cfg StoredModelConfig) StoredModelConfig {
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		cfg.BaseURL = llm.DefaultBaseURL(cfg.Format)
+	}
+	return cfg
+}
+
+func (m *SetupManager) effectiveMainLocked() StoredModelConfig {
+	return effectiveModelConfig(m.envFallback, m.stored.MainModel)
 }
 
 func toPublicModel(stored StoredModelConfig, effective StoredModelConfig) PublicModelConfig {
@@ -380,7 +394,10 @@ func (m *SetupManager) Status() SetupStatusResponse {
 	}
 
 	modelConfigured := pubMain.Model != "" && (pubMain.HasAPIKey || pubMain.Format == llm.FormatLocal)
-	modelVerified := (m.stored.LastTest != nil && m.stored.LastTest.OK) || (m.stored.Initialized && modelConfigured)
+	verificationStale := m.stored.VerificationStale
+	testMatchesCurrentConfig := m.stored.LastTest != nil && m.stored.LastTest.OK && m.stored.LastTest.ModelConfigVersion == m.stored.ConfigVersion
+	legacyVerifiedInitializedInstall := m.stored.Initialized && modelConfigured && m.stored.LastTest == nil && !verificationStale
+	modelVerified := !verificationStale && (testMatchesCurrentConfig || legacyVerifiedInitializedInstall)
 	canComplete := rtHealthy && modelConfigured && modelVerified
 
 	state := "uninitialized"
@@ -413,8 +430,8 @@ func (m *SetupManager) Status() SetupStatusResponse {
 			ID:     "connection_test",
 			Title:  "模型连接与响应验证",
 			Level:  "required",
-			Status: testChecklistStatus(m.stored.LastTest, m.stored.Initialized && modelConfigured),
-			Detail: testChecklistDetail(m.stored.LastTest, m.stored.Initialized && modelConfigured),
+			Status: testChecklistStatus(m.stored.LastTest, modelVerified, verificationStale),
+			Detail: testChecklistDetail(m.stored.LastTest, modelVerified, verificationStale),
 		},
 		{
 			ID:     "growth_model",
@@ -426,15 +443,16 @@ func (m *SetupManager) Status() SetupStatusResponse {
 	}
 
 	return SetupStatusResponse{
-		State:         state,
-		Initialized:   m.stored.Initialized,
-		CanComplete:   canComplete,
-		MainModel:     pubMain,
-		GrowthModel:   pubGrowth,
-		Providers:     SupportedProviderDescriptors(),
-		RuntimeChecks: rtChecks,
-		Checklist:     checklist,
-		LastTest:      m.stored.LastTest,
+		State:             state,
+		Initialized:       m.stored.Initialized,
+		CanComplete:       canComplete,
+		VerificationStale: verificationStale,
+		MainModel:         pubMain,
+		GrowthModel:       pubGrowth,
+		Providers:         SupportedProviderDescriptors(),
+		RuntimeChecks:     rtChecks,
+		Checklist:         checklist,
+		LastTest:          m.stored.LastTest,
 	}
 }
 
@@ -445,24 +463,30 @@ func boolStatus(ok bool, yes, no string) string {
 	return no
 }
 
-func testChecklistStatus(rep *SetupTestReport, envReady bool) string {
+func testChecklistStatus(rep *SetupTestReport, verified bool, stale bool) string {
+	if stale {
+		return "pending"
+	}
 	if rep != nil {
 		if rep.OK {
 			return "done"
 		}
 		return "failed"
 	}
-	if envReady {
+	if verified {
 		return "done"
 	}
 	return "pending"
 }
 
-func testChecklistDetail(rep *SetupTestReport, envReady bool) string {
+func testChecklistDetail(rep *SetupTestReport, verified bool, stale bool) string {
+	if stale {
+		return "模型配置已修改，需要重新验证"
+	}
 	if rep != nil {
 		return rep.Summary
 	}
-	if envReady {
+	if verified {
 		return "连接可用"
 	}
 	return "保存后测试连接"
@@ -555,13 +579,15 @@ func (m *SetupManager) SaveConfig(req setupConfigRequest) (SetupStatusResponse, 
 	if req.MainModel.TimeoutSeconds > 0 {
 		next.TimeoutSeconds = req.MainModel.TimeoutSeconds
 	}
-	m.stored.MainModel = next
-	// Require fresh verification after config edits
-	m.stored.LastTest = nil
+	// Validate and stage the whole config before mutating the live manager.
+	// A bad growth-model field or a filesystem failure must not leave a half-save
+	// visible in memory while the durable setup.json still contains the old one.
+	staged := m.stored
+	staged.MainModel = next
 
 	if req.GrowthModel != nil {
 		if !req.GrowthModel.Enabled || strings.TrimSpace(req.GrowthModel.Model) == "" {
-			m.stored.GrowthModel = nil
+			staged.GrowthModel = nil
 		} else {
 			gf, err := llm.NormalizeFormat(req.GrowthModel.Format)
 			if err != nil {
@@ -579,11 +605,25 @@ func (m *SetupManager) SaveConfig(req setupConfigRequest) (SetupStatusResponse, 
 			} else if strings.TrimSpace(req.GrowthModel.APIKey) != "" {
 				existing.APIKey = strings.TrimSpace(req.GrowthModel.APIKey)
 			}
-			m.stored.GrowthModel = &existing
+			staged.GrowthModel = &existing
 		}
 	}
 
+	currentMain := canonicalRuntimeModel(effectiveModelConfig(m.envFallback, m.stored.MainModel))
+	stagedMain := canonicalRuntimeModel(effectiveModelConfig(m.envFallback, staged.MainModel))
+	currentGrowth := runtimeGrowthConfig(currentMain, m.stored.GrowthModel)
+	stagedGrowth := runtimeGrowthConfig(stagedMain, staged.GrowthModel)
+	if stagedMain != currentMain || !sameGrowthConfig(stagedGrowth, currentGrowth) {
+		// Only a material edit invalidates the old proof. Re-saving identical
+		// values must not erase a successful verification report.
+		staged.ConfigVersion++
+		staged.VerificationStale = true
+		staged.LastTest = nil
+	}
+	previous := m.stored
+	m.stored = staged
 	if err := m.saveLocked(); err != nil {
+		m.stored = previous
 		return SetupStatusResponse{}, err
 	}
 
@@ -615,10 +655,87 @@ func (m *SetupManager) buildBrainConfig(cfg StoredModelConfig) config.Brain {
 	}
 }
 
+func runtimeGrowthConfig(main StoredModelConfig, growth *StoredModelConfig) *StoredModelConfig {
+	if growth == nil || strings.TrimSpace(growth.Model) == "" {
+		return nil
+	}
+	out := effectiveGrowthConfig(main, *growth)
+	out = canonicalRuntimeModel(out)
+	return &out
+}
+
+func sameGrowthConfig(a, b *StoredModelConfig) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func normalizedEndpoint(cfg StoredModelConfig) string {
+	cfg = canonicalRuntimeModel(cfg)
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(cfg.BaseURL)), "/")
+}
+
+func sameModelEndpoint(a, b StoredModelConfig) bool {
+	return a.Format == b.Format && normalizedEndpoint(a) == normalizedEndpoint(b)
+}
+
+// effectiveGrowthConfig keeps the optional Growth role simple without letting
+// credentials wander across providers: blank connection fields may inherit the
+// main connection only when the effective endpoint is the same. A Growth model
+// pointing at another provider must use its own explicitly saved key.
+func effectiveGrowthConfig(main StoredModelConfig, growth StoredModelConfig) StoredModelConfig {
+	out := growth
+	if strings.TrimSpace(out.Format) == "" {
+		out.Format = main.Format
+	}
+	if strings.TrimSpace(out.BaseURL) == "" && out.Format == main.Format {
+		out.BaseURL = main.BaseURL
+	}
+	if strings.TrimSpace(out.APIKey) == "" && sameModelEndpoint(main, out) {
+		out.APIKey = main.APIKey
+	}
+	return out
+}
+
+func (m *SetupManager) buildGrowthBrainConfig(main StoredModelConfig, growth StoredModelConfig) config.Brain {
+	out := m.buildBrainConfig(growth)
+	if strings.TrimSpace(out.APIKey) == "" && !sameModelEndpoint(main, growth) {
+		// A generic process key belongs to the main endpoint unless the operator
+		// explicitly scoped it to Growth. Never let it leak to another provider.
+		out.APIKey = strings.TrimSpace(os.Getenv("LITTLY_GROWTH_API_KEY"))
+		out.DisableEnvAPIKeyFallback = true
+	}
+	return out
+}
+
+func (m *SetupManager) applyGrowthLocked(eff StoredModelConfig, fallback brain.ChatModel) {
+	if m.growthSwap == nil {
+		return
+	}
+	if m.stored.GrowthModel != nil && strings.TrimSpace(m.stored.GrowthModel.Model) != "" {
+		gc, err := llm.New(m.buildGrowthBrainConfig(eff, effectiveGrowthConfig(eff, *m.stored.GrowthModel)))
+		if err == nil {
+			m.growthSwap.Swap(LLMAdapter{Client: gc})
+		} else {
+			m.growthSwap.Swap(nil)
+		}
+		return
+	}
+	m.growthSwap.Swap(fallback)
+}
+
 func (m *SetupManager) applyModelsLocked() error {
 	eff := m.effectiveMainLocked()
 	client, err := llm.New(m.buildBrainConfig(eff))
 	if err != nil {
+		// Never leave a previous main client alive with a key the owner just
+		// deleted or an endpoint that no longer matches durable configuration.
+		// Independent Growth credentials are still evaluated on their own.
+		if m.mainSwap != nil {
+			m.mainSwap.Swap(nil)
+		}
+		m.applyGrowthLocked(eff, nil)
 		return err
 	}
 	// Keep the swappable seam untraced. Runtime calls already pass through the
@@ -628,16 +745,7 @@ func (m *SetupManager) applyModelsLocked() error {
 	if m.mainSwap != nil {
 		m.mainSwap.Swap(adapter)
 	}
-	if m.growthSwap != nil {
-		if m.stored.GrowthModel != nil && strings.TrimSpace(m.stored.GrowthModel.Model) != "" {
-			gc, err := llm.New(m.buildBrainConfig(*m.stored.GrowthModel))
-			if err == nil {
-				m.growthSwap.Swap(LLMAdapter{Client: gc})
-			}
-		} else {
-			m.growthSwap.Swap(adapter)
-		}
-	}
+	m.applyGrowthLocked(eff, adapter)
 	return nil
 }
 
@@ -674,9 +782,19 @@ func classifyTestError(err error, secret string) (code string, friendly string) 
 func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) SetupTestReport {
 	m.mu.Lock()
 	eff := m.effectiveMainLocked()
+	configVersion := m.stored.ConfigVersion
+	var growthCfg *StoredModelConfig
+	if m.stored.GrowthModel != nil && strings.TrimSpace(m.stored.GrowthModel.Model) != "" {
+		growth := effectiveGrowthConfig(eff, *m.stored.GrowthModel)
+		growthCfg = &growth
+	}
 	m.mu.Unlock()
 
 	checks := make([]SetupCheckItem, 0, 4)
+	finishTest := func(rep SetupTestReport) SetupTestReport {
+		rep.ModelConfigVersion = configVersion
+		return m.recordTest(rep)
+	}
 
 	// Step 1: Validate fields
 	normFmt, err := llm.NormalizeFormat(eff.Format)
@@ -685,7 +803,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 			ID: "fields", Label: "配置检查", Status: "failed",
 			Detail: "请填写模型名称",
 		})
-		return m.recordTest(SetupTestReport{
+		return finishTest(SetupTestReport{
 			OK: false, TestedAt: time.Now().UTC(), ErrorCode: "invalid_fields",
 			Summary: "配置字段不完整", Checks: checks,
 		})
@@ -704,7 +822,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 		checks = append(checks, SetupCheckItem{
 			ID: "client", Label: "连接准备", Status: "failed", Detail: friendly,
 		})
-		return m.recordTest(SetupTestReport{
+		return finishTest(SetupTestReport{
 			OK: false, TestedAt: time.Now().UTC(), ErrorCode: code,
 			Summary: friendly, Checks: checks,
 		})
@@ -732,7 +850,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 			ID: "text_generation", Label: "对话响应", Status: "failed",
 			Detail: friendly, Duration: dur,
 		})
-		return m.recordTest(SetupTestReport{
+		return finishTest(SetupTestReport{
 			OK: false, TestedAt: time.Now().UTC(), ErrorCode: code,
 			Summary: friendly, Checks: checks,
 		})
@@ -742,7 +860,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 			ID: "text_generation", Label: "对话响应", Status: "failed",
 			Detail: "模型没有返回内容", Duration: dur,
 		})
-		return m.recordTest(SetupTestReport{
+		return finishTest(SetupTestReport{
 			OK: false, TestedAt: time.Now().UTC(), ErrorCode: "empty_response",
 			Summary: "模型返回了空内容", Checks: checks,
 		})
@@ -751,6 +869,42 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 		ID: "text_generation", Label: "对话响应", Status: "passed",
 		Detail: fmt.Sprintf("正常回应（%dms）", dur), Duration: dur,
 	})
+
+	if growthCfg != nil {
+		gStart := time.Now()
+		gbcfg := m.buildGrowthBrainConfig(eff, *growthCfg)
+		gbcfg.TimeoutSeconds = 25
+		growthClient, growthErr := llm.New(gbcfg)
+		if growthErr == nil {
+			growthCtx, growthCancel := context.WithTimeout(ctx, 25*time.Second)
+			defer growthCancel()
+			var growthResp llm.Response
+			growthResp, growthErr = growthClient.Chat(growthCtx, llm.Request{
+				Messages:  []llm.Message{{Role: llm.RoleUser, Content: "ping"}},
+				MaxTokens: 24,
+			})
+			if growthErr == nil && strings.TrimSpace(growthResp.Content) == "" && strings.TrimSpace(growthResp.ReasoningContent) == "" {
+				growthErr = errors.New("growth model returned empty response")
+			}
+		}
+		gDur := time.Since(gStart).Milliseconds()
+		if growthErr != nil {
+			code, friendly := classifyTestError(growthErr, growthCfg.APIKey)
+			checks = append(checks, SetupCheckItem{
+				ID: "growth_generation", Label: "后台成长模型", Status: "failed",
+				Detail: friendly, Duration: gDur,
+			})
+			return finishTest(SetupTestReport{
+				OK: false, TestedAt: time.Now().UTC(), ErrorCode: code,
+				Summary: "主模型可用，但 Growth 模型检查失败：" + friendly,
+				Checks:  checks, ModelConfigVersion: configVersion,
+			})
+		}
+		checks = append(checks, SetupCheckItem{
+			ID: "growth_generation", Label: "后台成长模型", Status: "passed",
+			Detail: fmt.Sprintf("正常回应（%dms）", gDur), Duration: gDur,
+		})
+	}
 
 	// Step 4: Optional separate Tool Calling check (never conflated with text generation)
 	if verifyTools && normFmt != llm.FormatLocal {
@@ -795,17 +949,29 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 	_ = m.applyModelsLocked()
 	m.mu.Unlock()
 
-	return m.recordTest(SetupTestReport{
+	return finishTest(SetupTestReport{
 		OK: true, TestedAt: time.Now().UTC(),
 		Summary: "这条连接是通的。",
-		Checks:  checks,
+		Checks:  checks, ModelConfigVersion: configVersion,
 	})
 }
 
 func (m *SetupManager) recordTest(rep SetupTestReport) SetupTestReport {
 	m.mu.Lock()
+	if rep.ModelConfigVersion < m.stored.ConfigVersion {
+		// A slow test belonging to an older configuration must not overwrite the
+		// proof or failure recorded for the current one.
+		m.mu.Unlock()
+		return rep
+	}
+	previous := m.stored
 	m.stored.LastTest = &rep
-	_ = m.saveLocked()
+	if rep.OK && rep.ModelConfigVersion == m.stored.ConfigVersion {
+		m.stored.VerificationStale = false
+	}
+	if err := m.saveLocked(); err != nil {
+		m.stored = previous
+	}
 	m.mu.Unlock()
 	return rep
 }
@@ -878,12 +1044,14 @@ func (m *SetupManager) Complete(ctx context.Context) (SetupStatusResponse, error
 			return status, err
 		}
 	}
-	m.stored.Initialized = true
 	if err := m.applyModelsLocked(); err != nil {
 		m.mu.Unlock()
 		return status, err
 	}
+	previous := m.stored
+	m.stored.Initialized = true
 	if err := m.saveLocked(); err != nil {
+		m.stored = previous
 		m.mu.Unlock()
 		return status, err
 	}

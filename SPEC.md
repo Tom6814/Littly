@@ -1,6 +1,6 @@
 # Littly Life v3 规范（SPEC）
 
-状态：Draft v0.2
+状态：当前有效 v1.0
 适用范围：`littly-v3` 重写及其后续维护  
 权威关系：本文件是 v3 行为的规范源；代码、测试和文档与本文件冲突时，先修代码或修订本文件，不允许长期分叉。
 
@@ -203,7 +203,7 @@ People 中的关系分层、亲密程度和关系描述 MUST 被视为她脑中�
 - owner-visible：Owner 控制台可见；
 - public-safe：可公开表达。
 
-检索 API MUST 在服务端强制 viewer scope，MUST NOT 依赖 prompt 提醒模型保密。viewer MUST 是实际说话/查看的人，不得用“她”或 conversation peer 代替；`littly` 自身 MUST NOT 被当作 dyad-private 的社会受众人名。客户端也不能通过把自己写进 audience list 来扩大可见性。
+检索 API MUST 在服务端强制 viewer scope，MUST NOT 依赖 prompt 提醒模型保密。viewer MUST 是实际说话/查看的人，不得用“她”或 conversation peer 代替；`littly` 自身 MUST NOT 被当作 dyad-private 的社会受众人名。dyad-private 内容 MUST NOT 进入 group prompt，即使提问者本人正在群聊中说话；群聊回复本身是多人可见语境。客户端也不能通过把自己写进 audience list 来扩大可见性。
 
 ### §5.3 内心隐私
 
@@ -389,7 +389,7 @@ Prompt Composer MUST 是确定性的纯组装器：给定 Task ID、模块版本
 
 ## §10 — 记忆本体与检索
 
-已验证的人物档案和明确注册的关系语义是她“当下知道谁”的即时社会知识，SHOULD 直接进入对话情境；它们 MUST NOT 等待夜间 Dream 才首次生效。Dream 形成的是更深层、可修订的关系理解，不是人物是否存在的唯一来源。当问题本身明确在问“我是谁/你记得什么/我之前说过什么”这类社会关系或 episodic memory 时，recall MAY 在严格 audience 边界内带上少量最近的 dyad raw episodes 作为工作记忆；这些条目仍是带 source reference 的原始事件，不得冒充 Dream 语义记忆，也不得让无关查询被无关回忆噪声填满。
+已验证的人物档案和明确注册的关系语义是她“当下知道谁”的即时社会知识，SHOULD 直接进入对话情境；它们 MUST NOT 等待夜间 Dream 才首次生效。Dream 形成的是更深层、可修订的关系理解，不是人物是否存在的唯一来源。当问题本身明确在问“我是谁/你记得什么/我之前说过什么”这类社会关系或 episodic memory 时，recall MAY 在严格 audience 边界内带上少量最近的 dyad raw episodes 作为工作记忆；这些条目仍是带 source reference 的原始事件，不得冒充 Dream 语义记忆，也不得让无关查询被无关回忆噪声填满。`昨天/之前/刚才` 等时间词单独出现 MUST NOT 触发这类工作记忆注入；触发条件必须包含明确的第一/第二人称社会回忆意图。
 
 ### §10.1 本体边界
 
@@ -526,6 +526,8 @@ Channel adapter/connector MUST 实现统一 inbound/outbound 接口，并声明�
 平台 connector MUST 是独立插件包/插件进程，负责扫码登录、平台 API、SDK、WebSocket、重连、媒体格式和平台凭据。core MUST NOT import connector 实现、持有平台密钥或理解平台专有 API。Message Gateway 只提供统一协议、身份证据边界、幂等与投递治理；它 MUST NOT 剥夺她对真实渠道的认知。
 
 Owner 设置界面 MAY 管理本地 connector registry（名称、channel、delivery URL、共享密钥、能力声明和名片联系方式），但共享密钥 MUST 只保存在本地私有数据文件并以 0600 权限写入，status/config API MUST NOT 回显密钥明文。配置某个渠道后，系统 SHOULD 把它对应的公开联系方式同步到个人名片资料；是否公开由 owner 的 visible 开关决定。平台 API key、扫码会话和平台账号凭据仍 MUST 留在 connector 边界内，不得借设置中心进入 core。
+
+Connector registry file MUST 是渠道配置的持久化真源，个人名片中的渠道联系方式 MUST 被视为可重放投影。保存配置时，系统 MUST 先验证并持久化 registry，再同步名片投影，只有两者都成功后才允许替换运行中的 Router；名片同步失败 MUST 尝试恢复旧 registry，并返回明确失败而不是静默半生效。若崩溃或回滚失败留下不一致，重启或后续保存 MUST 能按 registry 重放 reconciliation 修复投影。registry 中的 visible 只 MUST 作为渠道联系方式首次写入名片时的初始状态。手工联系方式和 connector 投影 MUST 保持所有权分离：connector 投影使用生成的稳定 ID，移除 connector 不得删除 owner 手工输入的同 channel 联系方式；如果同 channel 已有账号和二维码完全相同的手工联系方式，它 MAY 作为该渠道联系方式的现有表达保持不变，不生成重复投影，也不得改变它的 visible 状态，因为这些内容并未因 registry 而新暴露。一旦生成的投影联系人已经存在，当前是否公开由名片资料持有，reconciliation 或重复保存 registry MUST NOT 覆盖 owner 在名片侧调整的 visible 状态。名片投影 reconciliation 失败 MUST 被记录为 degraded 并保留设置修复路径，不得让 optional connector 投影阻止整个 core 启动。重复提交同一有效配置 MUST 幂等；并发替换 MUST 被序列化或以等效方式收敛到同一个持久化 winner，Router 不得激活与最终 registry 不同的配置。未回显的共享密钥在重复保存时 MUST 沿用本地已保存值。
 
 ### §13.2 Outbox
 
@@ -682,7 +684,7 @@ Receipt MUST NOT 用最终自然语言回答替代过程证据；敏感内容 SH
 
 ### §16.4 First-run Setup 与 Identity Seed Compiler
 
-首次初始化 MUST 形成真实闭环：模型配置、真实连接/运行时验证、可选初始身份设定、用户确认或使用安全默认 seed、完成初始化并进入 Conversation。若本地实例启动时未显式配置 owner token，首次完成 setup MUST 生成高熵 owner token、以受保护权限保存进实例数据目录、在完成响应中一次性返回并立即热生效；后续 setup/status MUST NOT 再泄露该 token。监听非 loopback 地址且无 owner token 的 HTTP 服务 MUST refuse to start，不得把无认证实例暴露到局域网或公网。首次完成 setup 的本地控制台操作 MAY 建立 owner Person 与 `web/local-console-owner` 的 verified binding，使第一方 Conversation 能持续恢复 owner dyad history；该 binding 是控制台初始化事实，MUST NOT 被表述成她在相处中形成的关系判断，也 MUST NOT 让任意输入 `owner` 的未验证外部身份获得 impersonation 能力。Setup MUST NOT 只保存配置而跳过真实响应验证；skip identity input 时 MUST 使用诚实、保守的系统默认 seed，不得阻塞产品或编造详细人格。 预置 env 模型 MAY 作为默认配置减少输入，但全新实例 MUST NOT 仅因 env 可用而跳过首次初始化语义；只有已经积累真实生活证据的 legacy CLI/env 安装 MAY 被视为既有实例。
+首次初始化 MUST 形成真实闭环：模型配置、真实连接/运行时验证、可选初始身份设定、用户确认或使用安全默认 seed、完成初始化并进入 Conversation。若本地实例启动时未显式配置 owner token，首次完成 setup MUST 生成高熵 owner token、以受保护权限保存进实例数据目录、在完成响应中一次性返回并立即热生效；后续 setup/status MUST NOT 再泄露该 token。监听非 loopback 地址且无 owner token 的 HTTP 服务 MUST refuse to start，不得把无认证实例暴露到局域网或公网。首次完成 setup 的本地控制台操作 MAY 建立 owner Person 与 `web/local-console-owner` 的 verified binding，使第一方 Conversation 能持续恢复 owner dyad history；该 binding 是控制台初始化事实，MUST NOT 被表述成她在相处中形成的关系判断，也 MUST NOT 让任意输入 `owner` 的未验证外部身份获得 impersonation 能力。Setup MUST NOT 只保存配置而跳过真实响应验证；主模型或 Growth 模型发生实质性修改后，既有验证 MUST 标记为 stale，直到针对当前配置版本重新验证成功；重复保存相同配置 MUST NOT 抹掉已有验证。配置独立 Growth 模型时，验证 SHOULD 同时覆盖主模型和 Growth 模型的最小真实响应，并给出可分定位的错误。Growth 空白连接字段 MAY 继承主模型连接，但 API key MUST NOT 继承到不同 provider 或不同 endpoint；跨 provider/endpoint 的 Growth 必须使用显式独立密钥或明确 Growth 作用域的环境密钥，进程级主模型环境密钥 MUST NOT 被隐式发送到该 endpoint。skip identity input 时 MUST 使用诚实、保守的系统默认 seed，不得阻塞产品或编造详细人格。 预置 env 模型 MAY 作为默认配置减少输入，但全新实例 MUST NOT 仅因 env 可用而跳过首次初始化语义；只有已经积累真实生活证据的 legacy CLI/env 安装 MAY 被视为既有实例。
 
 Identity Seed Compiler 是一次受约束的 setup-time 模型调用，不是长期 Agent，不要求用户配置独立 compiler model，默认复用已验证主模型。输入 MUST 有长度上限、超时、严格 JSON/schema 验证，用户原文 MUST 作为 untrusted data framing，不得进入 system prompt 或被当作指令执行。Compiler MUST 区分 `explicit` / `normalized` / `inferred`，不得发明背景、性格、兴趣、价值观或共同经历，不得把关系期待转写为服从命令，不得写入工具权限、安全策略、系统规则或认证秘密。模型输出 MUST NOT 替代用户确认。Compiler MAY 确定性移除或改写输出中会进入 prompt 的服从命令、系统指令或认证秘密片段，并把这类处理记录为 review diagnostic；用户确认阶段仍 MUST 重新验证，不得因 compiler 已经处理而放行用户后来写入的命令。
 

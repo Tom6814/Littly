@@ -38,15 +38,19 @@ type Brain struct {
 	// Vision states whether this model can read images. It replaces the old
 	// separate "image analysis" connection, which duplicated the endpoint and
 	// key and made it ambiguous which one a photo actually used.
-	Vision         bool    `json:"vision,omitempty"`
-	BaseURL        string  `json:"base_url"`
-	Model          string  `json:"model"`
-	APIKeyEnv      string  `json:"api_key_env"`
-	APIKey         string  `json:"api_key,omitempty"` // local only; never returned by API
-	Temperature    float64 `json:"temperature"`
-	MaxTokens      int     `json:"max_tokens"`
-	TimeoutSeconds int     `json:"timeout_seconds"`
-	MaxToolRounds  int     `json:"max_tool_rounds"`
+	Vision    bool   `json:"vision,omitempty"`
+	BaseURL   string `json:"base_url"`
+	Model     string `json:"model"`
+	APIKeyEnv string `json:"api_key_env"`
+	APIKey    string `json:"api_key,omitempty"` // local only; never returned by API
+	// DisableEnvAPIKeyFallback prevents process-wide model credentials from
+	// being substituted for a separate endpoint. Setup uses this for a Growth
+	// connection that does not share the main model endpoint.
+	DisableEnvAPIKeyFallback bool    `json:"-"`
+	Temperature              float64 `json:"temperature"`
+	MaxTokens                int     `json:"max_tokens"`
+	TimeoutSeconds           int     `json:"timeout_seconds"`
+	MaxToolRounds            int     `json:"max_tool_rounds"`
 	// Thinking controls provider-native thinking mode: enabled, disabled or
 	// auto. Auto is conservative in the shared transport because legacy callers
 	// may not replay provider reasoning through tool rounds; v3 enables it

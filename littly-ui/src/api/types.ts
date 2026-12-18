@@ -368,6 +368,7 @@ export interface SetupTestReport {
   summary: string
   error_code?: string
   checks: SetupCheckItem[]
+  model_config_version?: number
 }
 
 export interface SetupChecklistItem {
@@ -382,6 +383,7 @@ export interface SetupStatus {
   state: string
   initialized: boolean
   can_complete: boolean
+  verification_stale?: boolean
   main_model: PublicModelConfig
   growth_model?: PublicModelConfig | null
   providers: ProviderDescriptor[]

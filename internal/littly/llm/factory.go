@@ -67,6 +67,8 @@ func NormalizeFormat(raw string) (string, error) {
 // DefaultBaseURL is the endpoint used when the operator left it empty.
 func DefaultBaseURL(format string) string {
 	switch format {
+	case FormatLocal:
+		return ""
 	case FormatAnthropic:
 		return "https://api.anthropic.com"
 	case FormatGoogle:
@@ -135,6 +137,9 @@ func NewForFormat(format, baseURL, model, apiKey string, timeoutSeconds, maxToke
 func resolveAPIKey(cfg config.Brain) string {
 	if cfg.APIKey != "" {
 		return cfg.APIKey
+	}
+	if cfg.DisableEnvAPIKeyFallback {
+		return ""
 	}
 	if cfg.APIKeyEnv != "" {
 		if v := strings.TrimSpace(os.Getenv(cfg.APIKeyEnv)); v != "" {

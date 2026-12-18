@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -44,6 +47,11 @@ func (a *API) handleChannelPluginSettingsGet(w http.ResponseWriter, r *http.Requ
 }
 
 func (a *API) handleChannelPluginSettingsPut(w http.ResponseWriter, r *http.Request) {
+	// Registry file, derived card projection and in-memory router are separate
+	// stores. Serialize replacement so concurrent retries cannot interleave a
+	// rollback or activate a different config than the persisted winner.
+	a.channelSettingsMu.Lock()
+	defer a.channelSettingsMu.Unlock()
 	router := a.gatewayRouter()
 	if router == nil {
 		writeError(w, http.StatusForbidden, "channel gateway is not configured")
@@ -54,9 +62,33 @@ func (a *API) handleChannelPluginSettingsPut(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid channel settings json")
 		return
 	}
+	var backup []byte
+	backupExists := false
+	if a.channelPluginsPath != "" {
+		var backupErr error
+		backup, backupErr = os.ReadFile(a.channelPluginsPath)
+		backupExists = backupErr == nil
+		if backupErr != nil && !os.IsNotExist(backupErr) {
+			writeError(w, http.StatusInternalServerError, "read channel plugin registry backup: "+backupErr.Error())
+			return
+		}
+	}
 	existing := map[string]gateway.PluginConfig{}
+	// Runtime-only legacy webhook connectors are not in the registry yet. Keep
+	// their local secrets long enough for the first settings save to migrate
+	// them; for registry-backed names the file remains the source of truth.
 	for _, config := range router.Configs() {
 		existing[config.Name] = config
+	}
+	if backupExists {
+		var disk struct {
+			Plugins []gateway.PluginConfig `json:"plugins"`
+		}
+		if json.Unmarshal(backup, &disk) == nil {
+			for _, config := range disk.Plugins {
+				existing[config.Name] = config
+			}
+		}
 	}
 	configs := make([]gateway.PluginConfig, 0, len(req.Plugins))
 	for _, item := range req.Plugins {
@@ -88,18 +120,73 @@ func (a *API) handleChannelPluginSettingsPut(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if a.channelPluginsPath != "" {
-		if err := gateway.WritePluginsFile(a.channelPluginsPath, configs); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
+	if a.channelPluginsPath == "" {
+		writeError(w, http.StatusForbidden, "channel plugin registry persistence is not configured")
+		return
 	}
-	router.ReplacePlugins(configs)
-	if err := a.syncConfiguredChannelContacts(r, configs); err != nil {
+	if err := gateway.WritePluginsFile(a.channelPluginsPath, configs); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	syncContacts := a.syncChannelContacts
+	if syncContacts == nil {
+		syncContacts = a.syncConfiguredChannelContacts
+	}
+	if err := syncContacts(r.Context(), configs); err != nil {
+		rollbackErr := restoreChannelPluginsFile(a.channelPluginsPath, backup, backupExists)
+		if rollbackErr != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("card contact sync failed (%v) and registry rollback failed (%v); retry the same save after repairing storage", err, rollbackErr))
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "名片联系方式同步失败，渠道配置没有启用："+err.Error())
+		return
+	}
+	// The router is the last thing to change. Until the registry file and the
+	// derived card projection have both accepted this exact configuration, the
+	// old runtime routing remains authoritative.
+	router.ReplacePlugins(configs)
 	a.handleChannelPluginSettingsGet(w, r)
+}
+
+func restoreChannelPluginsFile(path string, backup []byte, existed bool) error {
+	if !existed {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	tmp := path + ".rollback.tmp"
+	if err := os.WriteFile(tmp, backup, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// ReconcileChannelPluginContacts reapplies the persisted connector registry to
+// the derived personal-card projection. The registry file is the source of
+// truth; contact rows are projections and may be replayed after a crash, a
+// failed save rollback, or a restart.
+func (a *API) ReconcileChannelPluginContacts(ctx context.Context) error {
+	if strings.TrimSpace(a.channelPluginsPath) == "" {
+		return nil
+	}
+	if _, err := os.Stat(a.channelPluginsPath); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	configs, err := gateway.LoadPluginsFile(a.channelPluginsPath)
+	if err != nil {
+		return err
+	}
+	if err := gateway.ValidatePluginConfigs(configs); err != nil {
+		return err
+	}
+	return a.syncConfiguredChannelContacts(ctx, configs)
 }
 
 func channelContactLabel(channel string) string {
@@ -121,19 +208,15 @@ func channelContactLabel(channel string) string {
 	}
 }
 
-func (a *API) syncConfiguredChannelContacts(r *http.Request, configs []gateway.PluginConfig) error {
-	profile, err := a.cardProfile(r)
+func (a *API) syncConfiguredChannelContacts(ctx context.Context, configs []gateway.PluginConfig) error {
+	profile, err := a.cardProfile(ctx)
 	if err != nil {
 		return err
 	}
 	contacts := append([]persona.CardContactMethod(nil), profile.Contacts...)
 	byID := map[string]int{}
-	byChannel := map[string]int{}
 	for i, contact := range contacts {
 		byID[contact.ID] = i
-		if _, exists := byChannel[contact.Channel]; !exists {
-			byChannel[contact.Channel] = i
-		}
 	}
 	configuredChannels := map[string]bool{}
 	for _, config := range configs {
@@ -153,19 +236,35 @@ func (a *API) syncConfiguredChannelContacts(r *http.Request, configs []gateway.P
 			}
 			id := "channel-" + channel
 			contact := persona.CardContactMethod{
-				ID: id, Channel: channel, Label: channelContactLabel(channel), Account: account, QRText: qrText, Visible: config.CardContact.Visible,
+				ID: id, Channel: channel, Label: channelContactLabel(channel), Account: account, QRText: qrText,
+				Visible: config.CardContact.Visible,
 			}
 			if idx, found := byID[id]; found {
+				contact.Visible = contacts[idx].Visible
 				contacts[idx] = contact
-			} else if idx, found := byChannel[channel]; found {
-				contact.ID = contacts[idx].ID
-				contacts[idx] = contact
-				byID[contact.ID] = idx
-			} else {
-				byID[id] = len(contacts)
-				byChannel[channel] = len(contacts)
-				contacts = append(contacts, contact)
+				continue
 			}
+			exactManual := false
+			for _, existing := range contacts {
+				if strings.HasPrefix(existing.ID, "channel-") || existing.Channel != channel {
+					continue
+				}
+				if existing.Account == account && existing.QRText == qrText {
+					// Identical owner-entered details already represent this channel.
+					// Keep that row untouched: nothing new is exposed by the registry,
+					// and removing the connector must never delete an owner's contact.
+					exactManual = true
+					break
+				}
+			}
+			if exactManual {
+				continue
+			}
+			// Manual contacts stay manual even when they use the same channel.
+			// Connector projections use only the stable generated id, so removing
+			// a connector can never delete a contact the owner entered by hand.
+			byID[id] = len(contacts)
+			contacts = append(contacts, contact)
 		}
 	}
 	kept := contacts[:0]
@@ -182,5 +281,5 @@ func (a *API) syncConfiguredChannelContacts(r *http.Request, configs []gateway.P
 	if err := persona.ValidateCardProfile(profile); err != nil {
 		return err
 	}
-	return a.runtime.Persona.PutCardProfile(r.Context(), profile)
+	return a.runtime.Persona.PutCardProfile(ctx, profile)
 }

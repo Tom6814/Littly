@@ -726,7 +726,7 @@ func (s *ConversationService) recallMemory(ctx context.Context, request store.So
 	}
 	return s.recall.Recall(ctx, memory.RecallQuery{
 		InstanceID: request.PersonID,
-		Viewer:     memory.Viewer{PeopleID: request.ActorID, ConversationID: request.ConversationID},
+		Viewer:     memory.Viewer{PeopleID: request.ActorID, ConversationID: request.ConversationID, ConversationType: request.ConversationType},
 		Text:       request.Content,
 		Limit:      s.config.RecallLimit,
 	})
@@ -738,7 +738,7 @@ func (s *ConversationService) recallKnowledge(ctx context.Context, request store
 	}
 	return s.knowledgeStore.QueryKnowledge(ctx, memory.KnowledgeQuery{
 		InstanceID: request.PersonID,
-		Viewer:     memory.Viewer{PeopleID: request.ActorID, ConversationID: request.ConversationID},
+		Viewer:     memory.Viewer{PeopleID: request.ActorID, ConversationID: request.ConversationID, ConversationType: request.ConversationType},
 		Text:       request.Content,
 		Limit:      s.config.RecallLimit,
 	})

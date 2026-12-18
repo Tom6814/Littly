@@ -1,6 +1,6 @@
 # ADR 0004: ACP 首个后端与 sandbox 边界
 
-状态：accepted
+状态：accepted（风险 tier 的“审批”语义已由 ADR 0006 部分取代；本文保留的是首个 executor 与 sandbox 边界决策）
 
 ## 决策
 
