@@ -143,7 +143,14 @@ func main() {
 		}
 		// Keep the legacy single-webhook configuration as one wildcard connector.
 		// New deployments should register named per-channel plugins instead.
-		if strings.TrimSpace(*webhookURL) != "" {
+		legacyInRegistry := false
+		for _, plugin := range pluginConfigs {
+			if plugin.Name == "legacy-webhook" {
+				legacyInRegistry = true
+				break
+			}
+		}
+		if strings.TrimSpace(*webhookURL) != "" && !legacyInRegistry {
 			if err := router.RegisterPlugin(gateway.PluginConfig{
 				Name: "legacy-webhook", DisplayName: "Generic Webhook", Channels: []string{"*"},
 				URL: *webhookURL, Secret: *webhookSecret, Timeout: 10 * time.Second,
