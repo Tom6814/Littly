@@ -99,7 +99,7 @@ func TestChannelPluginSettingsPersistAndSyncCardContacts(t *testing.T) {
 	}
 	// A manually entered card contact for the same channel stays owner-owned;
 	// connector configuration creates a separate generated projection.
-	cardBody := []byte(`{"contacts":[{"channel":"qq","label":"QQ","account":"439967581","visible":true}]}`)
+	cardBody := []byte(`{"contacts":[{"channel":"qq","label":"QQ","account":"owner-entered-qq","visible":true}]}`)
 	req, err = http.NewRequest(http.MethodPut, server.URL+"/v3/card/settings", bytes.NewReader(cardBody))
 	if err != nil {
 		t.Fatal(err)
@@ -502,6 +502,54 @@ func TestChannelPluginFirstBindDoesNotPublishNewDetailsThroughManualContact(t *t
 	}
 }
 
+func TestChannelPluginExactManualContactRepresentsConnectorWithoutMerging(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	router := gateway.NewRouter(&captureChannel{}, kernel.RealClock{})
+	runtime := openGoldenRuntime(t, model, router)
+	registryPath := filepath.Join(runtime.DataDir, "channel-plugins.json")
+	api := NewAPI(runtime, model, "").WithChannelPluginStore(registryPath)
+	profile, err := api.cardProfile(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.Contacts = append(profile.Contacts, persona.CardContactMethod{
+		ID: "manual-qq", Channel: "qq", Label: "手工 QQ", Account: "439967581", Visible: false,
+	})
+	if err := runtime.Persona.PutCardProfile(context.Background(), profile); err != nil {
+		t.Fatal(err)
+	}
+
+	body := []byte(`{"plugins":[{"name":"qq-onebot","channels":["qq"],"url":"http://127.0.0.1:9/deliver","secret":"test-secret","capabilities":{"text":true},"card_contact":{"account":"439967581","visible":true}}]}`)
+	req := httptest.NewRequest(http.MethodPut, "/v3/gateway/plugins/settings", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	api.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save exact manual contact status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	profile, _, err = runtime.Persona.CardProfile(context.Background(), runtime.InstanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profile.Contacts) != 1 || profile.Contacts[0].ID != "manual-qq" || profile.Contacts[0].Visible {
+		t.Fatalf("exact manual contact should remain the untouched representation: %+v", profile.Contacts)
+	}
+
+	body = []byte(`{"plugins":[]}`)
+	req = httptest.NewRequest(http.MethodPut, "/v3/gateway/plugins/settings", bytes.NewReader(body))
+	rec = httptest.NewRecorder()
+	api.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remove connector status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	profile, _, err = runtime.Persona.CardProfile(context.Background(), runtime.InstanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profile.Contacts) != 1 || profile.Contacts[0].ID != "manual-qq" {
+		t.Fatalf("connector removal deleted exact manual contact: %+v", profile.Contacts)
+	}
+}
+
 func TestChannelPluginSettingsMigratesLegacyWebhookSecret(t *testing.T) {
 	model := &brain.FakeChatModel{}
 	router := gateway.NewRouter(&captureChannel{}, kernel.RealClock{})
@@ -552,19 +600,5 @@ func TestChannelPluginSettingsMigratesLegacyWebhookSecret(t *testing.T) {
 	}
 	if secrets["legacy-webhook"] != "legacy-secret" || secrets["wechat-openilink"] != "registry-secret" {
 		t.Fatalf("legacy or registry secrets were not preserved: %+v", secrets)
-	}
-}
-
-func TestInitialContactVisibilityNeverExpandsConsent(t *testing.T) {
-	manualVisible := []persona.CardContactMethod{{ID: "manual", Channel: "qq", Account: "same", Visible: true}}
-	manualHidden := []persona.CardContactMethod{{ID: "manual", Channel: "qq", Account: "same", Visible: false}}
-	if !initialContactVisibility(manualVisible, "qq", "same", "", true) {
-		t.Fatal("visible manual duplicate and visible initial choice should remain visible")
-	}
-	if initialContactVisibility(manualVisible, "qq", "same", "", false) {
-		t.Fatal("public manual contact expanded unchecked initial visibility")
-	}
-	if initialContactVisibility(manualHidden, "qq", "same", "", true) {
-		t.Fatal("hidden same-details contact was republished by initial visibility")
 	}
 }
