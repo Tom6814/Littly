@@ -95,6 +95,12 @@ async function saveProfile() {
   }
 }
 
+function keyStateText(model?: { has_api_key: boolean; api_key_source?: string; api_key_masked?: string } | null): string {
+  if (!model?.has_api_key) return '还没有保存密钥。'
+  if (model.api_key_source === 'saved') return `已有保存的密钥（${model.api_key_masked}）。`
+  return '运行环境里已经有可用密钥，但没有在这里另存。'
+}
+
 function channelLabel(channel: string) {
   if (channel === 'wechat') return '微信'
   if (channel === 'qq') return 'QQ'
@@ -329,9 +335,8 @@ onMounted(load)
                 <label><span>API Key</span><input v-model="modelApiKey" type="password" autocomplete="off" :placeholder="setup.main_model.has_api_key ? '已保存，输入可更换' : '填写 API Key'" /></label>
               </div>
               <div class="key-row">
-                <span v-if="setup.main_model.has_api_key">已有保存的密钥（{{ setup.main_model.api_key_masked }}）。</span>
-                <span v-else>还没有保存主模型密钥。</span>
-                <label v-if="setup.main_model.has_api_key" class="inline-check"><input v-model="clearMainKey" type="checkbox" />删除已保存密钥</label>
+                <span>{{ keyStateText(setup.main_model) }}</span>
+                <label v-if="setup.main_model.api_key_source === 'saved'" class="inline-check"><input v-model="clearMainKey" type="checkbox" />删除已保存密钥</label>
               </div>
             </section>
 
@@ -344,9 +349,9 @@ onMounted(load)
                 <label><span>Growth API Key</span><input v-model="growthApiKey" type="password" autocomplete="off" :placeholder="setup.growth_model?.has_api_key ? '已保存，输入可更换' : '不需要独立密钥时留空'" /></label>
               </div>
               <div v-if="enableGrowthModel" class="key-row">
-                <span v-if="setup.growth_model?.has_api_key">已有保存的 Growth 密钥（{{ setup.growth_model.api_key_masked }}）。</span>
+                <span v-if="setup.growth_model?.has_api_key">{{ keyStateText(setup.growth_model) }}</span>
                 <span v-else>Growth 暂未保存独立密钥。</span>
-                <label v-if="setup.growth_model?.has_api_key" class="inline-check"><input v-model="clearGrowthKey" type="checkbox" />删除 Growth 密钥</label>
+                <label v-if="setup.growth_model?.api_key_source === 'saved'" class="inline-check"><input v-model="clearGrowthKey" type="checkbox" />删除 Growth 密钥</label>
               </div>
             </section>
           </div>
