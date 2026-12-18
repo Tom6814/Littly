@@ -572,3 +572,19 @@ func TestOlderConnectionTestDoesNotOverwriteCurrentVerification(t *testing.T) {
 		t.Fatalf("older test overwrote current verification: %+v", mgr.stored.LastTest)
 	}
 }
+
+func TestRuntimeGrowthConfigDoesNotMoveAcrossBlankProviderDefaults(t *testing.T) {
+	growth := &StoredModelConfig{Format: llm.FormatAnthropic, Model: "growth"}
+	implicitMain := canonicalRuntimeModel(StoredModelConfig{Format: llm.FormatOpenAI, Model: "main"})
+	explicitMain := implicitMain
+	explicitMain.BaseURL = llm.DefaultBaseURL(llm.FormatOpenAI)
+
+	before := runtimeGrowthConfig(implicitMain, growth)
+	after := runtimeGrowthConfig(explicitMain, growth)
+	if before == nil || after == nil || *before != *after {
+		t.Fatalf("explicitly writing the main default endpoint moved an independent growth endpoint: before=%+v after=%+v", before, after)
+	}
+	if after.BaseURL != llm.DefaultBaseURL(llm.FormatAnthropic) {
+		t.Fatalf("growth endpoint drifted away from its own provider default: %+v", after)
+	}
+}
