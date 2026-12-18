@@ -197,6 +197,8 @@ func TestEpisodicSocialRecallQueryPositiveAndNegative(t *testing.T) {
 		"我们之前聊过什么？",
 		"我刚才说了什么？",
 		"上次我们说到哪？",
+		"你上次说了什么？",
+		"你之前说过什么？",
 		"你认识我吗？",
 		"我们是什么关系？",
 		"what did I say before?",
@@ -238,6 +240,27 @@ func TestSocialRecallDoesNotInjectDyadMemoryForOrdinaryTimeQuestion(t *testing.T
 	for _, item := range items {
 		if item.SourceEventID == "a-private" {
 			t.Fatalf("ordinary time question injected recent dyad memory: %+v", items)
+		}
+	}
+}
+
+func TestDyadMemoryDoesNotEnterGroupPromptRecall(t *testing.T) {
+	eventStore := openRecallStore(t)
+	seedAudienceEvents(t, eventStore)
+	recaller := NewLexicalRecaller(eventStore)
+	items, err := recaller.Recall(context.Background(), RecallQuery{
+		InstanceID: "littly",
+		Viewer:     Viewer{PeopleID: "person-a", ConversationID: "group-1", ConversationType: "group"},
+		Text:       "我是谁？你记得我之前说过什么吗？",
+		MinScore:   0.9,
+		Limit:      10,
+	})
+	if err != nil {
+		t.Fatalf("recall: %v", err)
+	}
+	for _, item := range items {
+		if item.SourceEventID == "a-private" {
+			t.Fatalf("dyad-private memory entered group recall: %+v", items)
 		}
 	}
 }

@@ -18,9 +18,10 @@ import (
 // Dream/Growth/debug jobs acting as her own interior process; ordinary chat
 // must never mark itself internal merely to broaden recall.
 type Viewer struct {
-	PeopleID       string
-	ConversationID string
-	Internal       bool
+	PeopleID         string
+	ConversationID   string
+	ConversationType string
+	Internal         bool
 	// AliasIDs are verified external pseudo-identities already proven to belong
 	// to PeopleID. Unverified channel ids must never be inserted here.
 	AliasIDs []string
@@ -40,6 +41,12 @@ func audienceVisible(scope string, peopleIDs []string, conversationID string, vi
 	case store.AudienceAgentPublic:
 		return true
 	case store.AudienceDyadPrivate:
+		// A dyad is private even when one participant is currently speaking in a
+		// group. Otherwise the group prompt itself becomes a disclosure channel:
+		// other members can receive whatever the model inferred from that dyad.
+		if strings.EqualFold(viewer.ConversationType, "group") {
+			return false
+		}
 		if viewer.PeopleID == "" && len(viewer.AliasIDs) == 0 {
 			return false
 		}
@@ -254,8 +261,9 @@ func episodicSocialRecallQuery(text string) bool {
 	if containsAny(
 		"我是谁", "我叫什么", "我的名字", "你认识我", "认识我吗", "我们是什么关系", "我们的关系",
 		"记得我", "记得我们", "记得我说", "记得你说过", "我之前说", "我们之前说", "我们之前聊", "我们聊过",
-		"我刚才说", "我刚说", "上次我们说", "上次聊到", "who am i", "what is my name", "do you remember me",
-		"what did i say", "what did we talk about",
+		"我刚才说", "我刚说", "你刚才说", "上次我们说", "上次聊到", "你上次说", "你之前说", "你说过",
+		"who am i", "what is my name", "do you remember me",
+		"what did i say", "what did you say", "what did we talk about",
 	) {
 		return true
 	}
