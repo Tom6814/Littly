@@ -698,18 +698,44 @@ func effectiveGrowthConfig(main StoredModelConfig, growth StoredModelConfig) Sto
 	return out
 }
 
+func (m *SetupManager) buildGrowthBrainConfig(main StoredModelConfig, growth StoredModelConfig) config.Brain {
+	out := m.buildBrainConfig(growth)
+	if strings.TrimSpace(out.APIKey) == "" && !sameModelEndpoint(main, growth) {
+		// A generic process key belongs to the main endpoint unless the operator
+		// explicitly scoped it to Growth. Never let it leak to another provider.
+		out.APIKey = strings.TrimSpace(os.Getenv("LITTLY_GROWTH_API_KEY"))
+		out.DisableEnvAPIKeyFallback = true
+	}
+	return out
+}
+
+func (m *SetupManager) applyGrowthLocked(eff StoredModelConfig, fallback brain.ChatModel) {
+	if m.growthSwap == nil {
+		return
+	}
+	if m.stored.GrowthModel != nil && strings.TrimSpace(m.stored.GrowthModel.Model) != "" {
+		gc, err := llm.New(m.buildGrowthBrainConfig(eff, effectiveGrowthConfig(eff, *m.stored.GrowthModel)))
+		if err == nil {
+			m.growthSwap.Swap(LLMAdapter{Client: gc})
+		} else {
+			m.growthSwap.Swap(nil)
+		}
+		return
+	}
+	m.growthSwap.Swap(fallback)
+}
+
 func (m *SetupManager) applyModelsLocked() error {
 	eff := m.effectiveMainLocked()
 	client, err := llm.New(m.buildBrainConfig(eff))
 	if err != nil {
-		// Never leave a previous client alive with a key the owner just deleted
-		// or an endpoint that no longer matches durable configuration.
+		// Never leave a previous main client alive with a key the owner just
+		// deleted or an endpoint that no longer matches durable configuration.
+		// Independent Growth credentials are still evaluated on their own.
 		if m.mainSwap != nil {
 			m.mainSwap.Swap(nil)
 		}
-		if m.growthSwap != nil {
-			m.growthSwap.Swap(nil)
-		}
+		m.applyGrowthLocked(eff, nil)
 		return err
 	}
 	// Keep the swappable seam untraced. Runtime calls already pass through the
@@ -719,18 +745,7 @@ func (m *SetupManager) applyModelsLocked() error {
 	if m.mainSwap != nil {
 		m.mainSwap.Swap(adapter)
 	}
-	if m.growthSwap != nil {
-		if m.stored.GrowthModel != nil && strings.TrimSpace(m.stored.GrowthModel.Model) != "" {
-			gc, err := llm.New(m.buildBrainConfig(effectiveGrowthConfig(eff, *m.stored.GrowthModel)))
-			if err == nil {
-				m.growthSwap.Swap(LLMAdapter{Client: gc})
-			} else {
-				m.growthSwap.Swap(nil)
-			}
-		} else {
-			m.growthSwap.Swap(adapter)
-		}
-	}
+	m.applyGrowthLocked(eff, adapter)
 	return nil
 }
 
@@ -857,7 +872,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 
 	if growthCfg != nil {
 		gStart := time.Now()
-		gbcfg := m.buildBrainConfig(*growthCfg)
+		gbcfg := m.buildGrowthBrainConfig(eff, *growthCfg)
 		gbcfg.TimeoutSeconds = 25
 		growthClient, growthErr := llm.New(gbcfg)
 		if growthErr == nil {

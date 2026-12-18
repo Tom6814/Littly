@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -473,6 +474,27 @@ func TestSetupExplicitDefaultsDoNotCountAsModelEdit(t *testing.T) {
 	}
 }
 
+func TestGrowthCrossEndpointDoesNotUseGenericEnvironmentKey(t *testing.T) {
+	t.Setenv("LITTLY_API_KEY", "sk-main-environment")
+	t.Setenv("LITTLY_GROWTH_API_KEY", "")
+	mgr := &SetupManager{}
+	main := StoredModelConfig{Format: llm.FormatOpenAI, BaseURL: "https://main.example", Model: "main", APIKey: "sk-main"}
+	growth := effectiveGrowthConfig(main, StoredModelConfig{Format: llm.FormatAnthropic, BaseURL: "https://growth.example", Model: "growth"})
+	cfg := mgr.buildGrowthBrainConfig(main, growth)
+	if cfg.APIKey != "" {
+		t.Fatalf("generic environment key substituted for cross-endpoint growth")
+	}
+	if _, err := llm.New(cfg); !errors.Is(err, llm.ErrMissingKey) {
+		t.Fatalf("cross-endpoint growth without explicit key error=%v", err)
+	}
+
+	t.Setenv("LITTLY_GROWTH_API_KEY", "sk-growth-scoped")
+	cfg = mgr.buildGrowthBrainConfig(main, growth)
+	if cfg.APIKey != "sk-growth-scoped" {
+		t.Fatalf("growth-scoped environment key was not used")
+	}
+}
+
 func TestSetupGrowthEndpointEditRequiresFreshVerification(t *testing.T) {
 	dir := t.TempDir()
 	swap := NewSwappableModel(nil)
@@ -522,17 +544,20 @@ func TestSetupDeletedKeyFailsClosedInsteadOfKeepingOldClient(t *testing.T) {
 		handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/setup/config", bytes.NewBufferString(body)))
 		return rec
 	}
-	if rec := post(`{"main_model":{"format":"openai","model":"remote-model","api_key":"sk-delete-me"}}`); rec.Code != http.StatusOK {
+	if rec := post(`{"main_model":{"format":"openai","model":"remote-model","api_key":"sk-delete-me"},"growth_model":{"enabled":true,"format":"anthropic","base_url":"https://growth.example","model":"growth-model","api_key":"sk-independent-growth"}}`); rec.Code != http.StatusOK {
 		t.Fatalf("save keyed config: %d %s", rec.Code, rec.Body.String())
 	}
 	if swap.Current() == nil {
 		t.Fatal("keyed config did not activate a client")
 	}
-	if rec := post(`{"main_model":{"format":"openai","model":"remote-model","clear_api_key":true}}`); rec.Code != http.StatusOK {
+	if rec := post(`{"main_model":{"format":"openai","model":"remote-model","clear_api_key":true},"growth_model":{"enabled":true,"format":"anthropic","base_url":"https://growth.example","model":"growth-model"}}`); rec.Code != http.StatusOK {
 		t.Fatalf("clear key config: %d %s", rec.Code, rec.Body.String())
 	}
 	if swap.Current() != nil {
 		t.Fatal("deleted key remained active through stale client")
+	}
+	if growthSwap.Current() == nil {
+		t.Fatal("independent growth client was cleared with the main key")
 	}
 }
 

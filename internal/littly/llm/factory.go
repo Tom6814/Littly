@@ -138,6 +138,9 @@ func resolveAPIKey(cfg config.Brain) string {
 	if cfg.APIKey != "" {
 		return cfg.APIKey
 	}
+	if cfg.DisableEnvAPIKeyFallback {
+		return ""
+	}
 	if cfg.APIKeyEnv != "" {
 		if v := strings.TrimSpace(os.Getenv(cfg.APIKeyEnv)); v != "" {
 			return v
