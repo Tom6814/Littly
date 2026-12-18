@@ -21,6 +21,7 @@ const profile = ref<IdentityProfile | null>(null)
 const setup = ref<SetupStatus | null>(null)
 const plugins = ref<ChannelPluginSetting[]>([])
 const projectedChannels = ref<Set<string>>(new Set())
+const cardContacts = ref<CardContactMethod[]>([])
 const savingProfile = ref(false)
 const savingChannels = ref(false)
 const savingModel = ref(false)
@@ -43,6 +44,7 @@ const sections = [
 ]
 
 function rememberProjectedContacts(contacts: CardContactMethod[]) {
+  cardContacts.value = contacts || []
   projectedChannels.value = new Set((contacts || [])
     .filter((contact) => contact.id.startsWith('channel-'))
     .map((contact) => contact.channel))
@@ -53,7 +55,16 @@ async function refreshProjectedContacts() {
 }
 
 function pluginHasCardProjection(plugin: ChannelPluginSetting) {
-  return plugin.channels.some((channel) => projectedChannels.value.has(channel.trim().toLowerCase()))
+  const account = plugin.card_contact?.account?.trim() || ''
+  const qrText = plugin.card_contact?.qr_text?.trim() || ''
+  return plugin.channels.some((rawChannel) => {
+    const channel = rawChannel.trim().toLowerCase()
+    if (projectedChannels.value.has(channel)) return true
+    return Boolean((account || qrText) && cardContacts.value.some((contact) =>
+      contact.channel === channel && !contact.id.startsWith('channel-') &&
+      (contact.account || '') === account && (contact.qr_text || '') === qrText,
+    ))
+  })
 }
 
 function go(next: Section) {
