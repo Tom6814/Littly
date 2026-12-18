@@ -336,6 +336,14 @@ func TestEffectiveGrowthConfigInheritsBlankConnectionFields(t *testing.T) {
 	if explicit.BaseURL != "https://growth.example" || explicit.APIKey != "growth-key" {
 		t.Fatalf("explicit growth connection fields were overwritten: %+v", explicit)
 	}
+	differentEndpoint := effectiveGrowthConfig(main, StoredModelConfig{Format: llm.FormatOpenAI, BaseURL: "https://growth.example", Model: "growth"})
+	if differentEndpoint.APIKey != "" {
+		t.Fatalf("main key inherited by a different growth endpoint: %+v", differentEndpoint)
+	}
+	crossProvider := effectiveGrowthConfig(main, StoredModelConfig{Format: llm.FormatAnthropic, Model: "growth"})
+	if crossProvider.BaseURL != "" || crossProvider.APIKey != "" {
+		t.Fatalf("main connection or key inherited across providers: %+v", crossProvider)
+	}
 }
 
 func TestSetupConfigInvalidGrowthDoesNotMutateMainModel(t *testing.T) {
@@ -462,5 +470,80 @@ func TestSetupExplicitDefaultsDoNotCountAsModelEdit(t *testing.T) {
 	st := mgr.Status()
 	if st.VerificationStale || st.LastTest == nil {
 		t.Fatalf("explicit effective defaults were treated as material edit: stale=%v last=%+v", st.VerificationStale, st.LastTest)
+	}
+}
+
+func TestSetupGrowthEndpointEditRequiresFreshVerification(t *testing.T) {
+	dir := t.TempDir()
+	swap := NewSwappableModel(nil)
+	growthSwap := NewSwappableModel(nil)
+	rt, err := OpenRuntime(RuntimeConfig{DataDir: dir, InstanceID: "littly"}, swap, NewLocalChannel(kernel.RealClock{}), kernel.RealClock{})
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer rt.Close()
+	mgr := NewSetupManager(dir, rt, swap, growthSwap, StoredModelConfig{})
+	handler := NewAPI(rt, swap, "").WithGrowthModel(growthSwap).WithSetupManager(mgr).Handler()
+	post := func(path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("POST", path, bytes.NewBufferString(body)))
+		return rec
+	}
+	initial := `{"main_model":{"format":"local","model":"main"},"growth_model":{"enabled":true,"format":"local","base_url":"http://growth-a.local","model":"growth"}}`
+	if rec := post("/v3/setup/config", initial); rec.Code != http.StatusOK {
+		t.Fatalf("save growth config: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post("/v3/setup/test", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("test growth config: %d %s", rec.Code, rec.Body.String())
+	}
+	edited := strings.Replace(initial, "http://growth-a.local", "http://growth-b.local", 1)
+	if rec := post("/v3/setup/config", edited); rec.Code != http.StatusOK {
+		t.Fatalf("edit growth endpoint: %d %s", rec.Code, rec.Body.String())
+	}
+	st := mgr.Status()
+	if !st.VerificationStale || st.LastTest != nil {
+		t.Fatalf("growth endpoint edit did not require fresh verification: %+v", st)
+	}
+}
+
+func TestSetupDeletedKeyFailsClosedInsteadOfKeepingOldClient(t *testing.T) {
+	dir := t.TempDir()
+	swap := NewSwappableModel(nil)
+	growthSwap := NewSwappableModel(nil)
+	rt, err := OpenRuntime(RuntimeConfig{DataDir: dir, InstanceID: "littly"}, swap, NewLocalChannel(kernel.RealClock{}), kernel.RealClock{})
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer rt.Close()
+	mgr := NewSetupManager(dir, rt, swap, growthSwap, StoredModelConfig{})
+	handler := NewAPI(rt, swap, "").WithGrowthModel(growthSwap).WithSetupManager(mgr).Handler()
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/setup/config", bytes.NewBufferString(body)))
+		return rec
+	}
+	if rec := post(`{"main_model":{"format":"openai","model":"remote-model","api_key":"sk-delete-me"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("save keyed config: %d %s", rec.Code, rec.Body.String())
+	}
+	if swap.Current() == nil {
+		t.Fatal("keyed config did not activate a client")
+	}
+	if rec := post(`{"main_model":{"format":"openai","model":"remote-model","clear_api_key":true}}`); rec.Code != http.StatusOK {
+		t.Fatalf("clear key config: %d %s", rec.Code, rec.Body.String())
+	}
+	if swap.Current() != nil {
+		t.Fatal("deleted key remained active through stale client")
+	}
+}
+
+func TestOlderConnectionTestDoesNotOverwriteCurrentVerification(t *testing.T) {
+	mgr := &SetupManager{path: filepath.Join(t.TempDir(), "setup.json")}
+	mgr.stored.ConfigVersion = 2
+	current := SetupTestReport{OK: true, Summary: "current", ModelConfigVersion: 2}
+	mgr.recordTest(current)
+	older := SetupTestReport{OK: false, Summary: "older", ModelConfigVersion: 1}
+	mgr.recordTest(older)
+	if mgr.stored.LastTest == nil || mgr.stored.LastTest.Summary != "current" {
+		t.Fatalf("older test overwrote current verification: %+v", mgr.stored.LastTest)
 	}
 }

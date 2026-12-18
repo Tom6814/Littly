@@ -671,19 +671,28 @@ func sameGrowthConfig(a, b *StoredModelConfig) bool {
 	return *a == *b
 }
 
-// effectiveGrowthConfig keeps the optional Growth role simple: a different
-// model id may be configured without forcing the owner to duplicate the same
-// endpoint or key. Explicit Growth fields still win; blank connection fields
-// inherit the effective main-model connection for this process only.
+func normalizedEndpoint(cfg StoredModelConfig) string {
+	cfg = canonicalRuntimeModel(cfg)
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(cfg.BaseURL)), "/")
+}
+
+func sameModelEndpoint(a, b StoredModelConfig) bool {
+	return a.Format == b.Format && normalizedEndpoint(a) == normalizedEndpoint(b)
+}
+
+// effectiveGrowthConfig keeps the optional Growth role simple without letting
+// credentials wander across providers: blank connection fields may inherit the
+// main connection only when the effective endpoint is the same. A Growth model
+// pointing at another provider must use its own explicitly saved key.
 func effectiveGrowthConfig(main StoredModelConfig, growth StoredModelConfig) StoredModelConfig {
 	out := growth
 	if strings.TrimSpace(out.Format) == "" {
 		out.Format = main.Format
 	}
-	if strings.TrimSpace(out.BaseURL) == "" {
+	if strings.TrimSpace(out.BaseURL) == "" && out.Format == main.Format {
 		out.BaseURL = main.BaseURL
 	}
-	if strings.TrimSpace(out.APIKey) == "" {
+	if strings.TrimSpace(out.APIKey) == "" && sameModelEndpoint(main, out) {
 		out.APIKey = main.APIKey
 	}
 	return out
@@ -693,6 +702,14 @@ func (m *SetupManager) applyModelsLocked() error {
 	eff := m.effectiveMainLocked()
 	client, err := llm.New(m.buildBrainConfig(eff))
 	if err != nil {
+		// Never leave a previous client alive with a key the owner just deleted
+		// or an endpoint that no longer matches durable configuration.
+		if m.mainSwap != nil {
+			m.mainSwap.Swap(nil)
+		}
+		if m.growthSwap != nil {
+			m.growthSwap.Swap(nil)
+		}
 		return err
 	}
 	// Keep the swappable seam untraced. Runtime calls already pass through the
@@ -707,6 +724,8 @@ func (m *SetupManager) applyModelsLocked() error {
 			gc, err := llm.New(m.buildBrainConfig(effectiveGrowthConfig(eff, *m.stored.GrowthModel)))
 			if err == nil {
 				m.growthSwap.Swap(LLMAdapter{Client: gc})
+			} else {
+				m.growthSwap.Swap(nil)
 			}
 		} else {
 			m.growthSwap.Swap(adapter)
@@ -757,6 +776,10 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 	m.mu.Unlock()
 
 	checks := make([]SetupCheckItem, 0, 4)
+	finishTest := func(rep SetupTestReport) SetupTestReport {
+		rep.ModelConfigVersion = configVersion
+		return m.recordTest(rep)
+	}
 
 	// Step 1: Validate fields
 	normFmt, err := llm.NormalizeFormat(eff.Format)
@@ -765,7 +788,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 			ID: "fields", Label: "配置检查", Status: "failed",
 			Detail: "请填写模型名称",
 		})
-		return m.recordTest(SetupTestReport{
+		return finishTest(SetupTestReport{
 			OK: false, TestedAt: time.Now().UTC(), ErrorCode: "invalid_fields",
 			Summary: "配置字段不完整", Checks: checks,
 		})
@@ -784,7 +807,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 		checks = append(checks, SetupCheckItem{
 			ID: "client", Label: "连接准备", Status: "failed", Detail: friendly,
 		})
-		return m.recordTest(SetupTestReport{
+		return finishTest(SetupTestReport{
 			OK: false, TestedAt: time.Now().UTC(), ErrorCode: code,
 			Summary: friendly, Checks: checks,
 		})
@@ -812,7 +835,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 			ID: "text_generation", Label: "对话响应", Status: "failed",
 			Detail: friendly, Duration: dur,
 		})
-		return m.recordTest(SetupTestReport{
+		return finishTest(SetupTestReport{
 			OK: false, TestedAt: time.Now().UTC(), ErrorCode: code,
 			Summary: friendly, Checks: checks,
 		})
@@ -822,7 +845,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 			ID: "text_generation", Label: "对话响应", Status: "failed",
 			Detail: "模型没有返回内容", Duration: dur,
 		})
-		return m.recordTest(SetupTestReport{
+		return finishTest(SetupTestReport{
 			OK: false, TestedAt: time.Now().UTC(), ErrorCode: "empty_response",
 			Summary: "模型返回了空内容", Checks: checks,
 		})
@@ -838,8 +861,10 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 		gbcfg.TimeoutSeconds = 25
 		growthClient, growthErr := llm.New(gbcfg)
 		if growthErr == nil {
+			growthCtx, growthCancel := context.WithTimeout(ctx, 25*time.Second)
+			defer growthCancel()
 			var growthResp llm.Response
-			growthResp, growthErr = growthClient.Chat(testCtx, llm.Request{
+			growthResp, growthErr = growthClient.Chat(growthCtx, llm.Request{
 				Messages:  []llm.Message{{Role: llm.RoleUser, Content: "ping"}},
 				MaxTokens: 24,
 			})
@@ -854,7 +879,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 				ID: "growth_generation", Label: "后台成长模型", Status: "failed",
 				Detail: friendly, Duration: gDur,
 			})
-			return m.recordTest(SetupTestReport{
+			return finishTest(SetupTestReport{
 				OK: false, TestedAt: time.Now().UTC(), ErrorCode: code,
 				Summary: "主模型可用，但 Growth 模型检查失败：" + friendly,
 				Checks:  checks, ModelConfigVersion: configVersion,
@@ -909,7 +934,7 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 	_ = m.applyModelsLocked()
 	m.mu.Unlock()
 
-	return m.recordTest(SetupTestReport{
+	return finishTest(SetupTestReport{
 		OK: true, TestedAt: time.Now().UTC(),
 		Summary: "这条连接是通的。",
 		Checks:  checks, ModelConfigVersion: configVersion,
@@ -918,6 +943,12 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 
 func (m *SetupManager) recordTest(rep SetupTestReport) SetupTestReport {
 	m.mu.Lock()
+	if rep.ModelConfigVersion < m.stored.ConfigVersion {
+		// A slow test belonging to an older configuration must not overwrite the
+		// proof or failure recorded for the current one.
+		m.mu.Unlock()
+		return rep
+	}
 	previous := m.stored
 	m.stored.LastTest = &rep
 	if rep.OK && rep.ModelConfigVersion == m.stored.ConfigVersion {
