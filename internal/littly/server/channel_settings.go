@@ -62,8 +62,28 @@ func (a *API) handleChannelPluginSettingsPut(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid channel settings json")
 		return
 	}
+	var backup []byte
+	backupExists := false
+	previousConfigs := router.Configs()
+	if a.channelPluginsPath != "" {
+		var backupErr error
+		backup, backupErr = os.ReadFile(a.channelPluginsPath)
+		backupExists = backupErr == nil
+		if backupErr != nil && !os.IsNotExist(backupErr) {
+			writeError(w, http.StatusInternalServerError, "read channel plugin registry backup: "+backupErr.Error())
+			return
+		}
+		if backupExists {
+			var disk struct {
+				Plugins []gateway.PluginConfig `json:"plugins"`
+			}
+			if json.Unmarshal(backup, &disk) == nil {
+				previousConfigs = disk.Plugins
+			}
+		}
+	}
 	existing := map[string]gateway.PluginConfig{}
-	for _, config := range router.Configs() {
+	for _, config := range previousConfigs {
 		existing[config.Name] = config
 	}
 	configs := make([]gateway.PluginConfig, 0, len(req.Plugins))
@@ -98,12 +118,6 @@ func (a *API) handleChannelPluginSettingsPut(w http.ResponseWriter, r *http.Requ
 	}
 	if a.channelPluginsPath == "" {
 		writeError(w, http.StatusForbidden, "channel plugin registry persistence is not configured")
-		return
-	}
-	backup, backupErr := os.ReadFile(a.channelPluginsPath)
-	backupExists := backupErr == nil
-	if backupErr != nil && !os.IsNotExist(backupErr) {
-		writeError(w, http.StatusInternalServerError, "read channel plugin registry backup: "+backupErr.Error())
 		return
 	}
 	if err := gateway.WritePluginsFile(a.channelPluginsPath, configs); err != nil {
@@ -225,9 +239,11 @@ func (a *API) syncConfiguredChannelContacts(ctx context.Context, configs []gatew
 				ID: id, Channel: channel, Label: channelContactLabel(channel), Account: account, QRText: qrText, Visible: config.CardContact.Visible,
 			}
 			if idx, found := byID[id]; found {
+				contact.Visible = contacts[idx].Visible
 				contacts[idx] = contact
 			} else if idx, found := byChannel[channel]; found {
 				contact.ID = contacts[idx].ID
+				contact.Visible = contacts[idx].Visible
 				contacts[idx] = contact
 				byID[contact.ID] = idx
 			} else {

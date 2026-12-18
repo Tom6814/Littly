@@ -186,8 +186,9 @@ func main() {
 			WithOwnerTokenStore(tokenStore).
 			WithChannelPluginStore(*channelPluginsPath)
 		if err := api.ReconcileChannelPluginContacts(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "reconcile channel card contacts: %v\n", err)
-			os.Exit(1)
+			// Channel contacts are a repairable projection of optional social
+			// places; a mismatch must not make her whole local life unavailable.
+			fmt.Fprintf(os.Stderr, "reconcile channel card contacts: %v (continuing without replaying projection)\n", err)
 		}
 		server := &http.Server{Addr: *addr, Handler: api.Handler()}
 		signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)

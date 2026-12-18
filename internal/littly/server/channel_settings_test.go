@@ -351,3 +351,65 @@ func TestChannelPluginSettingsConcurrentIdenticalSavesConverge(t *testing.T) {
 		t.Fatalf("router diverged from persisted registry after concurrent saves: file=%+v router=%+v", loaded, routing)
 	}
 }
+
+func TestChannelPluginReconcilePreservesOwnerHiddenVisibility(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	router := gateway.NewRouter(&captureChannel{}, kernel.RealClock{})
+	runtime := openGoldenRuntime(t, model, router)
+	registryPath := filepath.Join(runtime.DataDir, "channel-plugins.json")
+	api := NewAPI(runtime, model, "").WithChannelPluginStore(registryPath)
+	server := httptest.NewServer(api.Handler())
+	defer server.Close()
+	body := []byte(`{"plugins":[{"name":"wechat-openilink","display_name":"微信","channels":["wechat"],"url":"http://127.0.0.1:18210/deliver","secret":"plugin-secret","timeout_seconds":10,"capabilities":{"text":true},"card_contact":{"account":"littly-wechat","visible":true}}]}`)
+	req, err := http.NewRequest(http.MethodPut, server.URL+"/v3/gateway/plugins/settings", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("save channel settings status=%d", resp.StatusCode)
+	}
+
+	profile, found, err := runtime.Persona.CardProfile(context.Background(), runtime.InstanceID)
+	if err != nil || !found || len(profile.Contacts) != 1 {
+		t.Fatalf("load synced profile: %+v found=%v err=%v", profile, found, err)
+	}
+	profile.Contacts[0].Visible = false
+	if err := runtime.Persona.PutCardProfile(context.Background(), profile); err != nil {
+		t.Fatalf("hide contact: %v", err)
+	}
+	if err := api.ReconcileChannelPluginContacts(context.Background()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	profile, found, err = runtime.Persona.CardProfile(context.Background(), runtime.InstanceID)
+	if err != nil || !found || len(profile.Contacts) != 1 {
+		t.Fatalf("reload profile: %+v found=%v err=%v", profile, found, err)
+	}
+	if profile.Contacts[0].Visible {
+		t.Fatalf("restart reconciliation republished owner-hidden contact: %+v", profile.Contacts[0])
+	}
+
+	// Re-saving the registry is not a visibility decision; ongoing visibility
+	// belongs to the card profile once the projected contact exists.
+	req, err = http.NewRequest(http.MethodPut, server.URL+"/v3/gateway/plugins/settings", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("same registry save status=%d", resp.StatusCode)
+	}
+	profile, _, err = runtime.Persona.CardProfile(context.Background(), runtime.InstanceID)
+	if err != nil || len(profile.Contacts) != 1 || profile.Contacts[0].Visible {
+		t.Fatalf("same registry save republished hidden contact: %+v err=%v", profile.Contacts, err)
+	}
+
+}
