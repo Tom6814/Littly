@@ -280,8 +280,8 @@ func envHasAnyKey(cfg StoredModelConfig) bool {
 	return false
 }
 
-func (m *SetupManager) effectiveMainLocked() StoredModelConfig {
-	out := m.envFallback
+func effectiveModelConfig(fallback, stored StoredModelConfig) StoredModelConfig {
+	out := fallback
 	if out.Format == "" {
 		out.Format = llm.FormatOpenAI
 	}
@@ -300,32 +300,42 @@ func (m *SetupManager) effectiveMainLocked() StoredModelConfig {
 	if out.TimeoutSeconds <= 0 {
 		out.TimeoutSeconds = 90
 	}
-	s := m.stored.MainModel
-	if s.Format != "" {
-		out.Format = s.Format
+	if stored.Format != "" {
+		out.Format = stored.Format
 	}
-	if s.BaseURL != "" {
-		out.BaseURL = s.BaseURL
+	if stored.BaseURL != "" {
+		out.BaseURL = stored.BaseURL
 	}
-	if s.Model != "" {
-		out.Model = s.Model
+	if stored.Model != "" {
+		out.Model = stored.Model
 	}
-	if s.APIKey != "" {
-		out.APIKey = s.APIKey
+	if stored.APIKey != "" {
+		out.APIKey = stored.APIKey
 	}
-	if s.Thinking != "" {
-		out.Thinking = s.Thinking
+	if stored.Thinking != "" {
+		out.Thinking = stored.Thinking
 	}
-	if s.ReasoningEffort != "" {
-		out.ReasoningEffort = s.ReasoningEffort
+	if stored.ReasoningEffort != "" {
+		out.ReasoningEffort = stored.ReasoningEffort
 	}
-	if s.Stream != "" {
-		out.Stream = s.Stream
+	if stored.Stream != "" {
+		out.Stream = stored.Stream
 	}
-	if s.TimeoutSeconds > 0 {
-		out.TimeoutSeconds = s.TimeoutSeconds
+	if stored.TimeoutSeconds > 0 {
+		out.TimeoutSeconds = stored.TimeoutSeconds
 	}
 	return out
+}
+
+func canonicalRuntimeModel(cfg StoredModelConfig) StoredModelConfig {
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		cfg.BaseURL = llm.DefaultBaseURL(cfg.Format)
+	}
+	return cfg
+}
+
+func (m *SetupManager) effectiveMainLocked() StoredModelConfig {
+	return effectiveModelConfig(m.envFallback, m.stored.MainModel)
 }
 
 func toPublicModel(stored StoredModelConfig, effective StoredModelConfig) PublicModelConfig {
@@ -599,7 +609,11 @@ func (m *SetupManager) SaveConfig(req setupConfigRequest) (SetupStatusResponse, 
 		}
 	}
 
-	if staged.MainModel != m.stored.MainModel || !sameGrowthConfig(staged.GrowthModel, m.stored.GrowthModel) {
+	currentMain := canonicalRuntimeModel(effectiveModelConfig(m.envFallback, m.stored.MainModel))
+	stagedMain := canonicalRuntimeModel(effectiveModelConfig(m.envFallback, staged.MainModel))
+	currentGrowth := runtimeGrowthConfig(currentMain, m.stored.GrowthModel)
+	stagedGrowth := runtimeGrowthConfig(stagedMain, staged.GrowthModel)
+	if stagedMain != currentMain || !sameGrowthConfig(stagedGrowth, currentGrowth) {
 		// Only a material edit invalidates the old proof. Re-saving identical
 		// values must not erase a successful verification report.
 		staged.ConfigVersion++
@@ -639,6 +653,15 @@ func (m *SetupManager) buildBrainConfig(cfg StoredModelConfig) config.Brain {
 		ReasoningEffort: cfg.ReasoningEffort,
 		Stream:          cfg.Stream,
 	}
+}
+
+func runtimeGrowthConfig(main StoredModelConfig, growth *StoredModelConfig) *StoredModelConfig {
+	if growth == nil || strings.TrimSpace(growth.Model) == "" {
+		return nil
+	}
+	out := effectiveGrowthConfig(main, *growth)
+	out = canonicalRuntimeModel(out)
+	return &out
 }
 
 func sameGrowthConfig(a, b *StoredModelConfig) bool {

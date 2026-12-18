@@ -433,3 +433,34 @@ func TestSetupModelEditRequiresFreshVerification(t *testing.T) {
 		t.Fatalf("fresh successful verification did not clear stale state: %+v", st)
 	}
 }
+
+func TestSetupExplicitDefaultsDoNotCountAsModelEdit(t *testing.T) {
+	dir := t.TempDir()
+	swap := NewSwappableModel(nil)
+	rt, err := OpenRuntime(RuntimeConfig{DataDir: dir, InstanceID: "littly"}, swap, NewLocalChannel(kernel.RealClock{}), kernel.RealClock{})
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer rt.Close()
+	mgr := NewSetupManager(dir, rt, swap, nil, StoredModelConfig{Format: llm.FormatLocal, Model: "local-dev"})
+	handler := NewAPI(rt, swap, "").WithSetupManager(mgr).Handler()
+	post := func(path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("POST", path, bytes.NewBufferString(body)))
+		return rec
+	}
+	if rec := post("/v3/setup/config", `{"main_model":{"format":"local","model":"local-dev"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("save minimal config: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post("/v3/setup/test", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("test minimal config: %d %s", rec.Code, rec.Body.String())
+	}
+	full := `{"main_model":{"format":"local","base_url":"","model":"local-dev","thinking":"enabled","reasoning_effort":"high","stream":"auto","timeout_seconds":90}}`
+	if rec := post("/v3/setup/config", full); rec.Code != http.StatusOK {
+		t.Fatalf("save explicit defaults: %d %s", rec.Code, rec.Body.String())
+	}
+	st := mgr.Status()
+	if st.VerificationStale || st.LastTest == nil {
+		t.Fatalf("explicit effective defaults were treated as material edit: stale=%v last=%+v", st.VerificationStale, st.LastTest)
+	}
+}
