@@ -189,3 +189,55 @@ func TestLexicalRecallUsesRecentDyadEpisodesForSocialMemoryQuestions(t *testing.
 		t.Fatalf("social memory question did not recall recent dyad episode: %+v", items)
 	}
 }
+
+func TestEpisodicSocialRecallQueryPositiveAndNegative(t *testing.T) {
+	positive := []string{
+		"我是谁？",
+		"你记得我什么？",
+		"我们之前聊过什么？",
+		"我刚才说了什么？",
+		"上次我们说到哪？",
+		"你认识我吗？",
+		"我们是什么关系？",
+		"what did I say before?",
+	}
+	for _, text := range positive {
+		if !episodicSocialRecallQuery(text) {
+			t.Fatalf("expected social episodic query: %q", text)
+		}
+	}
+	negative := []string{
+		"昨天发生了什么天气变化？",
+		"之前那部电影上映了吗？",
+		"刚才系统更新了什么？",
+		"我们明天天气会怎么样？",
+		"你记得时间吗？",
+		"remember the weather forecast",
+	}
+	for _, text := range negative {
+		if episodicSocialRecallQuery(text) {
+			t.Fatalf("ordinary temporal/non-social query wrongly triggered: %q", text)
+		}
+	}
+}
+
+func TestSocialRecallDoesNotInjectDyadMemoryForOrdinaryTimeQuestion(t *testing.T) {
+	eventStore := openRecallStore(t)
+	seedAudienceEvents(t, eventStore)
+	recaller := NewLexicalRecaller(eventStore)
+	items, err := recaller.Recall(context.Background(), RecallQuery{
+		InstanceID: "littly",
+		Viewer:     Viewer{PeopleID: "person-a", ConversationID: "new-conv-a"},
+		Text:       "昨天发生了什么天气变化？",
+		MinScore:   0.9,
+		Limit:      5,
+	})
+	if err != nil {
+		t.Fatalf("recall: %v", err)
+	}
+	for _, item := range items {
+		if item.SourceEventID == "a-private" {
+			t.Fatalf("ordinary time question injected recent dyad memory: %+v", items)
+		}
+	}
+}
