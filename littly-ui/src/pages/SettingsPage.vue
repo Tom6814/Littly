@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CheckCircle2, Loader2, Plug, Plus, Save, Trash2, UserRound, BrainCircuit, Activity } from 'lucide-vue-next'
 import { api } from '@/api/client'
-import type { ChannelPluginSetting, IdentityProfile, SetupStatus, SetupTestReport } from '@/api/types'
+import type { CardContactMethod, ChannelPluginSetting, IdentityProfile, SetupStatus, SetupTestReport } from '@/api/types'
 import CardSettingsEditor from '@/components/CardSettingsEditor.vue'
 
 type Section = 'card' | 'channels' | 'model' | 'runtime'
@@ -20,6 +20,7 @@ const noticeMsg = ref('')
 const profile = ref<IdentityProfile | null>(null)
 const setup = ref<SetupStatus | null>(null)
 const plugins = ref<ChannelPluginSetting[]>([])
+const projectedChannels = ref<Set<string>>(new Set())
 const savingProfile = ref(false)
 const savingChannels = ref(false)
 const savingModel = ref(false)
@@ -41,19 +42,35 @@ const sections = [
   { id: 'runtime' as Section, label: '运行', icon: Activity },
 ]
 
+function rememberProjectedContacts(contacts: CardContactMethod[]) {
+  projectedChannels.value = new Set((contacts || [])
+    .filter((contact) => contact.id.startsWith('channel-'))
+    .map((contact) => contact.channel))
+}
+
+async function refreshProjectedContacts() {
+  rememberProjectedContacts((await api.cardSettings()).contacts || [])
+}
+
+function pluginHasCardProjection(plugin: ChannelPluginSetting) {
+  return plugin.channels.some((channel) => projectedChannels.value.has(channel.trim().toLowerCase()))
+}
+
 function go(next: Section) {
   router.replace({ path: '/space/settings', query: { section: next } })
+  if (next === 'channels') void refreshProjectedContacts().catch(() => {})
 }
 
 async function load() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const [loadedProfile, loadedSetup, loadedPlugins] = await Promise.all([
-      api.getIdentityProfile(), api.setupStatus(), api.channelPluginSettings(),
+    const [loadedProfile, loadedSetup, loadedPlugins, loadedCard] = await Promise.all([
+      api.getIdentityProfile(), api.setupStatus(), api.channelPluginSettings(), api.cardSettings(),
     ])
     profile.value = loadedProfile
     setup.value = loadedSetup
+    rememberProjectedContacts(loadedCard.contacts || [])
     plugins.value = loadedPlugins.map((plugin) => ({
       ...plugin,
       channels: plugin.channels?.length ? plugin.channels : [''],
@@ -158,6 +175,7 @@ async function saveChannels() {
       capabilities: plugin.capabilities || { text: true },
       card_contact: plugin.card_contact || { account: '', qr_text: '', visible: false },
     }))
+    await refreshProjectedContacts()
     noticeMsg.value = '这些地方已经记下了。'
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : '消息渠道保存失败'
@@ -315,7 +333,7 @@ onMounted(load)
               <label><span>她的账号</span><input v-model="plugin.card_contact!.account" type="text" placeholder="她在那里的账号" /></label>
               <label><span>二维码里写什么</span><input v-model="plugin.card_contact!.qr_text" type="text" placeholder="可选" /></label>
             </div>
-            <label v-if="plugin.secret_set && (plugin.card_contact!.account || plugin.card_contact!.qr_text)" class="show-card muted">联系方式已写入名片；是否展示在“名片”里调整。</label>
+            <label v-if="pluginHasCardProjection(plugin)" class="show-card muted">联系方式已写入名片；是否展示在“名片”里调整。</label>
             <label v-else class="show-card"><input v-model="plugin.card_contact!.visible" type="checkbox" />写入名片时先显示这个联系方式</label>
           </article>
         </section>
