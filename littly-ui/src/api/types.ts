@@ -368,6 +368,7 @@ export interface SetupTestReport {
   summary: string
   error_code?: string
   checks: SetupCheckItem[]
+  model_config_version?: number
 }
 
 export interface SetupChecklistItem {
