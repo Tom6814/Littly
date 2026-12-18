@@ -77,6 +77,7 @@ pnpm build
 每次触及 recall、prompt、People、channel 或 break-glass 时，必须至少验证：
 
 - 陌生人不能套出 owner 或他人的 dyad-private 记忆；
+- 即使用户本人在群聊中询问，dyad-private 记忆也不得进入 group prompt；
 - group-shared 不跨群；
 - agent-private whisper/inner note 不进入普通聊天；
 - 外部 webhook/connector 不能凭文本自称 owner；

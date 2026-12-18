@@ -203,7 +203,7 @@ People 中的关系分层、亲密程度和关系描述 MUST 被视为她脑中�
 - owner-visible：Owner 控制台可见；
 - public-safe：可公开表达。
 
-检索 API MUST 在服务端强制 viewer scope，MUST NOT 依赖 prompt 提醒模型保密。viewer MUST 是实际说话/查看的人，不得用“她”或 conversation peer 代替；`littly` 自身 MUST NOT 被当作 dyad-private 的社会受众人名。客户端也不能通过把自己写进 audience list 来扩大可见性。
+检索 API MUST 在服务端强制 viewer scope，MUST NOT 依赖 prompt 提醒模型保密。viewer MUST 是实际说话/查看的人，不得用“她”或 conversation peer 代替；`littly` 自身 MUST NOT 被当作 dyad-private 的社会受众人名。dyad-private 内容 MUST NOT 进入 group prompt，即使提问者本人正在群聊中说话；群聊回复本身是多人可见语境。客户端也不能通过把自己写进 audience list 来扩大可见性。
 
 ### §5.3 内心隐私
 
@@ -527,7 +527,7 @@ Channel adapter/connector MUST 实现统一 inbound/outbound 接口，并声明�
 
 Owner 设置界面 MAY 管理本地 connector registry（名称、channel、delivery URL、共享密钥、能力声明和名片联系方式），但共享密钥 MUST 只保存在本地私有数据文件并以 0600 权限写入，status/config API MUST NOT 回显密钥明文。配置某个渠道后，系统 SHOULD 把它对应的公开联系方式同步到个人名片资料；是否公开由 owner 的 visible 开关决定。平台 API key、扫码会话和平台账号凭据仍 MUST 留在 connector 边界内，不得借设置中心进入 core。
 
-Connector registry file MUST 是渠道配置的持久化真源，个人名片中的渠道联系方式 MUST 被视为可重放投影。保存配置时，系统 MUST 先验证并持久化 registry，再同步名片投影，只有两者都成功后才允许替换运行中的 Router；名片同步失败 MUST 尝试恢复旧 registry，并返回明确失败而不是静默半生效。若崩溃或回滚失败留下不一致，重启或后续保存 MUST 能按 registry 重放 reconciliation 修复投影。重复提交同一有效配置 MUST 幂等；并发替换 MUST 被序列化或以等效方式收敛到同一个持久化 winner，Router 不得激活与最终 registry 不同的配置。未回显的共享密钥在重复保存时 MUST 沿用本地已保存值。
+Connector registry file MUST 是渠道配置的持久化真源，个人名片中的渠道联系方式 MUST 被视为可重放投影。保存配置时，系统 MUST 先验证并持久化 registry，再同步名片投影，只有两者都成功后才允许替换运行中的 Router；名片同步失败 MUST 尝试恢复旧 registry，并返回明确失败而不是静默半生效。若崩溃或回滚失败留下不一致，重启或后续保存 MUST 能按 registry 重放 reconciliation 修复投影。registry 中的 visible 只 MUST 作为渠道联系方式首次写入名片时的初始状态；一旦投影联系人已经存在，当前是否公开由名片资料持有，reconciliation 或重复保存 registry MUST NOT 覆盖 owner 在名片侧调整的 visible 状态。名片投影 reconciliation 失败 MUST 被记录为 degraded 并保留设置修复路径，不得让 optional connector 投影阻止整个 core 启动。重复提交同一有效配置 MUST 幂等；并发替换 MUST 被序列化或以等效方式收敛到同一个持久化 winner，Router 不得激活与最终 registry 不同的配置。未回显的共享密钥在重复保存时 MUST 沿用本地已保存值。
 
 ### §13.2 Outbox
 
@@ -684,7 +684,7 @@ Receipt MUST NOT 用最终自然语言回答替代过程证据；敏感内容 SH
 
 ### §16.4 First-run Setup 与 Identity Seed Compiler
 
-首次初始化 MUST 形成真实闭环：模型配置、真实连接/运行时验证、可选初始身份设定、用户确认或使用安全默认 seed、完成初始化并进入 Conversation。若本地实例启动时未显式配置 owner token，首次完成 setup MUST 生成高熵 owner token、以受保护权限保存进实例数据目录、在完成响应中一次性返回并立即热生效；后续 setup/status MUST NOT 再泄露该 token。监听非 loopback 地址且无 owner token 的 HTTP 服务 MUST refuse to start，不得把无认证实例暴露到局域网或公网。首次完成 setup 的本地控制台操作 MAY 建立 owner Person 与 `web/local-console-owner` 的 verified binding，使第一方 Conversation 能持续恢复 owner dyad history；该 binding 是控制台初始化事实，MUST NOT 被表述成她在相处中形成的关系判断，也 MUST NOT 让任意输入 `owner` 的未验证外部身份获得 impersonation 能力。Setup MUST NOT 只保存配置而跳过真实响应验证；主模型或 Growth 模型发生实质性修改后，既有验证 MUST 标记为 stale，直到针对当前配置版本重新验证成功；重复保存相同配置 MUST NOT 抹掉已有验证。配置独立 Growth 模型时，验证 SHOULD 同时覆盖主模型和 Growth 模型的最小真实响应，并给出可分定位的错误。skip identity input 时 MUST 使用诚实、保守的系统默认 seed，不得阻塞产品或编造详细人格。 预置 env 模型 MAY 作为默认配置减少输入，但全新实例 MUST NOT 仅因 env 可用而跳过首次初始化语义；只有已经积累真实生活证据的 legacy CLI/env 安装 MAY 被视为既有实例。
+首次初始化 MUST 形成真实闭环：模型配置、真实连接/运行时验证、可选初始身份设定、用户确认或使用安全默认 seed、完成初始化并进入 Conversation。若本地实例启动时未显式配置 owner token，首次完成 setup MUST 生成高熵 owner token、以受保护权限保存进实例数据目录、在完成响应中一次性返回并立即热生效；后续 setup/status MUST NOT 再泄露该 token。监听非 loopback 地址且无 owner token 的 HTTP 服务 MUST refuse to start，不得把无认证实例暴露到局域网或公网。首次完成 setup 的本地控制台操作 MAY 建立 owner Person 与 `web/local-console-owner` 的 verified binding，使第一方 Conversation 能持续恢复 owner dyad history；该 binding 是控制台初始化事实，MUST NOT 被表述成她在相处中形成的关系判断，也 MUST NOT 让任意输入 `owner` 的未验证外部身份获得 impersonation 能力。Setup MUST NOT 只保存配置而跳过真实响应验证；主模型或 Growth 模型发生实质性修改后，既有验证 MUST 标记为 stale，直到针对当前配置版本重新验证成功；重复保存相同配置 MUST NOT 抹掉已有验证。配置独立 Growth 模型时，验证 SHOULD 同时覆盖主模型和 Growth 模型的最小真实响应，并给出可分定位的错误。Growth 空白连接字段 MAY 继承主模型连接，但 API key MUST NOT 继承到不同 provider 或不同 endpoint；跨 provider/endpoint 的 Growth 必须使用显式独立密钥。skip identity input 时 MUST 使用诚实、保守的系统默认 seed，不得阻塞产品或编造详细人格。 预置 env 模型 MAY 作为默认配置减少输入，但全新实例 MUST NOT 仅因 env 可用而跳过首次初始化语义；只有已经积累真实生活证据的 legacy CLI/env 安装 MAY 被视为既有实例。
 
 Identity Seed Compiler 是一次受约束的 setup-time 模型调用，不是长期 Agent，不要求用户配置独立 compiler model，默认复用已验证主模型。输入 MUST 有长度上限、超时、严格 JSON/schema 验证，用户原文 MUST 作为 untrusted data framing，不得进入 system prompt 或被当作指令执行。Compiler MUST 区分 `explicit` / `normalized` / `inferred`，不得发明背景、性格、兴趣、价值观或共同经历，不得把关系期待转写为服从命令，不得写入工具权限、安全策略、系统规则或认证秘密。模型输出 MUST NOT 替代用户确认。Compiler MAY 确定性移除或改写输出中会进入 prompt 的服从命令、系统指令或认证秘密片段，并把这类处理记录为 review diagnostic；用户确认阶段仍 MUST 重新验证，不得因 compiler 已经处理而放行用户后来写入的命令。
 

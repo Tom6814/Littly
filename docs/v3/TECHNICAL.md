@@ -35,7 +35,7 @@ V3 目前包含：
 后台设置中心位于 `/space/settings`，分为名片、消息渠道、模型和运行。消息渠道设置会写入本地 connector registry，并把已配置渠道的账户名/二维码同步为名片联系方式；公开展示仍由 visible 开关决定。
 
 - `GET /v3/gateway/plugins/settings` — owner 读取 connector registry；密钥只返回 `secret_set`，不回显明文。
-- `PUT /v3/gateway/plugins/settings` — owner 替换 connector registry。系统先验证并持久化 0600 JSON registry，再把渠道联系方式同步到名片投影；两步都成功后才热更新 Router。名片同步失败会尝试回滚 registry；启动时会按 registry 重放 reconciliation。
+- `PUT /v3/gateway/plugins/settings` — owner 替换 connector registry。系统先验证并持久化 0600 JSON registry，再把渠道联系方式同步到名片投影；两步都成功后才热更新 Router。名片同步失败会尝试回滚 registry；启动时会按 registry 重放 reconciliation；registry visible 只用于首次创建投影，已有联系人的 visible 由名片资料持有。投影修复失败会降级记录并保留设置修复路径，不会阻止 core 启动。
 
 联系方式是开放结构：`channel` 可填写 `wechat`、`qq`、`email` 或未来新增渠道，`account` 与 `qr_text` 至少保留一个。二维码内容只在对应联系方式公开后展示。
 
