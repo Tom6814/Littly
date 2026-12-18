@@ -230,9 +230,11 @@ async function testModel() {
   try {
     testReport.value = await api.testSetupConnection(false)
     // The server is the authority on whether this report matches the current
-    // config version; a slow test from an older config must not clear the
-    // stale marker locally.
-    setup.value = await api.setupStatus()
+    // config version, but the test does not save the form. Keep unsaved main
+    // model edits instead of replacing the draft with persisted values.
+    const draftMainModel = setup.value?.main_model
+    const fresh = await api.setupStatus()
+    setup.value = draftMainModel ? { ...fresh, main_model: draftMainModel } : fresh
     noticeMsg.value = testReport.value.ok ? '这条连接是通的。' : '这条连接暂时还走不通。'
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : '连接检查失败'
@@ -313,7 +315,7 @@ onMounted(load)
               <label><span>她的账号</span><input v-model="plugin.card_contact!.account" type="text" placeholder="她在那里的账号" /></label>
               <label><span>二维码里写什么</span><input v-model="plugin.card_contact!.qr_text" type="text" placeholder="可选" /></label>
             </div>
-            <label v-if="plugin.secret_set" class="show-card muted">已经写入名片；是否展示在“名片”里调整。</label>
+            <label v-if="plugin.secret_set && (plugin.card_contact!.account || plugin.card_contact!.qr_text)" class="show-card muted">联系方式已写入名片；是否展示在“名片”里调整。</label>
             <label v-else class="show-card"><input v-model="plugin.card_contact!.visible" type="checkbox" />写入名片时先显示这个联系方式</label>
           </article>
         </section>
