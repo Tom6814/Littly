@@ -97,8 +97,8 @@ func TestChannelPluginSettingsPersistAndSyncCardContacts(t *testing.T) {
 	if !found {
 		t.Fatalf("configured channel did not sync to card: %+v", card.Contacts)
 	}
-	// A manually entered card contact for the same channel is the contact being
-	// bound; channel configuration must update it rather than duplicate it.
+	// A manually entered card contact for the same channel stays owner-owned;
+	// connector configuration creates a separate generated projection.
 	cardBody := []byte(`{"contacts":[{"channel":"qq","label":"QQ","account":"439967581","visible":true}]}`)
 	req, err = http.NewRequest(http.MethodPut, server.URL+"/v3/card/settings", bytes.NewReader(cardBody))
 	if err != nil {
@@ -146,8 +146,8 @@ func TestChannelPluginSettingsPersistAndSyncCardContacts(t *testing.T) {
 			qqCount++
 		}
 	}
-	if qqCount != 1 {
-		t.Fatalf("binding channel settings duplicated qq contact: %+v", qqCard.Contacts)
+	if qqCount != 2 {
+		t.Fatalf("manual and connector qq contacts should remain distinct: %+v", qqCard.Contacts)
 	}
 
 }
@@ -465,11 +465,40 @@ func TestChannelPluginFirstBindDoesNotPublishNewDetailsThroughManualContact(t *t
 		}
 	}
 	profile, _, err = runtime.Persona.CardProfile(context.Background(), runtime.InstanceID)
-	if err != nil || len(profile.Contacts) != 1 {
-		t.Fatalf("manual contact was not bound exactly once: %+v err=%v", profile.Contacts, err)
+	if err != nil || len(profile.Contacts) != 2 {
+		t.Fatalf("manual and connector contacts should remain distinct: %+v err=%v", profile.Contacts, err)
 	}
-	if profile.Contacts[0].ID != "channel-qq" || profile.Contacts[0].Visible {
-		t.Fatalf("bound contact did not use generated id and initial visibility: %+v", profile.Contacts[0])
+	var manual, generated *persona.CardContactMethod
+	for i := range profile.Contacts {
+		contact := &profile.Contacts[i]
+		if contact.ID == "manual-qq" {
+			manual = contact
+		}
+		if contact.ID == "channel-qq" {
+			generated = contact
+		}
+	}
+	if manual == nil || generated == nil || manual.Account != "manual-account" || !manual.Visible || generated.Account != "new-private-account" || generated.Visible {
+		t.Fatalf("manual or generated contact mutated incorrectly: %+v", profile.Contacts)
+	}
+
+	// Removing the connector removes only its generated projection; the owner's
+	// manually entered contact remains even when it uses the same channel.
+	req, err = http.NewRequest(http.MethodPut, server.URL+"/v3/gateway/plugins/settings", bytes.NewReader([]byte(`{"plugins":[]}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("remove channel settings status=%d", resp.StatusCode)
+	}
+	profile, _, err = runtime.Persona.CardProfile(context.Background(), runtime.InstanceID)
+	if err != nil || len(profile.Contacts) != 1 || profile.Contacts[0].ID != "manual-qq" || profile.Contacts[0].Account != "manual-account" {
+		t.Fatalf("connector removal deleted or mutated manual contact: %+v err=%v", profile.Contacts, err)
 	}
 }
 
@@ -523,5 +552,19 @@ func TestChannelPluginSettingsMigratesLegacyWebhookSecret(t *testing.T) {
 	}
 	if secrets["legacy-webhook"] != "legacy-secret" || secrets["wechat-openilink"] != "registry-secret" {
 		t.Fatalf("legacy or registry secrets were not preserved: %+v", secrets)
+	}
+}
+
+func TestInitialContactVisibilityNeverExpandsConsent(t *testing.T) {
+	manualVisible := []persona.CardContactMethod{{ID: "manual", Channel: "qq", Account: "same", Visible: true}}
+	manualHidden := []persona.CardContactMethod{{ID: "manual", Channel: "qq", Account: "same", Visible: false}}
+	if !initialContactVisibility(manualVisible, "qq", "same", "", true) {
+		t.Fatal("visible manual duplicate and visible initial choice should remain visible")
+	}
+	if initialContactVisibility(manualVisible, "qq", "same", "", false) {
+		t.Fatal("public manual contact expanded unchecked initial visibility")
+	}
+	if initialContactVisibility(manualHidden, "qq", "same", "", true) {
+		t.Fatal("hidden same-details contact was republished by initial visibility")
 	}
 }

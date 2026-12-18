@@ -208,6 +208,22 @@ func channelContactLabel(channel string) string {
 	}
 }
 
+func initialContactVisibility(contacts []persona.CardContactMethod, channel, account, qrText string, configuredVisible bool) bool {
+	visible := configuredVisible
+	for _, existing := range contacts {
+		if strings.HasPrefix(existing.ID, "channel-") || existing.Channel != channel {
+			continue
+		}
+		if existing.Account == account && existing.QRText == qrText {
+			// The same details may be an older projection or an independent manual
+			// row. Without provenance, use the more conservative visibility of
+			// both sides rather than expanding either one's public exposure.
+			visible = visible && existing.Visible
+		}
+	}
+	return visible
+}
+
 func (a *API) syncConfiguredChannelContacts(ctx context.Context, configs []gateway.PluginConfig) error {
 	profile, err := a.cardProfile(ctx)
 	if err != nil {
@@ -215,12 +231,8 @@ func (a *API) syncConfiguredChannelContacts(ctx context.Context, configs []gatew
 	}
 	contacts := append([]persona.CardContactMethod(nil), profile.Contacts...)
 	byID := map[string]int{}
-	byChannel := map[string]int{}
 	for i, contact := range contacts {
 		byID[contact.ID] = i
-		if _, exists := byChannel[contact.Channel]; !exists {
-			byChannel[contact.Channel] = i
-		}
 	}
 	configuredChannels := map[string]bool{}
 	for _, config := range configs {
@@ -240,21 +252,17 @@ func (a *API) syncConfiguredChannelContacts(ctx context.Context, configs []gatew
 			}
 			id := "channel-" + channel
 			contact := persona.CardContactMethod{
-				ID: id, Channel: channel, Label: channelContactLabel(channel), Account: account, QRText: qrText, Visible: config.CardContact.Visible,
+				ID: id, Channel: channel, Label: channelContactLabel(channel), Account: account, QRText: qrText,
+				Visible: initialContactVisibility(contacts, channel, account, qrText, config.CardContact.Visible),
 			}
 			if idx, found := byID[id]; found {
 				contact.Visible = contacts[idx].Visible
 				contacts[idx] = contact
-			} else if idx, found := byChannel[channel]; found {
-				// Binding a manually entered contact must not treat its existing
-				// public visibility as consent to publish fresh connector account
-				// or QR details. Use the registry's initial visibility once; the
-				// stable generated id makes later reconciliation card-controlled.
-				contacts[idx] = contact
-				byID[id] = idx
 			} else {
+				// Manual contacts stay manual even when they use the same channel.
+				// Connector projections use only the stable generated id, so removing
+				// a connector can never delete a contact the owner entered by hand.
 				byID[id] = len(contacts)
-				byChannel[channel] = len(contacts)
 				contacts = append(contacts, contact)
 			}
 		}
