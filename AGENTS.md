@@ -18,8 +18,8 @@ Littly is a single continuous digital person, not a multi-bot chat platform. The
 For backend changes run:
 
 ```bash
-GOTOOLCHAIN=local go test ./internal/littly/... ./cmd/littly-v3 ./cmd/littly-v3-migrate -count=1
-GOTOOLCHAIN=local go vet ./internal/littly/... ./cmd/littly-v3 ./cmd/littly-v3-migrate
+GOTOOLCHAIN=local go test ./internal/littly/... ./cmd/littly-v3 ./cmd/littly-v3-migrate ./plugins/... ./cmd/littly-channel-fake ./cmd/littly-channel-wechat ./cmd/littly-channel-qq -count=1
+GOTOOLCHAIN=local go vet ./internal/littly/... ./cmd/littly-v3 ./cmd/littly-v3-migrate ./plugins/... ./cmd/littly-channel-fake ./cmd/littly-channel-wechat ./cmd/littly-channel-qq
 ```
 
 For frontend changes run:

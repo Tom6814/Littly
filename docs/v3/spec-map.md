@@ -13,7 +13,7 @@
 | §9 PromptBuilder、时间与缓存 | `internal/littly/brain/prompt.go`, `internal/littly/brain/prompt_composer.go`, `internal/littly/brain/promptassets/`, `internal/littly/brain/time_pulse.go` |
 | §10 记忆本体与检索 | `internal/littly/memory/projection.go`, `internal/littly/memory/hybrid.go` |
 | §11 Goals、承诺与 NOW | `internal/littly/persona/state.go`, `internal/littly/persona/commitments.go`, `internal/littly/life/goals.go`, `internal/littly/server/runtime.go` |
-| §12 SELF、Dream 与 Growth | `internal/littly/life/dream.go`, `internal/littly/life/growth.go`, `internal/littly/persona/store.go`, `internal/littly/persona/identity_seed.go`, `internal/littly/persona/identity_profile.go`, `internal/littly/server/identity_profile.go`, `internal/littly/persona/identity_profile.go`, `internal/littly/server/identity_profile.go` |
+| §12 SELF、Dream 与 Growth | `internal/littly/life/dream.go`, `internal/littly/life/growth.go`, `internal/littly/persona/store.go`, `internal/littly/persona/identity_seed.go`, `internal/littly/persona/identity_profile.go`, `internal/littly/server/identity_profile.go` |
 | §13 渠道与投递 | `internal/littly/gateway`, `internal/littly/brain/outbox.go`, `plugins/channelfake`, `plugins/channelwechat`, `plugins/channelqq`, `docs/v3/CHANNELS.md` |
 | §14 工具、插件与 ACP | `internal/littly/tools/registry.go`, `internal/littly/acp/acp.go`, `internal/littly/server/acp_runner.go` |
 | §15 可观测性与调试 | `internal/littly/observability`, `internal/littly/server/api.go`, `internal/littly/llm/llm.go`, `internal/littly/brain/compaction.go` |
