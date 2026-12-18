@@ -67,6 +67,8 @@ func NormalizeFormat(raw string) (string, error) {
 // DefaultBaseURL is the endpoint used when the operator left it empty.
 func DefaultBaseURL(format string) string {
 	switch format {
+	case FormatLocal:
+		return ""
 	case FormatAnthropic:
 		return "https://api.anthropic.com"
 	case FormatGoogle:
