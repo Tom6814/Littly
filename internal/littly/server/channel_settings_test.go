@@ -2,7 +2,9 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"github.com/tom6814/littly/internal/littly/brain"
 	"github.com/tom6814/littly/internal/littly/gateway"
 	"github.com/tom6814/littly/internal/littly/kernel"
+	"github.com/tom6814/littly/internal/littly/persona"
 )
 
 func TestChannelPluginSettingsPersistAndSyncCardContacts(t *testing.T) {
@@ -147,4 +150,204 @@ func TestChannelPluginSettingsPersistAndSyncCardContacts(t *testing.T) {
 		t.Fatalf("binding channel settings duplicated qq contact: %+v", qqCard.Contacts)
 	}
 
+}
+
+func TestChannelPluginSettingsRollbackWhenCardSyncFails(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	router := gateway.NewRouter(&captureChannel{}, kernel.RealClock{})
+	runtime := openGoldenRuntime(t, model, router)
+	registryPath := filepath.Join(runtime.DataDir, "channel-plugins.json")
+	api := NewAPI(runtime, model, "").WithChannelPluginStore(registryPath)
+	server := httptest.NewServer(api.Handler())
+	defer server.Close()
+
+	body := []byte(`{"plugins":[{"name":"wechat-openilink","display_name":"微信","channels":["wechat"],"url":"http://127.0.0.1:18210/deliver","secret":"plugin-secret","timeout_seconds":10,"capabilities":{"text":true},"card_contact":{"account":"littly-wechat","visible":true}}]}`)
+	put := func() *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPut, server.URL+"/v3/gateway/plugins/settings", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	failures := 1
+	api.syncChannelContacts = func(ctx context.Context, configs []gateway.PluginConfig) error {
+		if failures > 0 {
+			failures--
+			return errInjectedCardSync
+		}
+		return api.syncConfiguredChannelContacts(ctx, configs)
+	}
+	resp := put()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("injected sync failure status=%d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	if _, err := os.Stat(registryPath); !os.IsNotExist(err) {
+		t.Fatalf("failed save left replacement registry behind: stat err=%v", err)
+	}
+	if got := len(router.Configs()); got != 0 {
+		t.Fatalf("failed save activated replacement router configs: %d", got)
+	}
+
+	resp = put()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("retry after rollback status=%d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	loaded, err := gateway.LoadPluginsFile(registryPath)
+	if err != nil || len(loaded) != 1 || loaded[0].Name != "wechat-openilink" {
+		t.Fatalf("retry did not persist registry: %+v err=%v", loaded, err)
+	}
+	if got := router.Configs(); len(got) != 1 || got[0].Name != "wechat-openilink" {
+		t.Fatalf("retry did not activate router: %+v", got)
+	}
+
+	// Repeating the same effective save is idempotent and does not require the
+	// client to resend the secret after it has been persisted locally.
+	bodyWithoutSecret := bytes.Replace(body, []byte(`"secret":"plugin-secret",`), nil, 1)
+	req, err := http.NewRequest(http.MethodPut, server.URL+"/v3/gateway/plugins/settings", bytes.NewReader(bodyWithoutSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("idempotent repeat status=%d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	loaded, err = gateway.LoadPluginsFile(registryPath)
+	if err != nil || len(loaded) != 1 || loaded[0].Secret != "plugin-secret" {
+		t.Fatalf("idempotent repeat lost secret: %+v err=%v", loaded, err)
+	}
+}
+
+var errInjectedCardSync = errors.New("injected card sync failure")
+
+func TestChannelPluginSettingsPersistenceFailureDoesNotActivateAndReconcileReplays(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	router := gateway.NewRouter(&captureChannel{}, kernel.RealClock{})
+	runtime := openGoldenRuntime(t, model, router)
+	registryDir := t.TempDir()
+	registryPath := filepath.Join(registryDir, "channel-plugins.json")
+	api := NewAPI(runtime, model, "").WithChannelPluginStore(registryPath)
+	server := httptest.NewServer(api.Handler())
+	defer server.Close()
+	body := []byte(`{"plugins":[{"name":"wechat-openilink","display_name":"微信","channels":["wechat"],"url":"http://127.0.0.1:18210/deliver","secret":"plugin-secret","timeout_seconds":10,"capabilities":{"text":true},"card_contact":{"account":"littly-wechat","visible":true}}]}`)
+	put := func() *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPut, server.URL+"/v3/gateway/plugins/settings", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	if err := os.Chmod(registryDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	resp := put()
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("registry persistence failure status=%d", resp.StatusCode)
+	}
+	if err := os.Chmod(registryDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(registryPath); !os.IsNotExist(err) {
+		t.Fatalf("failed registry write left file behind: %v", err)
+	}
+	if got := len(router.Configs()); got != 0 {
+		t.Fatalf("failed registry write activated router configs: %d", got)
+	}
+
+	resp = put()
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("save after restoring write access status=%d", resp.StatusCode)
+	}
+
+	// Reconciliation is replayable: removing the derived card contact and
+	// reapplying the persisted registry restores the same public projection.
+	runtime.Persona.PutCardProfile(context.Background(), persona.CardProfile{InstanceID: runtime.InstanceID})
+	if err := api.ReconcileChannelPluginContacts(context.Background()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	resp, err := http.Get(server.URL + "/v3/card/settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var card struct {
+		Contacts []struct {
+			ID      string `json:"id"`
+			Account string `json:"account"`
+		} `json:"contacts"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, contact := range card.Contacts {
+		if contact.ID == "channel-wechat" && contact.Account == "littly-wechat" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("reconciliation did not replay registry into card: %+v", card.Contacts)
+	}
+}
+
+func TestChannelPluginSettingsConcurrentIdenticalSavesConverge(t *testing.T) {
+	model := &brain.FakeChatModel{}
+	router := gateway.NewRouter(&captureChannel{}, kernel.RealClock{})
+	runtime := openGoldenRuntime(t, model, router)
+	registryPath := filepath.Join(runtime.DataDir, "channel-plugins.json")
+	api := NewAPI(runtime, model, "").WithChannelPluginStore(registryPath)
+	server := httptest.NewServer(api.Handler())
+	defer server.Close()
+	body := []byte(`{"plugins":[{"name":"wechat-openilink","display_name":"微信","channels":["wechat"],"url":"http://127.0.0.1:18210/deliver","secret":"plugin-secret","timeout_seconds":10,"capabilities":{"text":true},"card_contact":{"account":"littly-wechat","visible":true}}]}`)
+
+	const workers = 8
+	results := make(chan int, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			req, err := http.NewRequest(http.MethodPut, server.URL+"/v3/gateway/plugins/settings", bytes.NewReader(body))
+			if err != nil {
+				results <- -1
+				return
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				results <- -2
+				return
+			}
+			_ = resp.Body.Close()
+			results <- resp.StatusCode
+		}()
+	}
+	for i := 0; i < workers; i++ {
+		if code := <-results; code != http.StatusOK {
+			t.Fatalf("concurrent save status=%d", code)
+		}
+	}
+	loaded, err := gateway.LoadPluginsFile(registryPath)
+	if err != nil || len(loaded) != 1 || loaded[0].Name != "wechat-openilink" {
+		t.Fatalf("concurrent saves did not persist one registry winner: %+v err=%v", loaded, err)
+	}
+	routing := router.Configs()
+	if len(routing) != 1 || routing[0].Name != loaded[0].Name || routing[0].Secret != loaded[0].Secret {
+		t.Fatalf("router diverged from persisted registry after concurrent saves: file=%+v router=%+v", loaded, routing)
+	}
 }

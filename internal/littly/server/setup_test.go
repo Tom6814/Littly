@@ -257,3 +257,118 @@ func TestSetupCompletionBootstrapsOwnerTokenForControlledTraces(t *testing.T) {
 		t.Fatalf("trace health with bootstrap token status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSetupConfigCanClearKeysAndManageGrowthModel(t *testing.T) {
+	dir := t.TempDir()
+	swap := NewSwappableModel(nil)
+	growthSwap := NewSwappableModel(nil)
+	rt, err := OpenRuntime(RuntimeConfig{DataDir: dir, InstanceID: "littly"}, swap, NewLocalChannel(kernel.RealClock{}), kernel.RealClock{})
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer rt.Close()
+	mgr := NewSetupManager(dir, rt, swap, growthSwap, StoredModelConfig{Format: llm.FormatOpenAI})
+	handler := NewAPI(rt, swap, "").WithGrowthModel(growthSwap).WithSetupManager(mgr).Handler()
+
+	mainSecret := "sk-main-secret-clear-test"
+	growthSecret := "sk-growth-secret-clear-test"
+	body := `{"main_model":{"format":"local","model":"main-local","api_key":"` + mainSecret + `"},"growth_model":{"enabled":true,"format":"local","model":"growth-local","api_key":"` + growthSecret + `"}}`
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/setup/config", bytes.NewBufferString(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save growth config: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), mainSecret) || strings.Contains(rec.Body.String(), growthSecret) {
+		t.Fatal("plaintext model key leaked in save response")
+	}
+	var stored StoredSetup
+	raw, err := os.ReadFile(filepath.Join(dir, "setup.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.MainModel.APIKey != mainSecret || stored.GrowthModel == nil || stored.GrowthModel.APIKey != growthSecret {
+		t.Fatalf("stored model keys did not round trip safely: %+v", stored)
+	}
+
+	body = `{"main_model":{"format":"local","model":"main-local","clear_api_key":true},"growth_model":{"enabled":true,"format":"local","model":"growth-local","clear_api_key":true}}`
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/setup/config", bytes.NewBufferString(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear keys: %d %s", rec.Code, rec.Body.String())
+	}
+	raw, err = os.ReadFile(filepath.Join(dir, "setup.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored = StoredSetup{}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.MainModel.APIKey != "" || stored.GrowthModel == nil || stored.GrowthModel.APIKey != "" {
+		t.Fatalf("clear_api_key did not clear stored keys: %+v", stored)
+	}
+
+	body = `{"main_model":{"format":"local","model":"main-local"},"growth_model":{"enabled":false}}`
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/setup/config", bytes.NewBufferString(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable growth: %d %s", rec.Code, rec.Body.String())
+	}
+	var st SetupStatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.GrowthModel != nil {
+		t.Fatalf("disabled growth model remained visible: %+v", st.GrowthModel)
+	}
+}
+
+func TestEffectiveGrowthConfigInheritsBlankConnectionFields(t *testing.T) {
+	main := StoredModelConfig{Format: llm.FormatOpenAI, BaseURL: "https://main.example", Model: "main", APIKey: "main-key"}
+	growth := effectiveGrowthConfig(main, StoredModelConfig{Format: llm.FormatOpenAI, Model: "growth"})
+	if growth.BaseURL != main.BaseURL || growth.APIKey != main.APIKey {
+		t.Fatalf("blank growth connection fields did not inherit main config: %+v", growth)
+	}
+	explicit := effectiveGrowthConfig(main, StoredModelConfig{Format: llm.FormatOpenAI, BaseURL: "https://growth.example", Model: "growth", APIKey: "growth-key"})
+	if explicit.BaseURL != "https://growth.example" || explicit.APIKey != "growth-key" {
+		t.Fatalf("explicit growth connection fields were overwritten: %+v", explicit)
+	}
+}
+
+func TestSetupConfigInvalidGrowthDoesNotMutateMainModel(t *testing.T) {
+	dir := t.TempDir()
+	swap := NewSwappableModel(nil)
+	growthSwap := NewSwappableModel(nil)
+	rt, err := OpenRuntime(RuntimeConfig{DataDir: dir, InstanceID: "littly"}, swap, NewLocalChannel(kernel.RealClock{}), kernel.RealClock{})
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	defer rt.Close()
+	mgr := NewSetupManager(dir, rt, swap, growthSwap, StoredModelConfig{Format: llm.FormatOpenAI})
+	handler := NewAPI(rt, swap, "").WithGrowthModel(growthSwap).WithSetupManager(mgr).Handler()
+
+	good := `{"main_model":{"format":"local","model":"main-before"}}`
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/setup/config", bytes.NewBufferString(good)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("seed config: %d %s", rec.Code, rec.Body.String())
+	}
+	bad := `{"main_model":{"format":"local","model":"main-after"},"growth_model":{"enabled":true,"format":"not-a-provider","model":"growth"}}`
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v3/setup/config", bytes.NewBufferString(bad)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid growth status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/v3/setup/status", nil))
+	var st SetupStatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.MainModel.Model != "main-before" {
+		t.Fatalf("invalid growth save mutated main model in memory: %+v", st.MainModel)
+	}
+}

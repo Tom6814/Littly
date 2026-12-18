@@ -555,13 +555,17 @@ func (m *SetupManager) SaveConfig(req setupConfigRequest) (SetupStatusResponse, 
 	if req.MainModel.TimeoutSeconds > 0 {
 		next.TimeoutSeconds = req.MainModel.TimeoutSeconds
 	}
-	m.stored.MainModel = next
+	// Validate and stage the whole config before mutating the live manager.
+	// A bad growth-model field or a filesystem failure must not leave a half-save
+	// visible in memory while the durable setup.json still contains the old one.
+	staged := m.stored
+	staged.MainModel = next
 	// Require fresh verification after config edits
-	m.stored.LastTest = nil
+	staged.LastTest = nil
 
 	if req.GrowthModel != nil {
 		if !req.GrowthModel.Enabled || strings.TrimSpace(req.GrowthModel.Model) == "" {
-			m.stored.GrowthModel = nil
+			staged.GrowthModel = nil
 		} else {
 			gf, err := llm.NormalizeFormat(req.GrowthModel.Format)
 			if err != nil {
@@ -579,11 +583,14 @@ func (m *SetupManager) SaveConfig(req setupConfigRequest) (SetupStatusResponse, 
 			} else if strings.TrimSpace(req.GrowthModel.APIKey) != "" {
 				existing.APIKey = strings.TrimSpace(req.GrowthModel.APIKey)
 			}
-			m.stored.GrowthModel = &existing
+			staged.GrowthModel = &existing
 		}
 	}
 
+	previous := m.stored
+	m.stored = staged
 	if err := m.saveLocked(); err != nil {
+		m.stored = previous
 		return SetupStatusResponse{}, err
 	}
 
@@ -615,6 +622,24 @@ func (m *SetupManager) buildBrainConfig(cfg StoredModelConfig) config.Brain {
 	}
 }
 
+// effectiveGrowthConfig keeps the optional Growth role simple: a different
+// model id may be configured without forcing the owner to duplicate the same
+// endpoint or key. Explicit Growth fields still win; blank connection fields
+// inherit the effective main-model connection for this process only.
+func effectiveGrowthConfig(main StoredModelConfig, growth StoredModelConfig) StoredModelConfig {
+	out := growth
+	if strings.TrimSpace(out.Format) == "" {
+		out.Format = main.Format
+	}
+	if strings.TrimSpace(out.BaseURL) == "" {
+		out.BaseURL = main.BaseURL
+	}
+	if strings.TrimSpace(out.APIKey) == "" {
+		out.APIKey = main.APIKey
+	}
+	return out
+}
+
 func (m *SetupManager) applyModelsLocked() error {
 	eff := m.effectiveMainLocked()
 	client, err := llm.New(m.buildBrainConfig(eff))
@@ -630,7 +655,7 @@ func (m *SetupManager) applyModelsLocked() error {
 	}
 	if m.growthSwap != nil {
 		if m.stored.GrowthModel != nil && strings.TrimSpace(m.stored.GrowthModel.Model) != "" {
-			gc, err := llm.New(m.buildBrainConfig(*m.stored.GrowthModel))
+			gc, err := llm.New(m.buildBrainConfig(effectiveGrowthConfig(eff, *m.stored.GrowthModel)))
 			if err == nil {
 				m.growthSwap.Swap(LLMAdapter{Client: gc})
 			}
@@ -804,8 +829,11 @@ func (m *SetupManager) TestConnection(ctx context.Context, verifyTools bool) Set
 
 func (m *SetupManager) recordTest(rep SetupTestReport) SetupTestReport {
 	m.mu.Lock()
+	previous := m.stored
 	m.stored.LastTest = &rep
-	_ = m.saveLocked()
+	if err := m.saveLocked(); err != nil {
+		m.stored = previous
+	}
 	m.mu.Unlock()
 	return rep
 }
@@ -878,12 +906,14 @@ func (m *SetupManager) Complete(ctx context.Context) (SetupStatusResponse, error
 			return status, err
 		}
 	}
-	m.stored.Initialized = true
 	if err := m.applyModelsLocked(); err != nil {
 		m.mu.Unlock()
 		return status, err
 	}
+	previous := m.stored
+	m.stored.Initialized = true
 	if err := m.saveLocked(); err != nil {
+		m.stored = previous
 		m.mu.Unlock()
 		return status, err
 	}

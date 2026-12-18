@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,8 +37,8 @@ type cardSettingsRequest struct {
 	Contacts []persona.CardContactMethod `json:"contacts"`
 }
 
-func (a *API) cardProfile(ctxReq *http.Request) (persona.CardProfile, error) {
-	profile, found, err := a.runtime.Persona.CardProfile(ctxReq.Context(), a.runtime.InstanceID)
+func (a *API) cardProfile(ctx context.Context) (persona.CardProfile, error) {
+	profile, found, err := a.runtime.Persona.CardProfile(ctx, a.runtime.InstanceID)
 	if err != nil {
 		return persona.CardProfile{}, err
 	}
@@ -48,7 +49,7 @@ func (a *API) cardProfile(ctxReq *http.Request) (persona.CardProfile, error) {
 }
 
 func (a *API) cardResponse(ctxReq *http.Request, includeHidden bool) (cardResponse, error) {
-	profile, err := a.cardProfile(ctxReq)
+	profile, err := a.cardProfile(ctxReq.Context())
 	if err != nil {
 		return cardResponse{}, err
 	}
@@ -99,7 +100,7 @@ func (a *API) handleCardSettingsPut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid card settings json"})
 		return
 	}
-	profile, err := a.cardProfile(r)
+	profile, err := a.cardProfile(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -176,7 +177,7 @@ func (a *API) handleCardAvatarPost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	profile, err := a.cardProfile(r)
+	profile, err := a.cardProfile(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -193,7 +194,7 @@ func (a *API) handleCardAvatarPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleCardAvatarDelete(w http.ResponseWriter, r *http.Request) {
-	profile, err := a.cardProfile(r)
+	profile, err := a.cardProfile(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -210,7 +211,7 @@ func (a *API) handleCardAvatarDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleCardAvatar(w http.ResponseWriter, r *http.Request) {
-	profile, err := a.cardProfile(r)
+	profile, err := a.cardProfile(r.Context())
 	if err != nil || profile.AvatarContentType == "" {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "avatar not found"})
 		return
@@ -228,7 +229,7 @@ func (a *API) handleCardAvatar(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleCardQR(w http.ResponseWriter, r *http.Request) {
-	profile, err := a.cardProfile(r)
+	profile, err := a.cardProfile(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

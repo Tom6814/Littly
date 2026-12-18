@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -44,6 +47,11 @@ func (a *API) handleChannelPluginSettingsGet(w http.ResponseWriter, r *http.Requ
 }
 
 func (a *API) handleChannelPluginSettingsPut(w http.ResponseWriter, r *http.Request) {
+	// Registry file, derived card projection and in-memory router are separate
+	// stores. Serialize replacement so concurrent retries cannot interleave a
+	// rollback or activate a different config than the persisted winner.
+	a.channelSettingsMu.Lock()
+	defer a.channelSettingsMu.Unlock()
 	router := a.gatewayRouter()
 	if router == nil {
 		writeError(w, http.StatusForbidden, "channel gateway is not configured")
@@ -88,18 +96,79 @@ func (a *API) handleChannelPluginSettingsPut(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if a.channelPluginsPath != "" {
-		if err := gateway.WritePluginsFile(a.channelPluginsPath, configs); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
+	if a.channelPluginsPath == "" {
+		writeError(w, http.StatusForbidden, "channel plugin registry persistence is not configured")
+		return
 	}
-	router.ReplacePlugins(configs)
-	if err := a.syncConfiguredChannelContacts(r, configs); err != nil {
+	backup, backupErr := os.ReadFile(a.channelPluginsPath)
+	backupExists := backupErr == nil
+	if backupErr != nil && !os.IsNotExist(backupErr) {
+		writeError(w, http.StatusInternalServerError, "read channel plugin registry backup: "+backupErr.Error())
+		return
+	}
+	if err := gateway.WritePluginsFile(a.channelPluginsPath, configs); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	syncContacts := a.syncChannelContacts
+	if syncContacts == nil {
+		syncContacts = a.syncConfiguredChannelContacts
+	}
+	if err := syncContacts(r.Context(), configs); err != nil {
+		rollbackErr := restoreChannelPluginsFile(a.channelPluginsPath, backup, backupExists)
+		if rollbackErr != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("card contact sync failed (%v) and registry rollback failed (%v); retry the same save after repairing storage", err, rollbackErr))
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "名片联系方式同步失败，渠道配置没有启用："+err.Error())
+		return
+	}
+	// The router is the last thing to change. Until the registry file and the
+	// derived card projection have both accepted this exact configuration, the
+	// old runtime routing remains authoritative.
+	router.ReplacePlugins(configs)
 	a.handleChannelPluginSettingsGet(w, r)
+}
+
+func restoreChannelPluginsFile(path string, backup []byte, existed bool) error {
+	if !existed {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	tmp := path + ".rollback.tmp"
+	if err := os.WriteFile(tmp, backup, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// ReconcileChannelPluginContacts reapplies the persisted connector registry to
+// the derived personal-card projection. The registry file is the source of
+// truth; contact rows are projections and may be replayed after a crash, a
+// failed save rollback, or a restart.
+func (a *API) ReconcileChannelPluginContacts(ctx context.Context) error {
+	if strings.TrimSpace(a.channelPluginsPath) == "" {
+		return nil
+	}
+	if _, err := os.Stat(a.channelPluginsPath); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	configs, err := gateway.LoadPluginsFile(a.channelPluginsPath)
+	if err != nil {
+		return err
+	}
+	if err := gateway.ValidatePluginConfigs(configs); err != nil {
+		return err
+	}
+	return a.syncConfiguredChannelContacts(ctx, configs)
 }
 
 func channelContactLabel(channel string) string {
@@ -121,8 +190,8 @@ func channelContactLabel(channel string) string {
 	}
 }
 
-func (a *API) syncConfiguredChannelContacts(r *http.Request, configs []gateway.PluginConfig) error {
-	profile, err := a.cardProfile(r)
+func (a *API) syncConfiguredChannelContacts(ctx context.Context, configs []gateway.PluginConfig) error {
+	profile, err := a.cardProfile(ctx)
 	if err != nil {
 		return err
 	}
@@ -182,5 +251,5 @@ func (a *API) syncConfiguredChannelContacts(r *http.Request, configs []gateway.P
 	if err := persona.ValidateCardProfile(profile); err != nil {
 		return err
 	}
-	return a.runtime.Persona.PutCardProfile(r.Context(), profile)
+	return a.runtime.Persona.PutCardProfile(ctx, profile)
 }
